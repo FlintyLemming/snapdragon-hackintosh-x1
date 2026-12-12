@@ -1,0 +1,90 @@
+--- a/ArmDTPlatform/ArmDTPlatform.cpp
++++ b/ArmDTPlatform/ArmDTPlatform.cpp
+@@ -15,6 +15,7 @@
+ #include <IOKit/IOPlatformExpert.h>
+ #include <IOKit/IODeviceTreeSupport.h>
+ #include <IOKit/IOLib.h>
++#include <kern/clock.h>
+ #include <libkern/c++/OSData.h>
+ #include <libkern/c++/OSIterator.h>
+ #include <pexpert/pexpert.h>
+@@ -34,14 +35,15 @@
+   OSDeclareDefaultStructors (ArmDTPlatform)
+ public:
+   bool configure (IOService *provider) override;
+-  void PMRegisterDevice (IOService *nub, IOService *device) override;
+   const char *deleteList (void) override;
+   const char *excludeList (void) override;
+   long getGMTTimeOfDay (void) override;
++  void setGMTTimeOfDay (long secs) override;
+ private:
+-  IOMemoryMap *fRTC = nullptr;
+   bool hasNVRAMProxy (IOService *provider);
+   bool createDeviceNubs (IOService *provider);
++  long fClockBaseSecs = 1796200000L; // 2026-12-02 UTC floor so codesign / System Information never see 1969
++  uint64_t fClockBaseAbs = 0;
+ };
+ 
+ OSDefineMetaClassAndStructors (ArmDTPlatform, IODTPlatformExpert)
+@@ -59,16 +61,23 @@
+   return "()";
+ }
+ 
+-void ArmDTPlatform::PMRegisterDevice (IOService *nub, IOService *device)
++long ArmDTPlatform::getGMTTimeOfDay (void)
+ {
+-  // Preserve the bus power hierarchy so a USB port keeps its controller powered.
+-  for (IOService *parent = nub; parent != nullptr; parent = parent->getProvider ()) {
+-    if (parent != device && parent->inPlane (gIOPowerPlane)) {
+-      parent->addPowerChild (device);
+-      return;
+-    }
++  uint64_t now = mach_absolute_time ();
++  if (fClockBaseAbs == 0) {
++    fClockBaseAbs = now;
++  }
++  uint64_t ns = 0;
++  absolutetime_to_nanoseconds (now - fClockBaseAbs, &ns);
++  return fClockBaseSecs + static_cast<long> (ns / 1000000000ULL);
++}
++
++void ArmDTPlatform::setGMTTimeOfDay (long secs)
++{
++  if (secs > 1577836800L) { // ignore bogus pre-2020 resets
++    fClockBaseSecs = secs;
++    fClockBaseAbs = mach_absolute_time ();
+   }
+-  IODTPlatformExpert::PMRegisterDevice (nub, device);
+ }
+ 
+ bool ArmDTPlatform::hasNVRAMProxy (IOService *provider)
+@@ -115,13 +124,6 @@
+       nub->release ();
+       continue;
+     }
+-    // The platform clock must be ready before clock_initialize_calendar, not after userspace time sync.
+-    OSData *compatible = OSDynamicCast (OSData, nub->getProperty ("compatible"));
+-    if (compatible != nullptr && compatible->getLength () == sizeof ("arm,pl030") &&
+-        memcmp (compatible->getBytesNoCopy (), "arm,pl030", sizeof ("arm,pl030")) == 0) {
+-      nub->getResources ();
+-      fRTC = nub->mapDeviceMemoryWithIndex (0, kIOMapAnywhere | kIOMapInhibitCache);
+-    }
+     nub->registerService ();
+     nub->release ();
+     count++;
+@@ -131,15 +133,6 @@
+   return true;
+ }
+ 
+-long ArmDTPlatform::getGMTTimeOfDay (void)
+-{
+-  if (fRTC == nullptr) { return IODTPlatformExpert::getGMTTimeOfDay (); }
+-  uint32_t seconds;
+-  const uintptr_t address = fRTC->getVirtualAddress ();
+-  __asm__ volatile ("ldr %w0, [%1]" : "=r" (seconds) : "r" (address) : "memory");
+-  return seconds;
+-}
+-
+ static void platformStageReset (void)
+ {
+   // PSCI SYSTEM_RESET via the same SMC conduit as the entry reset probe.

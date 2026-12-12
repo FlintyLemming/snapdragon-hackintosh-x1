@@ -1,0 +1,228 @@
+# 安装教程
+
+**简体中文** · [繁體中文](../zh-TW/install.md) · [English](../en/install.md)
+
+本教程带你在联想 Yoga Slim 7x 上从零构建并启动 macOS 27。熟悉 Linux 命令行的话，第一次完整走完大约需要半天，其中大部分时间花在下载和编译上。
+
+> [!WARNING]
+> - **只在备用机上实验**。下面的操作会改分区表和 EFI 系统分区（ESP），出错可能导致系统无法启动或数据丢失。
+> - 全程**不写固件分区**，**不改 BootOrder**，每次只用一次性的 `BootNext` 启动 macOS。下次重启会自动回到原来的系统。
+> - 项目不分发任何 Apple 系统文件或厂商固件。IPSW 需要你自己从 Apple 获取，固件取自你本机的 Linux / Windows。
+
+## 目录
+
+1. [准备工作](#1-准备工作)
+2. [备份与恢复路径](#2-备份与恢复路径)
+3. [给 macOS 分区](#3-给-macos-分区)
+4. [准备工具链、内核缓存和系统盘](#4-准备工具链内核缓存和系统盘)
+5. [生成本机配置（序列号与磁盘）](#5-生成本机配置序列号与磁盘)
+6. [构建引导器与内核](#6-构建引导器与内核)
+7. [部署并启动](#7-部署并启动)
+8. [进入桌面后的设置](#8-进入桌面后的设置)
+9. [恢复与排错](#9-恢复与排错)
+
+---
+
+## 1. 准备工作
+
+### 硬件
+
+| 项目 | 要求 |
+| --- | --- |
+| 笔记本 | 联想 Yoga Slim 7x Gen 9（型号 **83ED**，国内名 YOGA Air 14s 骁龙版），X1E-78-100。目前只验证过 32 GB 内存版本 |
+| 存储 | NVMe 上至少 **100 GB** 未分配空间给 macOS，Linux 侧另需约 **60 GB** 存放构建产物 |
+| 可选 | 一台 Apple 芯片 Mac（用来编译 GPU Metal 插件、音频 HAL 插件和视频守护进程）；一个 USB-C 有线网卡（方便调试） |
+
+### 软件
+
+- Yoga 上保留 **Windows 11**，另装一个 **aarch64 Linux**（Arch / Omarchy、Ubuntu、Fedora 都可以），用 Limine、systemd-boot 或 GRUB 引导。之后所有命令都在这个 Linux 里执行。
+- Linux 软件包：`git`、`clang`、`lld`、`llvm`、`python3`、`make`、`patch`、`gptfdisk`（提供 `sgdisk`）、`efibootmgr`、`rsync`，以及 `uuid` 开发头文件。
+- `/lib/firmware` 中需要有本机固件（项目只在本地读取，不会分发）：
+  - `qcom/gen70500_gmu.bin`、`qcom/gen70500_sqe.fw`（GPU，来自 linux-firmware）
+  - `qcom/x1e80100/LENOVO/83ED/`（GPU ZAP、ADSP、CDSP 等，来自发行版的 X1E 支持包，或从 Windows 驱动中提取）
+  - `ath12k/WCN7850/hw2.0/` 和 `qca/`（Wi-Fi / 蓝牙，来自 linux-firmware）
+- macOS **27.3（26C60）** UniversalMac IPSW。本项目实测的就是这个版本。可以用 [blacktop/ipsw](https://github.com/blacktop/ipsw) 查询下载地址：
+
+```bash
+ipsw download ipsw --macos --version 27.3 --urls
+```
+
+## 2. 备份与恢复路径
+
+开始之前，先确认**至少有一个系统**能通过 Windows Boot Manager 或 Linux 引导器正常启动，再备份 ESP、GPT 和 UEFI 启动项：
+
+```bash
+git clone https://github.com/sqlsec/Snapdragon-Hackintosh.git ~/Snapdragon-Hackintosh
+```
+
+```bash
+cd ~/Snapdragon-Hackintosh && sudo tools/backup-boot.sh
+```
+
+备份默认放在 `~/boot-backups/<时间>/`，里面有 `RESTORE.md`，写明了恢复命令。**把整个目录复制到另一台设备上。**
+
+## 3. 给 macOS 分区
+
+1. 如果 Windows 开了 BitLocker，先**暂停 BitLocker**。然后在 Windows 的“磁盘管理”里压缩 C 盘，腾出至少 100 GB 未分配空间。
+2. 回到 Linux，确认未分配空间的位置：
+
+```bash
+sudo sgdisk -p /dev/nvme0n1
+```
+
+3. 在这段空间里依次新建两个分区：先是 APFS 分区，紧接着是 **501 MiB** 的 iSC 分区。iSC 分区前 500 MiB 放 iBootSystemContainer，最后 1 MiB 留给内核日志环。两个分区必须相邻，中间不能夹别的分区。下面的例子给 APFS 分 100 GiB：
+
+```bash
+sudo sgdisk -n 0:0:+100G -t 0:7C3457EF-0000-11AA-AA11-00306543ECAC -c 0:"macOS" /dev/nvme0n1
+```
+
+```bash
+sudo sgdisk -n 0:0:+501M -t 0:69646961-6700-11AA-AA11-00306543ECAC -c 0:"iSC" /dev/nvme0n1
+```
+
+4. 再看一次分区表，记下新分区的编号（下文用 `pA` 表示 APFS 分区，`pI` 表示 iSC 分区）：
+
+```bash
+lsblk -o NAME,SIZE,PARTTYPENAME,PARTLABEL /dev/nvme0n1
+```
+
+> [!NOTE]
+> 内核里的 NVMe 驱动只允许写入**这两个 Apple 分区**，而且写入范围必须落在第 5 步算出的安全区间内。其他所有写入（Windows、Linux、ESP、GPT）都会在驱动里被拒绝。
+
+## 4. 准备工具链、内核缓存和系统盘
+
+内核编译器、Kernel Collection 链接器和 IPSW 解包工具都来自 [macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM)。本项目默认它在 `~/Documents/Github/xnulinux-dvm`，放在别处的话请设置 `DVM_DIR`。
+
+```bash
+git clone https://github.com/Droid-VM/macOS-DroidVM.git ~/Documents/Github/xnulinux-dvm
+```
+
+按 DroidVM 仓库的 `REPO-LAYOUT.md` 依次完成下面几步，并把 IPSW 配置换成 27.3（26C60）：
+
+| 步骤 | DroidVM 命令 | 本项目用到的产物 |
+| --- | --- | --- |
+| 构建环境 | `scripts/setup-env.py toolchain`、`x12377`、`sources` | `toolchains/`、`out/x12377/`、`out/k27/xnu` |
+| IPSW 输入 | `scripts/product.py inputs` | `out/kc/kc27.bin`（Apple 内核缓存）、`artifacts/<版本>/boot/kernel.macho.trustcache` |
+| 系统盘 | `scripts/product.py disk <目录>` | 一个 GPT 磁盘镜像，含 iSC 分区和 APFS 容器 |
+
+把系统盘镜像写入第 3 步建好的分区（**写之前务必再核对一次分区编号**）：
+
+```bash
+sudo losetup -Pf --show macos-disk.img
+```
+
+假设上面输出 `/dev/loop0`，镜像里第 1 个分区是 iSC，第 2 个是 APFS：
+
+```bash
+sudo dd if=/dev/loop0p2 of=/dev/nvme0n1pA bs=4M conv=fsync status=progress
+```
+
+```bash
+sudo dd if=/dev/loop0p1 of=/dev/nvme0n1pI bs=4M conv=fsync status=progress
+```
+
+```bash
+sudo losetup -d /dev/loop0
+```
+
+APFS 容器比分区小没关系，第一次进入桌面后可以在线扩容（见第 8 步）。
+
+## 5. 生成本机配置（序列号与磁盘）
+
+本机专属的配置都放在 `config/machine.env` 里。这个文件已在 `.gitignore` 中，**不要提交，也不要分享给别人**。
+
+**① 生成全新的序列号、MLB、ECID 和 MAC 前缀**（随机生成，格式合法，每台机器都不一样）：
+
+```bash
+tools/gen-identity.py
+```
+
+**② 读取磁盘布局**（只读）。脚本会算出安全写入区间、日志环位置和 APFS 容器 UUID：
+
+```bash
+sudo tools/detect-disk-layout.py /dev/nvme0n1 --write
+```
+
+**③ 填入 APFS 卷 UUID。** 在任意 macOS 环境（DroidVM 虚拟机、xnulinux，或挂载了这个镜像的 Mac）里运行 `diskutil apfs list`：
+
+- `X1E_ROOT_UUID`：`Macintosh HD`（Role: System）卷的 UUID
+- `X1E_BOOT_UUID`：Data 卷所在卷组（Volume Group）的 UUID，也就是 `Preboot/` 下那个目录的名字
+
+打开 `config/machine.env`，确认 10 个字段都已填好。
+
+## 6. 构建引导器与内核
+
+```bash
+tools/fetch-refs.sh
+```
+
+```bash
+tools/build-unixnu-efi.sh
+```
+
+```bash
+tools/stage1-kernel/prepare-tree.sh
+```
+
+```bash
+export X1E_MACOS_BUILD=custom
+```
+
+```bash
+tools/stage1-kc/build-kc-x1e.sh
+```
+
+- `fetch-refs.sh` 浅克隆 UniXNU、DarwinBoot、Ath12kWifi 等参考仓库，放到 `refs/`。
+- `build-unixnu-efi.sh` 生成 `build/efi/UniXNU.efi` 和 `DarwinBoot.efi`。
+- `prepare-tree.sh` 把 `patches/xnu-x1e/` 打到 DroidVM 的 k27 内核树上。
+- `build-kc-x1e.sh` 编译内核和全部原生 kext，再与 Apple kext 链接成 `build/efi/kc-x1e.macho`，同时生成 `.adt`（设备树，包含你的序列号）和 `.gpuaddon`（Wi-Fi / 蓝牙固件包）。
+- `X1E_MACOS_BUILD=custom` 跳过维护者机器上的信任缓存校验。把 DroidVM 生成的信任缓存复制过来：
+
+```bash
+cp ~/Documents/Github/xnulinux-dvm/artifacts/27.3/boot/kernel.macho.trustcache build/efi/kc-x1e.macho.trustcache
+```
+
+> 构建脚本检测到 hosted `xnu.ko` 正在运行时会拒绝编译，防止把宿主机卡死。
+
+## 7. 部署并启动
+
+```bash
+sudo tools/deploy-esp.sh
+```
+
+脚本会：
+
+1. 备份 ESP 上已有的 `EFI/UniXNU/`；
+2. 复制 `UniXNU.efi`、`DarwinBoot.efi`、`kc-x1e.macho*` 和 [config/unixnu.toml](../../config/unixnu.toml)，并逐个校验 SHA-256；
+3. 用 `efibootmgr --create-only` 新建 “UniXNU (macOS)” 启动项（**不会加入 BootOrder**），再设置一次性的 `BootNext`。
+
+重启后进入 UniXNU 菜单：
+
+- **第一次启动请选 `macOS 27 (safe …)`**：使用 CPU 渲染，60 Hz，驱动最少。
+- 进入桌面、装好 GPU 插件后，再改用默认的 `macOS 27 (90 Hz, native GPU)`。
+
+第一次启动会输出很多详细日志，这是正常现象。想再次进入 macOS 时，在 Linux 里重新执行 `sudo efibootmgr --bootnext <编号>`，或者在固件启动菜单（开机按 F12）里选 “UniXNU (macOS)”。
+
+## 8. 进入桌面后的设置
+
+| 项目 | 做法 |
+| --- | --- |
+| **APFS 扩容** | 在启动参数里临时加上 `x1e-apfs-grow=1`，启动一次，容器就会扩满整个分区 |
+| **GPU 加速** | 在 Mac 上运行 `MAC_HOST=<你的 Mac> tools/stage4-native-metal/build-bundle-on-mac.sh` 生成 `NativeAdrenoMetalV2.bundle`，再运行 `TARGET=user@<Yoga 的 IP> tools/macos/install-native-metal.sh` 安装 |
+| **Wi-Fi** | 在 Yoga 的终端执行 `sysctl -b debug.x1e_wifi_install > /tmp/i.sh && sudo sh /tmp/i.sh`，然后在菜单栏选择网络 |
+| **音频 / 传感器固件** | 把 `/lib/firmware/qcom/x1e80100/LENOVO/83ED/` 复制到 macOS 的 `/private/var/firmware/qcom/x1e80100/LENOVO/83ED/` |
+| **音频 HAL / 视频硬件加速** | 在 Mac 上分别运行 `tools/stage1-kc/native-audio/hal/build-hal-on-mac.sh` 和 `tools/stage1-kc/native-video/daemon/build-daemon-on-mac.sh` |
+
+## 9. 恢复与排错
+
+- **macOS 卡住或黑屏**：长按电源键关机，再开机就会按原来的 BootOrder 回到 Windows 或 Linux。
+- **查看上一次启动的内核日志**：macOS 的驱动会把日志写到 iSC 分区尾部的 512 KiB 环形缓冲区。回到 Linux 后执行：
+
+```bash
+sudo tools/fetch-xnu-log.sh
+```
+
+- **启动项弄乱了**：按备份里 `RESTORE.md` 的说明恢复 ESP 和启动项。
+- **只想卸载 macOS**：删除 ESP 上的 `EFI/UniXNU/`，用 `efibootmgr -b <编号> -B` 删除 UniXNU 启动项，再删掉 APFS 和 iSC 两个分区。
+
+提交 Issue 时请附上 `fetch-xnu-log.sh` 的输出和你的 macOS 版本，**删掉其中的序列号和 UUID**。
