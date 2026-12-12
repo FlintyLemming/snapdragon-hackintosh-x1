@@ -1,0 +1,37 @@
+MIT License
+
+Copyright (c) 2026 sqlsec and the Snapdragon Hackintosh contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+---------------------------------------------------------------------------
+Third-party code
+
+This license covers the original work of this project. Files adapted from or
+patching third-party projects keep their own licenses, as stated in each
+file's header or in the upstream project, for example:
+
+- patches/xnu-x1e/*: patches to Apple XNU (APSL-2.0)
+- tools/stage1-kc/native-input/: based on Snapintosh SnapI2CHID (MIT, see its LICENSE)
+- files adapted from xnulinux / UniXNU (BSD-2-Clause-Patent, APSL-2.0, MIT)
+- tools/stage4-native-metal/: patches to UniXNU NativeMetal (MIT) and Mesa (MIT)
+- patches/drivers/Ath12kWifi-*: patches to UniXNU Ath12kWifi (GPL-2.0), built
+  as a separate component under its own license
+
+No Apple, Qualcomm or Lenovo binaries are included or licensed here.

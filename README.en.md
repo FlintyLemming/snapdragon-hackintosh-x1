@@ -110,4 +110,4 @@ This project builds on the work of these communities (alphabetical): [UniXNU](ht
 
 ## License
 
-Each source file is governed by the license in its header. Code adapted from third parties keeps the original copyright notice (MIT / BSD / APSL). GPL components such as Ath12k Wi-Fi are built as separate components under their original license. This repository contains no Apple, Qualcomm or Lenovo binaries.
+The project's original code is released under the [MIT License](LICENSE). Each source file is governed by the license in its header. Code adapted from third parties keeps the original copyright notice (MIT / BSD / APSL). GPL components such as Ath12k Wi-Fi are built as separate components under their original license. This repository contains no Apple, Qualcomm or Lenovo binaries.
