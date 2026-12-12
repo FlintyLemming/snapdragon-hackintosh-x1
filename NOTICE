@@ -1,0 +1,15 @@
+Third-party code
+
+This license covers the original work of this project. Files adapted from or
+patching third-party projects keep their own licenses, as stated in each
+file's header or in the upstream project, for example:
+
+- patches/xnu-x1e/*: patches to Apple XNU (APSL-2.0)
+- tools/stage1-kc/native-input/: based on Snapintosh SnapI2CHID (MIT, see its LICENSE)
+- files adapted from xnulinux / UniXNU (BSD-2-Clause-Patent, APSL-2.0, MIT)
+- tools/stage4-native-metal/: patches to UniXNU NativeMetal (MIT) and Mesa (MIT)
+- patches/drivers/Ath12kWifi-*: patches to UniXNU Ath12kWifi (GPL-2.0), built
+  as a separate component under its own license
+
+No Apple, Qualcomm or Lenovo binaries are included or licensed here.
+
