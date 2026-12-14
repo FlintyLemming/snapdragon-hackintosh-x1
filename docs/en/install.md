@@ -91,24 +91,50 @@ lsblk -o NAME,SIZE,PARTTYPENAME,PARTLABEL /dev/nvme0n1
 
 ## 4. Toolchain, kernelcache and system disk
 
+This step has two sources: the toolchain and Apple's kernelcache come from DroidVM (on Linux), and the system disk comes from Apple's installer on an Apple Silicon Mac.
+
+### 4.1 Toolchain and kernelcache (DroidVM)
+
 The kernel compiler, the Kernel Collection linker and the IPSW tooling all come from [macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM). This project expects it at `~/Documents/Github/xnulinux-dvm`; if you put it somewhere else, set `DVM_DIR`.
 
 ```bash
 git clone https://github.com/Droid-VM/macOS-DroidVM.git ~/Documents/Github/xnulinux-dvm
 ```
 
-Follow DroidVM's `REPO-LAYOUT.md` for the steps below, switching the IPSW config to 27.3 (26C60):
+Follow DroidVM's `REPO-LAYOUT.md` for these two steps:
 
 | Step | DroidVM command | What this project uses |
 | --- | --- | --- |
 | Build environment | `scripts/setup-env.py toolchain`, `x12377`, `sources` | `toolchains/`, `out/x12377/`, `out/k27/xnu` |
-| IPSW inputs | `scripts/product.py inputs` | `out/kc/kc27.bin` (Apple kernelcache), `artifacts/<version>/boot/kernel.macho.trustcache` |
-| System disk | `scripts/product.py disk <dir>` | A GPT disk image with an iSC partition and an APFS container |
+| Apple kernelcache | `scripts/product.py inputs` with DroidVM's own `configs/macos-27.2-26B123.json` | `out/kc/kc27.bin` |
 
-Write the system disk image into the partitions from step 3 (**check the partition numbers again before writing**):
+- **The Apple kexts in the KC come from the 27.2 (26B123) `kernelcache.release.vma2`**, not from 27.3. DroidVM has no 27.3 product config; every release the maintainer published is the combination "27.2 kexts + 27.3 (26C60) system disk" (measured). 27.3 only appears in the system disk and the trust cache (4.2 and step 6).
+- DroidVM has no license, so this project does not ship any of its code or patches. The maintainer's local changes to it are host tweaks only: the distribution's LLVM path, no Darling / AppleClang, and `-Wno-unused-but-set-global` for newer clang. Which Apple kexts the KC keeps (`tools/stage1-kc/kc-keep-x1e.txt`) and the `__BOOTDATA` segment layout are handled by `build-kc-x1e.sh` itself, so DroidVM's `kc-keep.txt` and `kc27-layout.py` need no changes.
+
+### 4.2 System disk (made on an Apple Silicon Mac)
+
+The system disk is **not** made with DroidVM's `product.py disk`. What the maintainer did (measured):
+
+1. On the Mac, install a VM with [tart](https://github.com/cirruslabs/tart) from a `UniversalMac_27.3_26C60_Restore.ipsw` you downloaded yourself. This runs Apple's own installer (Virtualization.framework). Keep the disk no larger than `pA` from step 3:
+
+   ```bash
+   tart create x1e-mac --from-ipsw UniversalMac_27.3_26C60_Restore.ipsw --disk-size 100
+   ```
+
+   The resulting `~/.tart/vms/x1e-mac/disk.img` has the full Apple Silicon layout. Partition 1 is the iBootSystemContainer, holding three volumes (iSCPreboot, xART, Hardware), all made by Apple's installer; this project does not build them. Partition 2 is the main APFS container (System, Data, and Preboot with the cryptexes). Partition 3 is Recovery, which is not needed. The maintainer first installed an earlier build and later upgraded it offline to 26C60 on the Mac. Installing from the 26C60 IPSW directly should give the same result (inferred).
+2. Customize the Data volume with [xnulinux](https://github.com/AFK-surf/xnulinux)'s `scripts/mk-macvm-disk.sh` (GPL-2.0, runs on the Mac). It sets up:
+   - the local user and automatic login, with Setup Assistant skipped;
+   - daemons for missing hardware turned off;
+   - the cryptex contents where dyld finds them without a graft;
+   - and a few more changes.
+
+   Point it at the input with `SRC=~/.tart/vms/x1e-mac/disk.img`. It writes `../macvm/mac.img`, plus a `mac.conf` next to it that holds the `ROOT_UUID` and `BOOT_UUID` used in step 5.
+
+   The script was written for xnulinux's hosted setup, so two things differ here. It needs `GPU=` pointing at a CPU Metal bundle (xnulinux's `gpu/xnu-cpu-metal`). Its last lines copy the image into the xnulinux VM; without that VM they fail, but by then `mac.img` and `mac.conf` are already written, so the error can be ignored.
+3. Copy `mac.img` to Linux on the Yoga and write it into the partitions from step 3 (**check the partition numbers again before writing**):
 
 ```bash
-sudo losetup -Pf --show macos-disk.img
+sudo losetup -Pf --show mac.img
 ```
 
 Assuming that printed `/dev/loop0`, and that partition 1 of the image is iSC and partition 2 is APFS:
@@ -143,7 +169,7 @@ tools/gen-identity.py
 sudo tools/detect-disk-layout.py /dev/nvme0n1 --write
 ```
 
-**③ Fill in the APFS volume UUIDs.** Run `diskutil apfs list` in any macOS environment (a DroidVM VM, xnulinux, or a Mac with the image attached):
+**③ Fill in the APFS volume UUIDs.** The `mac.conf` from 4.2 step 2 already has both (`ROOT_UUID`, `BOOT_UUID`); you can also run `diskutil apfs list` on a Mac with the image attached:
 
 - `X1E_ROOT_UUID`: the UUID of the `Macintosh HD` volume (Role: System)
 - `X1E_BOOT_UUID`: the UUID of the Data volume's Volume Group, which is also the name of the folder under `Preboot/`
@@ -177,15 +203,22 @@ tools/stage1-kc/build-kc-x1e.sh
 ```
 
 - `fetch-refs.sh` shallow-clones UniXNU, DarwinBoot, Ath12kWifi and the other reference repos into `refs/`.
+  - The repos the build reads are pinned to the commits the releases were built from: UniXNU `60f7305`, DarwinBoot `5243c68` (`patches/efi/` only applies there), lenzhang/UniXNU-xiaomipad8pro `223b22c`, NativeMetal `f884d7e` and Ath12kWifi `61c3fac`. `--update` leaves them where they are.
+  - `build-unixnu-efi.sh` also pins mu_basecore to `20fa8d2`, and stops if the refs are not at their pinned commits.
 - `build-unixnu-efi.sh` produces `build/efi/UniXNU.efi` and `DarwinBoot.efi`.
 - `prepare-tree.sh` applies `patches/xnu-x1e/` on top of DroidVM's k27 kernel tree.
 - `prepare-ath12k.sh` clones UniXNU/Ath12kWifi at the pinned commit `61c3fac`, applies [Ath12kWifi-x1e-overlay.patch](../../patches/drivers/Ath12kWifi-x1e-overlay.patch) (the AWDL / AirDrop engine and WCN7850 datapath fixes), downloads the locked Linux and wpa_supplicant sources and lays out `build/ath12k/src`. The X1EWifi driver and wpa_supplicant are both built from it.
 - `build-kc-x1e.sh` compiles the kernel and every native kext, links them with Apple's kexts into `build/efi/kc-x1e.macho`, and writes the `.adt` (device tree, which carries your serial) and the `.gpuaddon` (Wi-Fi / Bluetooth firmware package).
-- `X1E_MACOS_BUILD=custom` skips the trust-cache check that is tied to the maintainer's machine. Copy in the trust cache DroidVM generated:
+- `build-kc-x1e.sh` clones Apple's open-source [IONetworkingFamily-188](https://github.com/apple-oss-distributions/IONetworkingFamily/tree/IONetworkingFamily-188) headers into `build/` by itself (APSL; point `IONETWORKING_DIR` at a copy you already have).
+- `X1E_MACOS_BUILD=custom` skips the hash check that only matches the maintainer's own 26C60 trust cache. The trust cache must be from the same macOS build as the system disk, so make it from the IPSW used in 4.2. Keep it in your local `build/`; don't commit or share it:
 
 ```bash
-cp ~/Documents/Github/xnulinux-dvm/artifacts/27.3/boot/kernel.macho.trustcache build/efi/kc-x1e.macho.trustcache
+tools/build-trustcache.py --ipsw UniversalMac_27.3_26C60_Restore.ipsw
 ```
+
+  It extracts three trust caches from the IPSW (StaticTrustCache, plus the Cryptex1 SystemOS and AppOS ones) and writes them to `build/efi/kc-x1e.macho.trustcache`.
+
+  The maintainer's copy differs in one way: it has one extra module at the front, holding the CDHashes of a re-signed MenuBarAgent. That module is optional; add it with `--extra`. Otherwise the two are byte-identical (measured).
 
 > The build scripts refuse to run while a hosted `xnu.ko` is loaded, so a heavy build can't freeze the host.
 

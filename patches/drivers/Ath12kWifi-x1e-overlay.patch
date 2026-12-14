@@ -1,5 +1,5 @@
-diff --color -ruN ath-base/include/nw_abi.h ath-new/include/nw_abi.h
---- a/include/nw_abi.h	2026-11-27 15:05:07.000000000 -0400
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/include/nw_abi.h ath-new/include/nw_abi.h
+--- a/include/nw_abi.h	2026-11-29 01:53:55.730308966 -0400
 +++ b/include/nw_abi.h	2026-12-10 03:42:52.010961486 -0400
 @@ -33,6 +33,7 @@
    int (*msi_target)(uint32_t *lo, uint32_t *hi, uint32_t *data);   /* where the endpoint writes to raise vector 0 */
@@ -179,7 +179,7 @@ diff --color -ruN ath-base/include/nw_abi.h ath-new/include/nw_abi.h
  #ifdef __cplusplus
  }
  #endif
-diff --color -ruN ath-base/include/nw_awdl_bridge.h ath-new/include/nw_awdl_bridge.h
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/include/nw_awdl_bridge.h ath-new/include/nw_awdl_bridge.h
 --- a/include/nw_awdl_bridge.h	1969-12-31 20:00:00.000000000 -0400
 +++ b/include/nw_awdl_bridge.h	2026-12-10 06:31:18.382034931 -0400
 @@ -0,0 +1,121 @@
@@ -304,7 +304,7 @@ diff --color -ruN ath-base/include/nw_awdl_bridge.h ath-new/include/nw_awdl_brid
 +#endif
 +
 +#endif /* NW_AWDL_BRIDGE_H */
-diff --color -ruN ath-base/include/nw_awdl_proto.h ath-new/include/nw_awdl_proto.h
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/include/nw_awdl_proto.h ath-new/include/nw_awdl_proto.h
 --- a/include/nw_awdl_proto.h	1969-12-31 20:00:00.000000000 -0400
 +++ b/include/nw_awdl_proto.h	2026-12-12 05:11:48.486396150 -0400
 @@ -0,0 +1,357 @@
@@ -665,7 +665,7 @@ diff --color -ruN ath-base/include/nw_awdl_proto.h ath-new/include/nw_awdl_proto
 +#endif
 +
 +#endif /* NW_AWDL_PROTO_H */
-diff --color -ruN ath-base/include/nw_p2p_awdl.h ath-new/include/nw_p2p_awdl.h
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/include/nw_p2p_awdl.h ath-new/include/nw_p2p_awdl.h
 --- a/include/nw_p2p_awdl.h	1969-12-31 20:00:00.000000000 -0400
 +++ b/include/nw_p2p_awdl.h	2026-12-09 07:04:25.511424196 -0400
 @@ -0,0 +1,418 @@
@@ -1087,16 +1087,16 @@ diff --color -ruN ath-base/include/nw_p2p_awdl.h ath-new/include/nw_p2p_awdl.h
 +#endif
 +
 +#endif /* NW_P2P_AWDL_H */
-diff --color -ruN ath-base/shim/include/linux/errno.h ath-new/shim/include/linux/errno.h
---- a/shim/include/linux/errno.h	2026-11-27 15:05:07.000000000 -0400
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/shim/include/linux/errno.h ath-new/shim/include/linux/errno.h
+--- a/shim/include/linux/errno.h	2026-11-29 01:53:55.731137777 -0400
 +++ b/shim/include/linux/errno.h	2026-12-09 07:20:34.166626186 -0400
 @@ -1 +1,4 @@
 +#if defined(__linux__) && __STDC_HOSTED__
 +#include_next <linux/errno.h>
 +#endif
  #include "lx_os.h"
-diff --color -ruN ath-base/shim/include/lx.h ath-new/shim/include/lx.h
---- a/shim/include/lx.h	2026-11-27 15:05:07.000000000 -0400
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/shim/include/lx.h ath-new/shim/include/lx.h
+--- a/shim/include/lx.h	2026-11-29 01:53:55.734895108 -0400
 +++ b/shim/include/lx.h	2026-12-09 07:19:45.583985093 -0400
 @@ -13,6 +13,10 @@
  #include <linux/kconfig.h>
@@ -1109,8 +1109,8 @@ diff --color -ruN ath-base/shim/include/lx.h ath-new/shim/include/lx.h
  #endif
  
  typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef uint64_t u64;
-diff --color -ruN ath-base/shim/src/lx_rt.c ath-new/shim/src/lx_rt.c
---- a/shim/src/lx_rt.c	2026-11-27 15:05:07.000000000 -0400
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/shim/src/lx_rt.c ath-new/shim/src/lx_rt.c
+--- a/shim/src/lx_rt.c	2026-11-29 01:53:55.738019256 -0400
 +++ b/shim/src/lx_rt.c	2026-12-09 07:04:25.514908281 -0400
 @@ -399,7 +399,7 @@
      /* NORESTART callbacks may have freed their timer. */
@@ -1130,7 +1130,7 @@ diff --color -ruN ath-base/shim/src/lx_rt.c ath-new/shim/src/lx_rt.c
    }
    g_depth--;
    rcu_drain();
-diff --color -ruN ath-base/src/nw_awdl_bridge.c ath-new/src/nw_awdl_bridge.c
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/src/nw_awdl_bridge.c ath-new/src/nw_awdl_bridge.c
 --- a/src/nw_awdl_bridge.c	1969-12-31 20:00:00.000000000 -0400
 +++ b/src/nw_awdl_bridge.c	2026-12-12 07:20:26.901546210 -0400
 @@ -0,0 +1,3286 @@
@@ -4420,7 +4420,7 @@ diff --color -ruN ath-base/src/nw_awdl_bridge.c ath-new/src/nw_awdl_bridge.c
 +  if (old) kfree(old);
 +  return 0;
 +}
-diff --color -ruN ath-base/src/nw_awdl_proto.c ath-new/src/nw_awdl_proto.c
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/src/nw_awdl_proto.c ath-new/src/nw_awdl_proto.c
 --- a/src/nw_awdl_proto.c	1969-12-31 20:00:00.000000000 -0400
 +++ b/src/nw_awdl_proto.c	2026-12-12 05:11:48.488530704 -0400
 @@ -0,0 +1,1916 @@
@@ -6340,8 +6340,8 @@ diff --color -ruN ath-base/src/nw_awdl_proto.c ath-new/src/nw_awdl_proto.c
 +                                    dot11_frame + hdr_len, dot11_len - hdr_len,
 +                                    out_eth, out_cap, out_len);
 +}
-diff --color -ruN ath-base/src/nw_cfg80211_control.c ath-new/src/nw_cfg80211_control.c
---- a/src/nw_cfg80211_control.c	2026-11-27 15:05:07.000000000 -0400
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/src/nw_cfg80211_control.c ath-new/src/nw_cfg80211_control.c
+--- a/src/nw_cfg80211_control.c	2026-11-29 01:53:55.738307176 -0400
 +++ b/src/nw_cfg80211_control.c	2026-12-09 07:04:25.515318329 -0400
 @@ -72,8 +72,8 @@
    size_t ie_offset = ssid_offset + (ssid_bytes / 33) * sizeof(struct cfg80211_ssid);
@@ -6415,8 +6415,8 @@ diff --color -ruN ath-base/src/nw_cfg80211_control.c ath-new/src/nw_cfg80211_con
    if (radio_enabled == !!enabled && (!enabled || netif_running(primary))) return 0;
    rtnl_lock();
    if (!enabled) { radio_enabled = false; dev_close(primary); }
-diff --color -ruN ath-base/src/nw_cfg80211_control.h ath-new/src/nw_cfg80211_control.h
---- a/src/nw_cfg80211_control.h	2026-11-27 15:05:07.000000000 -0400
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/src/nw_cfg80211_control.h ath-new/src/nw_cfg80211_control.h
+--- a/src/nw_cfg80211_control.h	2026-11-29 01:53:55.738307176 -0400
 +++ b/src/nw_cfg80211_control.h	2026-12-09 07:04:25.515318329 -0400
 @@ -6,6 +6,9 @@
  struct nw_cfg80211_observer {
@@ -6428,8 +6428,8 @@ diff --color -ruN ath-base/src/nw_cfg80211_control.h ath-new/src/nw_cfg80211_con
  };
  void nw_cfg80211_observe(const struct nw_cfg80211_observer *observer);
  struct net_device *nw_cfg80211_primary(void);
-diff --color -ruN ath-base/src/nw_mainline.c ath-new/src/nw_mainline.c
---- a/src/nw_mainline.c	2026-11-27 15:05:07.000000000 -0400
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/src/nw_mainline.c ath-new/src/nw_mainline.c
+--- a/src/nw_mainline.c	2026-11-29 01:53:55.738307176 -0400
 +++ b/src/nw_mainline.c	2026-12-09 07:23:07.115643691 -0400
 @@ -6,12 +6,19 @@
  #include "nw_mainline.h"
@@ -7327,8 +7327,8 @@ diff --color -ruN ath-base/src/nw_mainline.c ath-new/src/nw_mainline.c
 +int nw_mainline_pending(void) { return nw_mainline_tx_pending() || nw_awdl_bridge_pending(); }
  unsigned nw_rx_backlog(void) { return 0; } /* Input is delivered at the NAPI boundary, without another RX queue. */
  unsigned nw_rx_dropped(void) { return rx_drops; }
-diff --color -ruN ath-base/src/nw_mainline.h ath-new/src/nw_mainline.h
---- a/src/nw_mainline.h	2026-11-27 15:05:07.000000000 -0400
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/src/nw_mainline.h ath-new/src/nw_mainline.h
+--- a/src/nw_mainline.h	2026-11-29 01:53:55.738307176 -0400
 +++ b/src/nw_mainline.h	2026-12-09 07:04:25.515318329 -0400
 @@ -2,14 +2,21 @@
  #ifndef NW_MAINLINE_H
@@ -7352,8 +7352,8 @@ diff --color -ruN ath-base/src/nw_mainline.h ath-new/src/nw_mainline.h
 +void nw_mainline_p2p_coex_get(struct nw_sta_coex_state *out);
 +struct nw_roc_engine *nw_mainline_p2p_roc(void);
  #endif
-diff --color -ruN ath-base/src/nw_net.c ath-new/src/nw_net.c
---- a/src/nw_net.c	2026-11-27 15:05:07.000000000 -0400
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/src/nw_net.c ath-new/src/nw_net.c
+--- a/src/nw_net.c	2026-11-29 01:53:55.738307176 -0400
 +++ b/src/nw_net.c	2026-12-09 07:04:25.515318329 -0400
 @@ -17,24 +17,52 @@
  /* ---- packet buffers: reference-counted DMA storage and private skb metadata ---- */
@@ -7558,8 +7558,8 @@ diff --color -ruN ath-base/src/nw_net.c ath-new/src/nw_net.c
    }
    for (unsigned i = 0; i < 16; i++) if (g_napi[i] && g_napi[i]->enabled && g_napi[i]->scheduled) {
      queue_work(system_bh_wq, &g_napi_work); break;
-diff --color -ruN ath-base/src/nw_netdev.c ath-new/src/nw_netdev.c
---- a/src/nw_netdev.c	2026-11-27 15:05:07.000000000 -0400
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/src/nw_netdev.c ath-new/src/nw_netdev.c
+--- a/src/nw_netdev.c	2026-11-29 01:53:55.738307176 -0400
 +++ b/src/nw_netdev.c	2026-12-09 07:04:25.515318329 -0400
 @@ -61,7 +61,7 @@
    struct net_device *dev = tx->dev;
@@ -7605,7 +7605,7 @@ diff --color -ruN ath-base/src/nw_netdev.c ath-new/src/nw_netdev.c
    dev->flags &= ~IFF_UP; notify_device(dev, NETDEV_DOWN); return 0;
  }
  
-diff --color -ruN ath-base/src/nw_p2p_awdl.c ath-new/src/nw_p2p_awdl.c
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/src/nw_p2p_awdl.c ath-new/src/nw_p2p_awdl.c
 --- a/src/nw_p2p_awdl.c	1969-12-31 20:00:00.000000000 -0400
 +++ b/src/nw_p2p_awdl.c	2026-12-09 07:04:25.515318329 -0400
 @@ -0,0 +1,1010 @@
@@ -8619,8 +8619,8 @@ diff --color -ruN ath-base/src/nw_p2p_awdl.c ath-new/src/nw_p2p_awdl.c
 +  if (cls == NW_MGMT_RX_MALFORMED && frame_has_apple_awdl_prefix(frame, len)) return 1;
 +  return 0;
 +}
-diff --color -ruN ath-base/src/nw_pci.c ath-new/src/nw_pci.c
---- a/src/nw_pci.c	2026-11-27 15:05:07.000000000 -0400
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/src/nw_pci.c ath-new/src/nw_pci.c
+--- a/src/nw_pci.c	2026-11-29 01:53:55.738307176 -0400
 +++ b/src/nw_pci.c	2026-12-09 07:04:25.515318329 -0400
 @@ -57,8 +57,26 @@
    device_initialize(&g_dev.dev);
@@ -8651,8 +8651,8 @@ diff --color -ruN ath-base/src/nw_pci.c ath-new/src/nw_pci.c
    for (const struct pci_device_id *id = drv->id_table; id && id->vendor; id++)
      if (id->device == g_dev.device) return drv->probe(&g_dev, id);
    return -ENODEV; }
-diff --color -ruN ath-base/src/nw_wifi.c ath-new/src/nw_wifi.c
---- a/src/nw_wifi.c	2026-11-27 15:05:07.000000000 -0400
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/src/nw_wifi.c ath-new/src/nw_wifi.c
+--- a/src/nw_wifi.c	2026-11-29 01:53:55.738307176 -0400
 +++ b/src/nw_wifi.c	2026-12-09 07:04:25.515318329 -0400
 @@ -7,6 +7,7 @@
  #include "nw_mhi.h"
@@ -8701,7 +8701,7 @@ diff --color -ruN ath-base/src/nw_wifi.c ath-new/src/nw_wifi.c
      receive_report();
    }
    const unsigned f = nw_wifi_stats.frames; const int moved = f != last_frames; last_frames = f;
-diff --color -ruN ath-base/tests/awdl_proto_test.c ath-new/tests/awdl_proto_test.c
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/tests/awdl_proto_test.c ath-new/tests/awdl_proto_test.c
 --- a/tests/awdl_proto_test.c	1969-12-31 20:00:00.000000000 -0400
 +++ b/tests/awdl_proto_test.c	2026-12-10 08:52:53.123772862 -0400
 @@ -0,0 +1,1955 @@
@@ -10660,8 +10660,8 @@ diff --color -ruN ath-base/tests/awdl_proto_test.c ath-new/tests/awdl_proto_test
 +  printf("PASS: awdl_proto_test (%d checks)\n", g_checks);
 +  return 0;
 +}
-diff --color -ruN ath-base/tests/buffer_test.c ath-new/tests/buffer_test.c
---- a/tests/buffer_test.c	2026-11-27 15:05:07.000000000 -0400
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/tests/buffer_test.c ath-new/tests/buffer_test.c
+--- a/tests/buffer_test.c	2026-11-29 01:53:55.738307176 -0400
 +++ b/tests/buffer_test.c	2026-12-09 07:04:25.516858161 -0400
 @@ -471,10 +471,13 @@
    void *rx_head = rx->head; kfree_skb(rx);
@@ -10680,8 +10680,8 @@ diff --color -ruN ath-base/tests/buffer_test.c ath-new/tests/buffer_test.c
    nw_wifi_buffer_pool_configure(2048); /* room for one cached 1500-byte packet buffer */
    struct nw_buffer_stats before, after; nw_wifi_buffer_stats_get(&before);
    void *first_head = NULL;
-diff --color -ruN ath-base/tests/cfg80211_control_test.c ath-new/tests/cfg80211_control_test.c
---- a/tests/cfg80211_control_test.c	2026-11-27 15:05:07.000000000 -0400
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/tests/cfg80211_control_test.c ath-new/tests/cfg80211_control_test.c
+--- a/tests/cfg80211_control_test.c	2026-11-29 01:53:55.739580679 -0400
 +++ b/tests/cfg80211_control_test.c	2026-12-09 07:04:25.516858161 -0400
 @@ -14,6 +14,9 @@
  static struct cfg80211_internal_bss bss[2];
@@ -10760,8 +10760,8 @@ diff --color -ruN ath-base/tests/cfg80211_control_test.c ath-new/tests/cfg80211_
    begin(NW_CONTROL_SET_PORT); nw_control_reply_state(&request, previous, 0);
    nw_control_put_u32(&request, NW_CONTROL_ATTR_AUTHORIZED, 1); assert(exchange() == NW_CONTROL_STALE && ports == 1);
    assert(!nw_cfg80211_set_power(0) && stops == 2 && !netif_running(dev));
-diff --color -ruN ath-base/tests/mainline_runtime_test.c ath-new/tests/mainline_runtime_test.c
---- a/tests/mainline_runtime_test.c	2026-11-27 15:05:07.000000000 -0400
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/tests/mainline_runtime_test.c ath-new/tests/mainline_runtime_test.c
+--- a/tests/mainline_runtime_test.c	2026-11-29 01:53:55.739580679 -0400
 +++ b/tests/mainline_runtime_test.c	2026-12-10 00:17:47.664306983 -0400
 @@ -3,6 +3,7 @@
  #include "lx_plat.h"
@@ -12600,7 +12600,7 @@ diff --color -ruN ath-base/tests/mainline_runtime_test.c ath-new/tests/mainline_
    puts("mainline runtime: original cfg80211/mac80211 lifecycle, radio off/on, retained TX ownership/bounds/epoch, data progress under wiphy lock, nonlinear RX without linearization, original CQM notification encoding, stale-event rejection and complete teardown passed (radio operations simulated)");
    return 0;
  }
-diff --color -ruN ath-base/tests/p2p_awdl_test.c ath-new/tests/p2p_awdl_test.c
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/tests/p2p_awdl_test.c ath-new/tests/p2p_awdl_test.c
 --- a/tests/p2p_awdl_test.c	1969-12-31 20:00:00.000000000 -0400
 +++ b/tests/p2p_awdl_test.c	2026-12-09 07:04:25.516858161 -0400
 @@ -0,0 +1,791 @@
@@ -13395,8 +13395,8 @@ diff --color -ruN ath-base/tests/p2p_awdl_test.c ath-new/tests/p2p_awdl_test.c
 +  printf("PASS: p2p/awdl M-C1 host tests (%u assertions): multi-VDEV lifecycle, MAC derivation, ROC dwell & STA preemption, AWDL Action TX/RX & malformed rejection\n", checks);
 +  return 0;
 +}
-diff --color -ruN ath-base/tests/runtime_test.c ath-new/tests/runtime_test.c
---- a/tests/runtime_test.c	2026-11-27 15:05:07.000000000 -0400
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/tests/runtime_test.c ath-new/tests/runtime_test.c
+--- a/tests/runtime_test.c	2026-11-29 01:53:55.739580679 -0400
 +++ b/tests/runtime_test.c	2026-12-09 07:04:25.516858161 -0400
 @@ -287,7 +287,7 @@
    INIT_WORK(&work, busy_work); INIT_DELAYED_WORK(&timer, timer_work);
@@ -13416,8 +13416,8 @@ diff --color -ruN ath-base/tests/runtime_test.c ath-new/tests/runtime_test.c
    lx_cancel_work(&load);
    unsigned evaluations = 0;
    assert(wait_event_timeout_once(0, ++evaluations == 3, 20) > 0 && evaluations == 3);
-diff --color -ruN ath-base/tests/rx_rate_test.c ath-new/tests/rx_rate_test.c
---- a/tests/rx_rate_test.c	2026-11-27 15:05:07.000000000 -0400
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/tests/rx_rate_test.c ath-new/tests/rx_rate_test.c
+--- a/tests/rx_rate_test.c	2026-11-29 01:53:55.739580679 -0400
 +++ b/tests/rx_rate_test.c	2026-12-09 07:04:25.516858161 -0400
 @@ -24,7 +24,42 @@
      }
@@ -13464,8 +13464,8 @@ diff --color -ruN ath-base/tests/rx_rate_test.c ath-new/tests/rx_rate_test.c
 -  puts("PASS: VHT MCS 0-11 retain NSS, width and GI; original MCS 10/11 lose NSS, patched MCS 10/11 emit no warning; MCS 12 still reports invalid");
 +  puts("PASS: VHT 0-11, HE 0-13 (4096-QAM clamp), and out-of-range HT/VHT/HE/EHT clamp retain valid encoding/NSS/BW without mac80211 drop");
  }
-diff --color -ruN ath-base/tests/supplicant_test.c ath-new/tests/supplicant_test.c
---- a/tests/supplicant_test.c	2026-11-27 15:05:07.000000000 -0400
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/tests/supplicant_test.c ath-new/tests/supplicant_test.c
+--- a/tests/supplicant_test.c	2026-11-29 01:53:55.739580679 -0400
 +++ b/tests/supplicant_test.c	2026-12-09 07:04:25.516909176 -0400
 @@ -14,6 +14,7 @@
  #include "crypto/crypto.h"
@@ -13551,8 +13551,8 @@ diff --color -ruN ath-base/tests/supplicant_test.c ath-new/tests/supplicant_test
    mixed_mode = !strcmp(mode, "wpa2-mixed-tkip");
    wpa1_mode = !strcmp(mode, "wpa1-tkip");
    sae_mode = !strcmp(mode, "wpa3-sae");
-diff --color -ruN ath-base/tools/apply-ath12k-patches.py ath-new/tools/apply-ath12k-patches.py
---- a/tools/apply-ath12k-patches.py	2026-11-27 15:05:07.000000000 -0400
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/tools/apply-ath12k-patches.py ath-new/tools/apply-ath12k-patches.py
+--- a/tools/apply-ath12k-patches.py	2026-11-29 01:53:55.739580679 -0400
 +++ b/tools/apply-ath12k-patches.py	2026-12-10 03:41:37.906105080 -0400
 @@ -10,7 +10,22 @@
  subprocess.run(["python3", str(root / "tools/fetch-sources.py"), "--check"], check=True)
@@ -13587,8 +13587,8 @@ diff --color -ruN ath-base/tools/apply-ath12k-patches.py ath-new/tools/apply-ath
      for target in targets:
          original = root / "deps/linux/drivers/net/wireless/ath/ath12k" / target
          records.append({"patch": name, "target": target,
-diff --color -ruN ath-base/tools/build-supplicant.py ath-new/tools/build-supplicant.py
---- a/tools/build-supplicant.py	2026-11-27 15:05:07.000000000 -0400
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/tools/build-supplicant.py ath-new/tools/build-supplicant.py
+--- a/tools/build-supplicant.py	2026-11-29 01:53:55.740395010 -0400
 +++ b/tools/build-supplicant.py	2026-12-09 07:04:25.518041096 -0400
 @@ -55,8 +55,8 @@
      "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
@@ -13601,7 +13601,23 @@ diff --color -ruN ath-base/tools/build-supplicant.py ath-new/tools/build-supplic
      "command": command,
      "prepare_script_sha256": hashlib.sha256((root / "tools/prepare-supplicant.py").read_bytes()).hexdigest(),
  }, indent=2) + "\n")
-diff --color -ruN ath-base/tools/patches/ath12k-awdl-hw-datapath.patch ath-new/tools/patches/ath12k-awdl-hw-datapath.patch
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/tools/fetch-sources.py ath-new/tools/fetch-sources.py
+--- a/tools/fetch-sources.py	2026-11-29 01:53:55.740395010 -0400
++++ b/tools/fetch-sources.py	2026-12-14 10:53:59.302381041 -0400
+@@ -24,6 +24,12 @@
+         subprocess.run(["git", "clone", "--depth", "1", "--branch", source["ref"],
+                         "--filter=blob:none", "--sparse", source["url"], str(directory)], check=True)
+     revision = git(directory, "rev-parse", "HEAD")
++    if revision != source["commit"] and not check_only:
++        # The locked branch may have moved on since the lock was written: fetch the locked commit itself.
++        subprocess.run(["git", "-C", str(directory), "fetch", "--depth", "1", "--filter=blob:none",
++                        "origin", source["commit"]], check=True)
++        subprocess.run(["git", "-C", str(directory), "checkout", "-q", "--detach", source["commit"]], check=True)
++        revision = git(directory, "rev-parse", "HEAD")
+     if revision != source["commit"]:
+         raise SystemExit(f"{name}: expected {source['commit']}, found {revision}; preserve the existing checkout and select the locked source")
+     paths = [path.strip("/") for path in source["paths"]]
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/tools/patches/ath12k-awdl-hw-datapath.patch ath-new/tools/patches/ath12k-awdl-hw-datapath.patch
 --- a/tools/patches/ath12k-awdl-hw-datapath.patch	1969-12-31 20:00:00.000000000 -0400
 +++ b/tools/patches/ath12k-awdl-hw-datapath.patch	2026-12-10 07:14:06.675644799 -0400
 @@ -0,0 +1,1098 @@
@@ -14703,7 +14719,7 @@ diff --color -ruN ath-base/tools/patches/ath12k-awdl-hw-datapath.patch ath-new/t
 + 	nw_awdl_bridge_register_rx_filter(NULL, NULL);
 + 
 + 	for (i = ag->num_hw - 1; i >= 0; i--) {
-diff --color -ruN ath-base/tools/patches/ath12k-awdl-live-bridge.patch ath-new/tools/patches/ath12k-awdl-live-bridge.patch
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/tools/patches/ath12k-awdl-live-bridge.patch ath-new/tools/patches/ath12k-awdl-live-bridge.patch
 --- a/tools/patches/ath12k-awdl-live-bridge.patch	1969-12-31 20:00:00.000000000 -0400
 +++ b/tools/patches/ath12k-awdl-live-bridge.patch	2026-12-09 12:24:16.709647865 -0400
 @@ -0,0 +1,702 @@
@@ -15409,7 +15425,7 @@ diff --color -ruN ath-base/tools/patches/ath12k-awdl-live-bridge.patch ath-new/t
 + 	}
 + 
 + 	rcu_read_unlock();
-diff --color -ruN ath-base/tools/patches/ath12k-awdl-mgmt-rx-hook.patch ath-new/tools/patches/ath12k-awdl-mgmt-rx-hook.patch
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/tools/patches/ath12k-awdl-mgmt-rx-hook.patch ath-new/tools/patches/ath12k-awdl-mgmt-rx-hook.patch
 --- a/tools/patches/ath12k-awdl-mgmt-rx-hook.patch	1969-12-31 20:00:00.000000000 -0400
 +++ b/tools/patches/ath12k-awdl-mgmt-rx-hook.patch	2026-12-09 07:04:25.518410343 -0400
 @@ -0,0 +1,23 @@
@@ -15436,7 +15452,7 @@ diff --color -ruN ath-base/tools/patches/ath12k-awdl-mgmt-rx-hook.patch ath-new/
 + 	ieee80211_rx_ni(ath12k_ar_to_hw(ar), skb);
 + 
 + exit:
-diff --color -ruN ath-base/tools/patches/ath12k-awdl-mon-diag.patch ath-new/tools/patches/ath12k-awdl-mon-diag.patch
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/tools/patches/ath12k-awdl-mon-diag.patch ath-new/tools/patches/ath12k-awdl-mon-diag.patch
 --- a/tools/patches/ath12k-awdl-mon-diag.patch	1969-12-31 20:00:00.000000000 -0400
 +++ b/tools/patches/ath12k-awdl-mon-diag.patch	2026-12-09 12:24:25.406735044 -0400
 @@ -0,0 +1,356 @@
@@ -15796,7 +15812,7 @@ diff --color -ruN ath-base/tools/patches/ath12k-awdl-mon-diag.patch ath-new/tool
 + 		memset(ppdu_info, 0, sizeof(*ppdu_info));
 + 		ppdu_info->peer_id = HAL_INVALID_PEERID;
 + 		pmon->decap_format = DP_RX_DECAP_TYPE_RAW;
-diff --color -ruN ath-base/tools/patches/ath12k-awdl-mon-dot11-offset.patch ath-new/tools/patches/ath12k-awdl-mon-dot11-offset.patch
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/tools/patches/ath12k-awdl-mon-dot11-offset.patch ath-new/tools/patches/ath12k-awdl-mon-dot11-offset.patch
 --- a/tools/patches/ath12k-awdl-mon-dot11-offset.patch	1969-12-31 20:00:00.000000000 -0400
 +++ b/tools/patches/ath12k-awdl-mon-dot11-offset.patch	2026-12-10 00:40:54.347417960 -0400
 @@ -0,0 +1,23 @@
@@ -15823,7 +15839,7 @@ diff --color -ruN ath-base/tools/patches/ath12k-awdl-mon-dot11-offset.patch ath-
 + 							}
 + 							if (rok && rlen > 0) {
 + 								if (rx_info.decap_type == DP_RX_DECAP_TYPE_RAW &&
-diff --color -ruN ath-base/tools/patches/ath12k-awdl-monitor-vdev.patch ath-new/tools/patches/ath12k-awdl-monitor-vdev.patch
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/tools/patches/ath12k-awdl-monitor-vdev.patch ath-new/tools/patches/ath12k-awdl-monitor-vdev.patch
 --- a/tools/patches/ath12k-awdl-monitor-vdev.patch	1969-12-31 20:00:00.000000000 -0400
 +++ b/tools/patches/ath12k-awdl-monitor-vdev.patch	2026-12-09 07:04:25.518410343 -0400
 @@ -0,0 +1,175 @@
@@ -16002,7 +16018,7 @@ diff --color -ruN ath-base/tools/patches/ath12k-awdl-monitor-vdev.patch ath-new/
 + 	return ath12k_dp_rxdma_ring_sel_config_wcn7850_awdl(ab, mode);
 + }
 + 
-diff --color -ruN ath-base/tools/patches/ath12k-awdl-offchan-data-compl.patch ath-new/tools/patches/ath12k-awdl-offchan-data-compl.patch
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/tools/patches/ath12k-awdl-offchan-data-compl.patch ath-new/tools/patches/ath12k-awdl-offchan-data-compl.patch
 --- a/tools/patches/ath12k-awdl-offchan-data-compl.patch	1969-12-31 20:00:00.000000000 -0400
 +++ b/tools/patches/ath12k-awdl-offchan-data-compl.patch	2026-12-09 07:04:25.518410343 -0400
 @@ -0,0 +1,65 @@
@@ -16071,7 +16087,7 @@ diff --color -ruN ath-base/tools/patches/ath12k-awdl-offchan-data-compl.patch at
 + 		break;
 + 	case WMI_SCAN_EVENTID:
 + 		ath12k_scan_event(ab, skb);
-diff --color -ruN ath-base/tools/patches/ath12k-awdl-offchan-data-tx.patch ath-new/tools/patches/ath12k-awdl-offchan-data-tx.patch
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/tools/patches/ath12k-awdl-offchan-data-tx.patch ath-new/tools/patches/ath12k-awdl-offchan-data-tx.patch
 --- a/tools/patches/ath12k-awdl-offchan-data-tx.patch	1969-12-31 20:00:00.000000000 -0400
 +++ b/tools/patches/ath12k-awdl-offchan-data-tx.patch	2026-12-10 02:44:06.338382110 -0400
 @@ -0,0 +1,104 @@
@@ -16179,7 +16195,7 @@ diff --color -ruN ath-base/tools/patches/ath12k-awdl-offchan-data-tx.patch ath-n
 + 	return ret;
 + }
 + 
-diff --color -ruN ath-base/tools/patches/ath12k-awdl-reinject-dedup-and-mon-drain.patch ath-new/tools/patches/ath12k-awdl-reinject-dedup-and-mon-drain.patch
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/tools/patches/ath12k-awdl-reinject-dedup-and-mon-drain.patch ath-new/tools/patches/ath12k-awdl-reinject-dedup-and-mon-drain.patch
 --- a/tools/patches/ath12k-awdl-reinject-dedup-and-mon-drain.patch	1969-12-31 20:00:00.000000000 -0400
 +++ b/tools/patches/ath12k-awdl-reinject-dedup-and-mon-drain.patch	2026-12-09 07:04:25.518410343 -0400
 @@ -0,0 +1,242 @@
@@ -16425,7 +16441,7 @@ diff --color -ruN ath-base/tools/patches/ath12k-awdl-reinject-dedup-and-mon-drai
 + 	}
 + 
 + exit:
-diff --color -ruN ath-base/tools/patches/ath12k-awdl-roc-nonblocking.patch ath-new/tools/patches/ath12k-awdl-roc-nonblocking.patch
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/tools/patches/ath12k-awdl-roc-nonblocking.patch ath-new/tools/patches/ath12k-awdl-roc-nonblocking.patch
 --- a/tools/patches/ath12k-awdl-roc-nonblocking.patch	1969-12-31 20:00:00.000000000 -0400
 +++ b/tools/patches/ath12k-awdl-roc-nonblocking.patch	2026-12-09 07:04:25.518410343 -0400
 @@ -0,0 +1,60 @@
@@ -16489,7 +16505,7 @@ diff --color -ruN ath-base/tools/patches/ath12k-awdl-roc-nonblocking.patch ath-n
 + 	ret = wait_for_completion_timeout(&ar->scan.on_channel, 3 * HZ);
 + 	if (ret == 0) {
 + 		ath12k_warn(ar->ab, "failed to switch to channel for roc scan\n");
-diff --color -ruN ath-base/tools/patches/ath12k-awdl-roc-variants.patch ath-new/tools/patches/ath12k-awdl-roc-variants.patch
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/tools/patches/ath12k-awdl-roc-variants.patch ath-new/tools/patches/ath12k-awdl-roc-variants.patch
 --- a/tools/patches/ath12k-awdl-roc-variants.patch	1969-12-31 20:00:00.000000000 -0400
 +++ b/tools/patches/ath12k-awdl-roc-variants.patch	2026-12-09 07:04:25.518410343 -0400
 @@ -0,0 +1,19 @@
@@ -16512,7 +16528,7 @@ diff --color -ruN ath-base/tools/patches/ath12k-awdl-roc-variants.patch ath-new/
 + 			arg->scan_f_offchan_mgmt_tx = 1;
 + 			arg->scan_f_offchan_data_tx = 1;
 + 		}
-diff --color -ruN ath-base/tools/patches/ath12k-dp-peer-id-zero.patch ath-new/tools/patches/ath12k-dp-peer-id-zero.patch
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/tools/patches/ath12k-dp-peer-id-zero.patch ath-new/tools/patches/ath12k-dp-peer-id-zero.patch
 --- a/tools/patches/ath12k-dp-peer-id-zero.patch	1969-12-31 20:00:00.000000000 -0400
 +++ b/tools/patches/ath12k-dp-peer-id-zero.patch	2026-12-09 07:04:25.518410343 -0400
 @@ -0,0 +1,11 @@
@@ -16527,7 +16543,7 @@ diff --color -ruN ath-base/tools/patches/ath12k-dp-peer-id-zero.patch ath-new/to
 + 		return NULL;
 + 
 + 	index = ath12k_dp_peer_get_peerid_index(dp, peer_id);
-diff --color -ruN ath-base/tools/patches/ath12k-he-rx-tx-mcs-clamp.patch ath-new/tools/patches/ath12k-he-rx-tx-mcs-clamp.patch
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/tools/patches/ath12k-he-rx-tx-mcs-clamp.patch ath-new/tools/patches/ath12k-he-rx-tx-mcs-clamp.patch
 --- a/tools/patches/ath12k-he-rx-tx-mcs-clamp.patch	1969-12-31 20:00:00.000000000 -0400
 +++ b/tools/patches/ath12k-he-rx-tx-mcs-clamp.patch	2026-12-09 07:04:25.518410343 -0400
 @@ -0,0 +1,137 @@
@@ -16668,7 +16684,7 @@ diff --color -ruN ath-base/tools/patches/ath12k-he-rx-tx-mcs-clamp.patch ath-new
 + 		txrate.flags = RATE_INFO_FLAGS_HE_MCS;
 + 		txrate.he_gi = ath12k_he_gi_to_nl80211_he_gi(ts->sgi);
 + 		break;
-diff --color -ruN ath-base/tools/patches/mac80211-awdl-p2p-device-data.patch ath-new/tools/patches/mac80211-awdl-p2p-device-data.patch
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/tools/patches/mac80211-awdl-p2p-device-data.patch ath-new/tools/patches/mac80211-awdl-p2p-device-data.patch
 --- a/tools/patches/mac80211-awdl-p2p-device-data.patch	1969-12-31 20:00:00.000000000 -0400
 +++ b/tools/patches/mac80211-awdl-p2p-device-data.patch	2026-12-09 07:04:25.518410343 -0400
 @@ -0,0 +1,13 @@
@@ -16685,7 +16701,7 @@ diff --color -ruN ath-base/tools/patches/mac80211-awdl-p2p-device-data.patch ath
 + 		return TX_CONTINUE;
 + 
 + 	if (tx->flags & IEEE80211_TX_PS_BUFFERED)
-diff --color -ruN ath-base/tools/patches/mac80211-awdl-p2p-device-macaddr.patch ath-new/tools/patches/mac80211-awdl-p2p-device-macaddr.patch
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/tools/patches/mac80211-awdl-p2p-device-macaddr.patch ath-new/tools/patches/mac80211-awdl-p2p-device-macaddr.patch
 --- a/tools/patches/mac80211-awdl-p2p-device-macaddr.patch	1969-12-31 20:00:00.000000000 -0400
 +++ b/tools/patches/mac80211-awdl-p2p-device-macaddr.patch	2026-12-09 07:04:25.518410343 -0400
 @@ -0,0 +1,14 @@
@@ -16703,8 +16719,8 @@ diff --color -ruN ath-base/tools/patches/mac80211-awdl-p2p-device-macaddr.patch 
 + 		memcpy(sdata->vif.addr, wdev->address, ETH_ALEN);
 + 		ether_addr_copy(sdata->vif.bss_conf.addr, sdata->vif.addr);
 + 	} else {
-diff --color -ruN ath-base/tools/prepare-mac80211.py ath-new/tools/prepare-mac80211.py
---- a/tools/prepare-mac80211.py	2026-11-27 15:05:07.000000000 -0400
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/tools/prepare-mac80211.py ath-new/tools/prepare-mac80211.py
+--- a/tools/prepare-mac80211.py	2026-11-29 01:53:55.741339916 -0400
 +++ b/tools/prepare-mac80211.py	2026-12-09 07:04:25.518410343 -0400
 @@ -1,7 +1,8 @@
  #!/usr/bin/env python3
@@ -16761,8 +16777,8 @@ diff --color -ruN ath-base/tools/prepare-mac80211.py ath-new/tools/prepare-mac80
 +    "patched": patched,
  }, indent=2) + "\n")
  print(f"staged {len(paths)} {args.subsystem} source/header files: {output}")
-diff --color -ruN ath-base/tools/prepare.sh ath-new/tools/prepare.sh
---- a/tools/prepare.sh	2026-11-27 15:05:07.000000000 -0400
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/tools/prepare.sh ath-new/tools/prepare.sh
+--- a/tools/prepare.sh	2026-11-29 01:53:55.741339916 -0400
 +++ b/tools/prepare.sh	2026-12-09 07:04:25.518410343 -0400
 @@ -25,11 +25,10 @@
      s=s.replace(mark,'\t{ extern void nw_mhi_pre_load(struct mhi_controller *); nw_mhi_pre_load(mhi_cntrl); }\n'+mark,1)
@@ -16780,8 +16796,8 @@ diff --color -ruN ath-base/tools/prepare.sh ath-new/tools/prepare.sh
  # Sending a command is the condition of the wait in ath12k_wmi_cmd_send: that wait must evaluate it once per round and never after it has succeeded.
  rm -f $O/wmi.c; sed '/^int ath12k_wmi_cmd_send(/,/^}/ s/wait_event_timeout(/wait_event_timeout_once(/' $A/wmi.c > $O/wmi.c
  grep -q 'wait_event_timeout_once' $O/wmi.c || { echo "wmi.c patch missed" >&2; exit 1; }
-diff --color -ruN ath-base/tools/source-lock.json ath-new/tools/source-lock.json
---- a/tools/source-lock.json	2026-11-27 15:05:07.000000000 -0400
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/tools/source-lock.json ath-new/tools/source-lock.json
+--- a/tools/source-lock.json	2026-11-29 01:53:55.741339916 -0400
 +++ b/tools/source-lock.json	2026-12-09 07:06:10.701475176 -0400
 @@ -1,7 +1,7 @@
  {
@@ -16792,8 +16808,8 @@ diff --color -ruN ath-base/tools/source-lock.json ath-new/tools/source-lock.json
      "ref": "v7.0.14",
      "commit": "458c6079fc1d41d564c37679c8ace02cd83ee817",
      "paths": [
-diff --color -ruN ath-base/tools/sources.txt ath-new/tools/sources.txt
---- a/tools/sources.txt	2026-11-27 15:05:07.000000000 -0400
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/tools/sources.txt ath-new/tools/sources.txt
+--- a/tools/sources.txt	2026-11-29 01:53:55.741339916 -0400
 +++ b/tools/sources.txt	2026-12-09 07:04:25.518410343 -0400
 @@ -12,6 +12,9 @@
  src/nw_drop_reasons.c
@@ -16805,7 +16821,7 @@ diff --color -ruN ath-base/tools/sources.txt ath-new/tools/sources.txt
  src/nw_fils.c
  src/nw_mhi.c
  src/nw_net.c
-diff --color -ruN ath-base/tools/test-awdl-proto.py ath-new/tools/test-awdl-proto.py
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/tools/test-awdl-proto.py ath-new/tools/test-awdl-proto.py
 --- a/tools/test-awdl-proto.py	1969-12-31 20:00:00.000000000 -0400
 +++ b/tools/test-awdl-proto.py	2026-12-10 00:40:54.381418631 -0400
 @@ -0,0 +1,231 @@
@@ -17040,8 +17056,8 @@ diff --color -ruN ath-base/tools/test-awdl-proto.py ath-new/tools/test-awdl-prot
 +        ]
 +    },
 +}, indent=2) + "\n")
-diff --color -ruN ath-base/tools/test-buffers.py ath-new/tools/test-buffers.py
---- a/tools/test-buffers.py	2026-11-27 15:05:07.000000000 -0400
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/tools/test-buffers.py ath-new/tools/test-buffers.py
+--- a/tools/test-buffers.py	2026-11-29 01:53:55.741339916 -0400
 +++ b/tools/test-buffers.py	2026-12-09 08:37:31.096550771 -0400
 @@ -5,6 +5,7 @@
  import json
@@ -17091,8 +17107,8 @@ diff --color -ruN ath-base/tools/test-buffers.py ath-new/tools/test-buffers.py
  result = subprocess.run([str(out / "buffer-test")], cwd=root, text=True, capture_output=True)
  print(result.stdout, end="")
  if result.returncode:
-diff --color -ruN ath-base/tools/test-mainline-runtime.py ath-new/tools/test-mainline-runtime.py
---- a/tools/test-mainline-runtime.py	2026-11-27 15:05:07.000000000 -0400
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/tools/test-mainline-runtime.py ath-new/tools/test-mainline-runtime.py
+--- a/tools/test-mainline-runtime.py	2026-11-29 01:53:55.741339916 -0400
 +++ b/tools/test-mainline-runtime.py	2026-12-09 07:23:47.156677211 -0400
 @@ -6,6 +6,7 @@
  import shutil
@@ -17130,7 +17146,7 @@ diff --color -ruN ath-base/tools/test-mainline-runtime.py ath-new/tools/test-mai
  if result.returncode: raise SystemExit(result.stderr)
  result = subprocess.run([str(out / "runtime-test")], capture_output=True, text=True, timeout=30,
      env={**__import__('os').environ, 'UBSAN_OPTIONS': 'halt_on_error=1'})
-diff --color -ruN ath-base/tools/test-p2p-awdl.py ath-new/tools/test-p2p-awdl.py
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/tools/test-p2p-awdl.py ath-new/tools/test-p2p-awdl.py
 --- a/tools/test-p2p-awdl.py	1969-12-31 20:00:00.000000000 -0400
 +++ b/tools/test-p2p-awdl.py	2026-12-09 07:19:45.623964794 -0400
 @@ -0,0 +1,99 @@
@@ -17233,8 +17249,8 @@ diff --color -ruN ath-base/tools/test-p2p-awdl.py ath-new/tools/test-p2p-awdl.py
 +        ]
 +    },
 +}, indent=2) + "\n")
-diff --color -ruN ath-base/tools/test-supplicant.py ath-new/tools/test-supplicant.py
---- a/tools/test-supplicant.py	2026-11-27 15:05:07.000000000 -0400
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/tools/test-supplicant.py ath-new/tools/test-supplicant.py
+--- a/tools/test-supplicant.py	2026-11-29 01:53:55.741339916 -0400
 +++ b/tools/test-supplicant.py	2026-12-09 07:04:25.518410343 -0400
 @@ -62,6 +62,7 @@
      "wrong-sae",
@@ -17244,8 +17260,8 @@ diff --color -ruN ath-base/tools/test-supplicant.py ath-new/tools/test-supplican
  )
  output = ""
  for mode in modes:
-diff --color -ruN ath-base/userspace/driver_sheng.c ath-new/userspace/driver_sheng.c
---- a/userspace/driver_sheng.c	2026-11-27 15:05:07.000000000 -0400
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/userspace/driver_sheng.c ath-new/userspace/driver_sheng.c
+--- a/userspace/driver_sheng.c	2026-11-29 01:53:55.741339916 -0400
 +++ b/userspace/driver_sheng.c	2026-12-09 07:04:25.518410343 -0400
 @@ -17,11 +17,30 @@
    uint64_t generation;
@@ -17335,8 +17351,8 @@ diff --color -ruN ath-base/userspace/driver_sheng.c ath-new/userspace/driver_she
    sheng_release(driver);
  }
  static void *sheng_init(void *context, const char *ifname)
-diff --color -ruN ath-base/userspace/nw_supplicant_frontend.c ath-new/userspace/nw_supplicant_frontend.c
---- a/userspace/nw_supplicant_frontend.c	2026-11-27 15:05:07.000000000 -0400
+diff --color -ruN --exclude out --exclude deps --exclude .ref-revision --exclude '*.bak*' --exclude __pycache__ ath-base/userspace/nw_supplicant_frontend.c ath-new/userspace/nw_supplicant_frontend.c
+--- a/userspace/nw_supplicant_frontend.c	2026-11-29 01:53:55.742214769 -0400
 +++ b/userspace/nw_supplicant_frontend.c	2026-12-09 07:04:25.519846373 -0400
 @@ -8,6 +8,7 @@
  #include "common/sae.h"

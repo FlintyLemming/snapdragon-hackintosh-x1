@@ -11,10 +11,23 @@ JOBS="$(nproc 2>/dev/null || echo 8)"
 
 mkdir -p "$BUILD_ROOT" "$SRC_STAGE" "$WORK_DIR" "$OUT_EFI"
 
+# mu_basecore release/202608 at the commit the published DarwinBoot.efi was built with
+MU_BASECORE_COMMIT=20fa8d2f08786804a45a048d82aa705b1717fa3b
 if [ ! -f "$EDK2_DIR/MdePkg/MdePkg.dec" ]; then
-  echo "==> Cloning microsoft/mu_basecore (release/202608, shallow)..."
-  git clone --depth 1 -b release/202608 https://github.com/microsoft/mu_basecore.git "$EDK2_DIR"
+  echo "==> Cloning microsoft/mu_basecore (${MU_BASECORE_COMMIT:0:7}, shallow)..."
+  git init -q "$EDK2_DIR"
+  git -C "$EDK2_DIR" remote add origin https://github.com/microsoft/mu_basecore.git
+  git -C "$EDK2_DIR" fetch -q --depth 1 origin "$MU_BASECORE_COMMIT"
+  git -C "$EDK2_DIR" checkout -q --detach FETCH_HEAD
+elif [ "$(git -C "$EDK2_DIR" rev-parse HEAD 2>/dev/null)" != "$MU_BASECORE_COMMIT" ]; then
+  echo "WARNING: $EDK2_DIR is not at mu_basecore ${MU_BASECORE_COMMIT:0:7}; delete it to re-fetch the pinned commit" >&2
 fi
+
+# The DarwinBoot patches apply only on the pinned refs (tools/fetch-refs.sh)
+for pin in UniXNU_UniXNU:60f73051caf28c05c8833412d10a07d5dab2943e UniXNU_DarwinBoot:5243c68ec332a227fe3680cd5da6d5a0e127035c; do
+  have="$(git -C "$ROOT_DIR/refs/${pin%%:*}" rev-parse HEAD 2>/dev/null || true)"
+  [ "$have" = "${pin#*:}" ] || { echo "ERROR: refs/${pin%%:*} is at ${have:-nothing}, expected ${pin#*:}; run tools/fetch-refs.sh" >&2; exit 1; }
+done
 
 if [ ! -f "$EDK2_DIR/MdePkg/Library/BaseFdtLib/libfdt/libfdt/fdt.c" ] || \
    [ ! -d "$EDK2_DIR/MdePkg/Library/MipiSysTLib/mipisyst/library/include" ] || \

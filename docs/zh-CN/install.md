@@ -91,24 +91,42 @@ lsblk -o NAME,SIZE,PARTTYPENAME,PARTLABEL /dev/nvme0n1
 
 ## 4. 准备工具链、内核缓存和系统盘
 
+这一步有两个来源：工具链和 Apple 内核缓存来自 DroidVM（Linux 上），系统盘来自一台 Apple Silicon Mac 上的 Apple 安装器。
+
+### 4.1 工具链与内核缓存（DroidVM）
+
 内核编译器、Kernel Collection 链接器和 IPSW 解包工具都来自 [macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM)。本项目默认它在 `~/Documents/Github/xnulinux-dvm`，放在别处的话请设置 `DVM_DIR`。
 
 ```bash
 git clone https://github.com/Droid-VM/macOS-DroidVM.git ~/Documents/Github/xnulinux-dvm
 ```
 
-按 DroidVM 仓库的 `REPO-LAYOUT.md` 依次完成下面几步，并把 IPSW 配置换成 27.3（26C60）：
+按 DroidVM 仓库的 `REPO-LAYOUT.md` 完成下面两步：
 
 | 步骤 | DroidVM 命令 | 本项目用到的产物 |
 | --- | --- | --- |
 | 构建环境 | `scripts/setup-env.py toolchain`、`x12377`、`sources` | `toolchains/`、`out/x12377/`、`out/k27/xnu` |
-| IPSW 输入 | `scripts/product.py inputs` | `out/kc/kc27.bin`（Apple 内核缓存）、`artifacts/<版本>/boot/kernel.macho.trustcache` |
-| 系统盘 | `scripts/product.py disk <目录>` | 一个 GPT 磁盘镜像，含 iSC 分区和 APFS 容器 |
+| Apple 内核缓存 | `scripts/product.py inputs`，用 DroidVM 自带的 `configs/macos-27.2-26B123.json` | `out/kc/kc27.bin` |
 
-把系统盘镜像写入第 3 步建好的分区（**写之前务必再核对一次分区编号**）：
+- **KC 里的 Apple kext 来自 27.2（26B123）的 `kernelcache.release.vma2`**，不是 27.3。DroidVM 没有 27.3 的产品配置；维护者发布的每个版本都是“27.2 kext + 27.3（26C60）系统盘”这个组合（实测）。27.3 只出现在系统盘和信任缓存里（4.2 与第 6 步）。
+- DroidVM 仓库没有许可证，本项目不分发它的代码或补丁。维护者机器上对它的本地改动只是宿主环境适配：改用发行版自带 LLVM 的路径、不装 Darling / AppleClang、给较新的 clang 加 `-Wno-unused-but-set-global`。KC 保留哪些 Apple kext（`tools/stage1-kc/kc-keep-x1e.txt`）和 `__BOOTDATA` 段布局由 `build-kc-x1e.sh` 自己处理，不需要改 DroidVM 的 `kc-keep.txt` 或 `kc27-layout.py`。
+
+### 4.2 系统盘（在 Apple Silicon Mac 上制作）
+
+系统盘**不是**用 DroidVM 的 `product.py disk` 做的。维护者的做法（实测）：
+
+1. 在 Mac 上用你自己下载的 `UniversalMac_27.3_26C60_Restore.ipsw` 通过 [tart](https://github.com/cirruslabs/tart) 安装一台虚拟机。这走的是 Apple 自己的安装器（Virtualization.framework），磁盘大小不要超过第 3 步的 `pA`：
+
+   ```bash
+   tart create x1e-mac --from-ipsw UniversalMac_27.3_26C60_Restore.ipsw --disk-size 100
+   ```
+
+   装出的 `~/.tart/vms/x1e-mac/disk.img` 是完整的 Apple Silicon 布局：第 1 个分区是 iBootSystemContainer（里面有 iSCPreboot、xART、Hardware 三个卷，都由 Apple 安装器生成，本项目不自己造），第 2 个分区是主 APFS 容器（System、Data、带 cryptex 的 Preboot），第 3 个分区是 Recovery（不需要）。维护者最初装的是更早的版本，后来在 Mac 上离线升级到 26C60；直接用 26C60 的 IPSW 安装应得到同样的结果（推断）。
+2. 用 [xnulinux](https://github.com/AFK-surf/xnulinux) 的 `scripts/mk-macvm-disk.sh`（GPL-2.0，在 Mac 上运行）定制 Data 卷：本地用户与自动登录、跳过设置助理、关掉没有对应硬件的守护进程、把 cryptex 内容放到 dyld 不嫁接也能找到的位置等。`SRC=~/.tart/vms/x1e-mac/disk.img` 指定输入，产物是 `../macvm/mac.img`，同目录的 `mac.conf` 里有第 5 步要用的 `ROOT_UUID` 和 `BOOT_UUID`。这个脚本是为 xnulinux 的 hosted 场景写的：它需要 `GPU=` 指向一个 CPU Metal bundle（xnulinux 的 `gpu/xnu-cpu-metal`），最后几行会把镜像传进 xnulinux 虚拟机，没有那台虚拟机时这几行会失败，此时 `mac.img` 和 `mac.conf` 已经写好，可以忽略。
+3. 把 `mac.img` 拷到 Yoga 的 Linux 上，写入第 3 步建好的分区（**写之前务必再核对一次分区编号**）：
 
 ```bash
-sudo losetup -Pf --show macos-disk.img
+sudo losetup -Pf --show mac.img
 ```
 
 假设上面输出 `/dev/loop0`，镜像里第 1 个分区是 iSC，第 2 个是 APFS：
@@ -143,7 +161,7 @@ tools/gen-identity.py
 sudo tools/detect-disk-layout.py /dev/nvme0n1 --write
 ```
 
-**③ 填入 APFS 卷 UUID。** 在任意 macOS 环境（DroidVM 虚拟机、xnulinux，或挂载了这个镜像的 Mac）里运行 `diskutil apfs list`：
+**③ 填入 APFS 卷 UUID。** 4.2 第 2 步生成的 `mac.conf` 里已经有这两个值（`ROOT_UUID`、`BOOT_UUID`）；也可以在挂载了这个镜像的 Mac 上运行 `diskutil apfs list` 查看：
 
 - `X1E_ROOT_UUID`：`Macintosh HD`（Role: System）卷的 UUID
 - `X1E_BOOT_UUID`：Data 卷所在卷组（Volume Group）的 UUID，也就是 `Preboot/` 下那个目录的名字
@@ -176,16 +194,19 @@ export X1E_MACOS_BUILD=custom
 tools/stage1-kc/build-kc-x1e.sh
 ```
 
-- `fetch-refs.sh` 浅克隆 UniXNU、DarwinBoot、Ath12kWifi 等参考仓库，放到 `refs/`。
+- `fetch-refs.sh` 浅克隆 UniXNU、DarwinBoot、Ath12kWifi 等参考仓库，放到 `refs/`。构建要用的几个固定在发布版本所用的提交上：UniXNU `60f7305`、DarwinBoot `5243c68`（`patches/efi/` 只能打在这个提交上）、lenzhang/UniXNU-xiaomipad8pro `223b22c`、NativeMetal `f884d7e`、Ath12kWifi `61c3fac`；`--update` 不会移动它们。`build-unixnu-efi.sh` 另外把 mu_basecore 固定在 `20fa8d2`，并在 refs 不在固定提交时停下。
 - `build-unixnu-efi.sh` 生成 `build/efi/UniXNU.efi` 和 `DarwinBoot.efi`。
 - `prepare-tree.sh` 把 `patches/xnu-x1e/` 打到 DroidVM 的 k27 内核树上。
 - `prepare-ath12k.sh` 克隆 UniXNU/Ath12kWifi 的固定提交 `61c3fac`，打上 [Ath12kWifi-x1e-overlay.patch](../../patches/drivers/Ath12kWifi-x1e-overlay.patch)（AWDL / 隔空投送引擎和 WCN7850 数据通路修复），再下载锁定版本的 Linux、wpa_supplicant 源码，生成 `build/ath12k/src`。Wi-Fi 驱动 X1EWifi 和 wpa_supplicant 都从这里编译。
 - `build-kc-x1e.sh` 编译内核和全部原生 kext，再与 Apple kext 链接成 `build/efi/kc-x1e.macho`，同时生成 `.adt`（设备树，包含你的序列号）和 `.gpuaddon`（Wi-Fi / 蓝牙固件包）。
-- `X1E_MACOS_BUILD=custom` 跳过维护者机器上的信任缓存校验。把 DroidVM 生成的信任缓存复制过来：
+- `build-kc-x1e.sh` 会自动把 Apple 开源的 [IONetworkingFamily-188](https://github.com/apple-oss-distributions/IONetworkingFamily/tree/IONetworkingFamily-188) 头文件克隆到 `build/`（APSL；已有副本可用 `IONETWORKING_DIR` 指定）。
+- `X1E_MACOS_BUILD=custom` 跳过只对维护者那份 26C60 信任缓存的哈希校验。信任缓存要和系统盘是同一个 macOS 版本，用 4.2 里那个 IPSW 生成（只在本机 `build/` 里用，不要提交或分享）：
 
 ```bash
-cp ~/Documents/Github/xnulinux-dvm/artifacts/27.3/boot/kernel.macho.trustcache build/efi/kc-x1e.macho.trustcache
+tools/build-trustcache.py --ipsw UniversalMac_27.3_26C60_Restore.ipsw
 ```
+
+  它从 IPSW 里取出 StaticTrustCache 和 Cryptex1 的 SystemOS、AppOS 两个信任缓存，写成 `build/efi/kc-x1e.macho.trustcache`。维护者那份另外在最前面多一个模块，是自己重签名的 MenuBarAgent 的 CDHash（可选，用 `--extra` 加）；除此之外与本工具的输出逐字节相同（实测）。
 
 > 构建脚本检测到 hosted `xnu.ko` 正在运行时会拒绝编译，防止把宿主机卡死。
 

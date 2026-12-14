@@ -102,8 +102,14 @@ python3 -I "$ROOT/tools/stage5-wifi/build-ath12k-objs.py" --incremental-awdl
 SDK_KERN_INC="$DVM/toolchains/sdks/MacOSX26.1.sdk/System/Library/Frameworks/Kernel.framework/Headers"
 NET_INC="$WORK/inc-net"
 mkdir -p "$AES_OUT" "$STANDIN_OUT" "$NVME_OUT" "$DISP_OUT" "$METAL_OUT" "$EAN_OUT" "$NET_OUT" "$HID_OUT" "$USB_OUT" "$GPU_PROBE_OUT" "$WIFI_PROBE_OUT" "$NET_INC/IOKit"
-if [ -d "${XNULINUX_DIR:-$HOME/Documents/Github/xnulinux}/build/IONetworkingFamily-188" ] && [ ! -e "$NET_INC/IOKit/network" ]; then
-  ln -s "${XNULINUX_DIR:-$HOME/Documents/Github/xnulinux}/build/IONetworkingFamily-188" "$NET_INC/IOKit/network"
+# X1EEthernet needs Apple's open-source IONetworkingFamily-188 headers (APSL-2.0); the SDK's copy lacks the reserved
+# vtable slots it links against (_RESERVEDIONetworkController5 ...). Fetched once into build/.
+NET_SRC="${IONETWORKING_DIR:-$ROOT/build/IONetworkingFamily-188}"
+if [ ! -f "$NET_SRC/IOEthernetController.h" ]; then
+  git clone -q --depth 1 --branch IONetworkingFamily-188 https://github.com/apple-oss-distributions/IONetworkingFamily.git "$NET_SRC"
+fi
+if [ ! -e "$NET_INC/IOKit/network" ]; then
+  ln -s "$NET_SRC" "$NET_INC/IOKit/network"
 fi
 if [ ! -f "$USB_OUT/OriginalUsbXhciABI.h" ]; then
   python3 "$ROOT/refs/lenzhang_UniXNU-xiaomipad8pro/tooling/k27/xhci-abi.py" header \
@@ -512,6 +518,15 @@ for cname in ("geni-i2c", "hid-rdesc", "i2c-hid", "hid-keyboard", "hid-pointer",
 # stage 3.3: Qualcomm X1E80100 DWC3 xHCI host controller bridge (AppleUSBXHCI 3-slot subclass + polled-IRQ nub)
 usb_obj = usb_out / "X1EUsbXhci.o"
 usb_abi = (usb_out / "OriginalUsbXhciABI.h").read_text()
+# xhci-abi.py renders every slot it does not gate as opaque. X1EUsbXhci also overrides slots 418 / 420, whose
+# real symbols in abi-26C5035r-mac17j.json are __ZN12AppleUSBXHCI9regRead32Eyj / __ZN12AppleUSBXHCI10regWrite32Eyjj
+# (PORTSC filtering for the Type-C ports): name them here instead of in a hand-edited header.
+for opaque, named in (("virtual void opaque418_122748();", "virtual uint32_t regRead32(uint64_t, uint32_t);"),
+                      ("virtual void opaque420_269576();", "virtual void regWrite32(uint64_t, uint32_t, uint32_t);")):
+    if usb_abi.count(opaque) == 1:
+        usb_abi = usb_abi.replace(opaque, named)
+    elif usb_abi.count(named) != 1:
+        raise SystemExit(f"Unrecognized AppleUSBXHCI ABI slot: {opaque}")
 device_slot = "virtual void opaque299_340410();"
 if usb_abi.count(device_slot) != 1:
     raise SystemExit("Unrecognized AppleUSBXHCI device ABI")

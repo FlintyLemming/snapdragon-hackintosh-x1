@@ -5999,7 +5999,7 @@ static constexpr uint32_t kFormatBGRA = 'BGRA', kFormatRGhA = 'RGhA', kFormatB3A
 // '&BGA' plane 0 comes in two forms: WindowServer's framebuffers carry plain BGRA rows (bytes per element 4, linear row bytes),
 // while surfaces whose plane is described by the compressed accounting report one 16-line tile row (16 x the 16-pixel-aligned
 // width x 4) as their row bytes. Nothing here compresses, so both hold linear BGRA: the second form's rows are bpr / 16 apart
-// (the Metal driver views them the same way, tools/stage4-native-metal/patch-bga-linear.py).
+// (the Metal driver views them the same way, tools/stage4-native-metal/history/patch-bga-linear.py).
 static uint64_t losslessLinearRowBytes(uint64_t planeRowBytes, uint64_t width)
 {
     const uint64_t linear = planeRowBytes / 16u;

@@ -9,21 +9,22 @@
 #
 # The two patches are cumulative: they replace x1e-native-metal-all.patch, x1e-wave1-16-gpu-opt.patch,
 # trackA-rt-pass-opt.patch, ui-smoothness-6layer-b1-b4.patch and air-absdiff-and-opencl.patch, which are kept
-# only as history.
+# only as history in history/.
 #
-# Needs on the Mac: Xcode (macOS 27 SDK), Homebrew meson ninja bison llvm@22, rustup nightly with rust-src.
+# Needs on the Mac: Xcode (macOS 27 SDK), Homebrew python (>= 3.10) meson ninja bison llvm@22, rustup nightly with rust-src.
 # Usage: MAC_HOST=<ssh alias of your Mac> tools/stage4-native-metal/prepare-sources-on-mac.sh [--force]
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 MAC_HOST="${MAC_HOST:-mac-builder}"
 FORCE="${1:-}"
 
-ssh "$MAC_HOST" 'mkdir -p ~/x1e-native-metal/patches'
+WORK_DIR="${X1E_NM_WORK:-x1e-native-metal}"   # relative to the Mac user's home; build-bundle-on-mac.sh expects the default
+ssh "$MAC_HOST" "mkdir -p ~/$WORK_DIR/patches"
 scp -q "$ROOT/tools/stage4-native-metal/patches/"{NativeMetal-x1e-v59.patch,mesa-85fda3b-x1e-ir3.patch} \
-  "$MAC_HOST":~/x1e-native-metal/patches/
-ssh "$MAC_HOST" "FORCE=$FORCE bash -s" <<'REMOTE_EOF'
+  "$MAC_HOST":"$WORK_DIR"/patches/
+ssh "$MAC_HOST" "FORCE=$FORCE WORK_DIR=$WORK_DIR bash -s" <<'REMOTE_EOF'
 set -euo pipefail
-WORK="$HOME/x1e-native-metal"
+WORK="$HOME/$WORK_DIR"
 cd "$WORK"
 if [ "$FORCE" = --force ]; then rm -rf src mesa build-mesa-arm64e; fi
 
@@ -40,7 +41,8 @@ if [ ! -d mesa ]; then
 fi
 
 if [ ! -x venv/bin/python3 ]; then
-  python3 -m venv venv
+  # Mesa's meson.build needs Python >= 3.10; macOS's /usr/bin/python3 is 3.9, so use Homebrew's.
+  /opt/homebrew/bin/python3 -m venv venv
   venv/bin/pip install -q mako pyyaml packaging
 fi
 
@@ -61,5 +63,5 @@ if [ ! -f build-mesa-arm64e/src/freedreno/ir3/libfreedreno_ir3.a ]; then
     src/freedreno/isa/libir3decode.a src/freedreno/isa/libir3encode.a src/util/blake3/libblake3.a \
     src/util/libmesa_util.a src/util/libmesa_util_simd.a
 fi
-echo "~/x1e-native-metal ready: NativeMetal f884d7e + v59, Mesa 85fda3b + ir3 fixes"
+echo "~/$WORK_DIR ready: NativeMetal f884d7e + v59, Mesa 85fda3b + ir3 fixes"
 REMOTE_EOF
