@@ -31,7 +31,8 @@ This guide takes you from nothing to a working macOS 27 boot on a Lenovo Yoga Sl
 | --- | --- |
 | Laptop | Lenovo Yoga Slim 7x Gen 9 (type **83ED**; sold in China as YOGA Air 14s Snapdragon), X1E-78-100. Only the 32 GB model has been tested |
 | Storage | At least **100 GB** of unallocated NVMe space for macOS, plus about **60 GB** on the Linux side for build output |
-| Optional | An Apple Silicon Mac (to build the GPU Metal plugin, the audio HAL plugin and the video daemon); a USB-C Ethernet adapter (handy for debugging) |
+| Mac | An Apple Silicon Mac. It is required to make the system disk (step 4.2) and later builds the GPU Metal plugin, the audio HAL plugin and the video daemon |
+| Optional | A USB-C Ethernet adapter (handy for debugging) |
 
 ### Software
 

@@ -31,7 +31,8 @@
 | --- | --- |
 | 筆電 | Lenovo Yoga Slim 7x Gen 9（型號 **83ED**，中國大陸名稱 YOGA Air 14s 驍龍版），X1E-78-100。目前只驗證過 32 GB 記憶體版本 |
 | 儲存 | NVMe 上至少 **100 GB** 未配置空間給 macOS，Linux 端另需約 **60 GB** 存放建置產物 |
-| 選用 | 一台 Apple 晶片 Mac（編譯 GPU Metal 外掛、音訊 HAL 外掛與影片常駐程式）；一個 USB-C 有線網路卡（方便除錯） |
+| Mac | 一台 Apple 晶片 Mac：製作系統碟（第 4.2 步）必須用到，之後還用來編譯 GPU Metal 外掛、音訊 HAL 外掛與影片常駐程式 |
+| 選用 | 一個 USB-C 有線網路卡（方便除錯） |
 
 ### 軟體
 
