@@ -187,6 +187,11 @@ void SnapI2CHIDPointer::ptpFrame(void *ctx, const struct hid_ptp_contact *c, uin
         tips += c[i].tip != 0;
         confident += c[i].tip && c[i].confident;
     }
+    self->fTwoFrames += confident == 2;
+    self->fThreeFrames += confident == 3;
+    self->fFourFrames += confident >= 4;
+    self->fReleases += self->fTouching && !tips;
+    self->fTouching = tips != 0;
     uint32_t mtButtons = buttons;
     if (self->fHandover && self->fEngine.l.buttons == 1u) {
         const bool separate = __atomic_load_n(&gX1EClickpadMode, __ATOMIC_ACQUIRE) != 0;
@@ -271,6 +276,7 @@ void SnapI2CHIDPointer::resetTouch()
 {
     if (!fPtpArmed)
         return;
+    fTouching = false;
     clock_get_uptime(&fNow);
     fClickpad.reset([&](uint32_t mask) { dispatchRelativePointerEvent(fNow, 0, 0, mask); });
     hid_ptp_engine_reset(&fEngine, uptimeUs(fNow), &fSink);

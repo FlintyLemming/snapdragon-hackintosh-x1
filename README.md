@@ -36,14 +36,14 @@ Snapdragon Hackintosh 让 macOS 27 **直接跑在骁龙 X Elite 笔记本上**�
 
 内核用 Apple 开源的 xnu-12377 加上本项目的补丁编译。CPU、GPU、显示、NVMe、USB、输入、Wi-Fi、蓝牙、音频、电池、视频编解码都由本项目编写的 kext 驱动，并与 macOS 27.3 自带的 kext 一起链接成 Kernel Collection。
 
-## 跑分（Geekbench 7，同一台 Yoga Slim 7x 32 GB）
+## 跑分（Geekbench 7 历史最高，同一台 Yoga Slim 7x 32 GB）
 
 | 项目 | macOS 27.3（本项目） | Windows 11（同机） | 对比 |
 | --- | ---: | ---: | ---: |
 | CPU 单核 | **2,219** | 2,119 | +4.7% |
 | CPU 多核 | **16,025** | 14,967 | +7.1% |
-| GPU Metal | **13,226** | — | 约为同机 Win11 GPU 得分的 83% |
-| GPU OpenCL | **10,212** | 15,910 | 64% |
+| GPU Metal | **20,619** | — | 约为同机 Win11 GPU 得分的 1.3 倍 |
+| GPU OpenCL | **15,427** | 15,910 | 97.0% |
 
 流畅度：在 Safari 起始页拖动带毛玻璃效果的窗口，平均 **90.02 FPS**，1% low 87.58 FPS，0% 的帧超过 16 ms。同时启动地图和照片时拖窗平均 **86.35 FPS**。GPU 显存带宽 **97 GB/s**，CPU 内存带宽 **115 GB/s**（与 Win11 持平）。测试方法和逐版本优化见[跑分与优化](docs/zh-CN/benchmarks.md)。
 
@@ -63,7 +63,8 @@ Snapdragon Hackintosh 让 macOS 27 **直接跑在骁龙 X Elite 笔记本上**�
 | 扬声器 / 麦克风 | ✅ | 四扬声器外放，内置麦克风录音 |
 | 电池 | ✅ | 电量、充电状态、循环次数 |
 | 4K 视频硬件加速 | ✅ | H.264 / HEVC 硬编硬解，VP9 / AV1 硬解 |
-| 外接显示器（USB-C DP） | 🔧 | 已能读取 EDID 并训练链路，画面输出调试中 |
+| 外接显示器（USB-C DP） | ✅ | 3 个 USB-C 口都能输出，最高 2560×1600 144 Hz；镜像或扩展桌面，60 / 120 / 144 Hz 切换，10 档 HiDPI |
+| 一线通触控显示器 | ✅ | 一根 USB-C 线同时传画面、触控和 USB，触控绑定外屏，最多 10 指（实测 CYS 2560×1600 触控屏） |
 | 雷电 / USB4 隧道 | 🔧 | 调试中 |
 | 睡眠与唤醒 | ⏳ | 待验证 |
 | iPhone 镜像 / 随航 / 接力 | ⏳ | 待验证 |
@@ -91,10 +92,10 @@ Snapdragon Hackintosh 让 macOS 27 **直接跑在骁龙 X Elite 笔记本上**�
 | --- | --- |
 | [patches/xnu-x1e/](patches/xnu-x1e/) | xnu-12377 内核补丁（SMP、控制台、PSCI、内存布局、macOS 27 适配、睡眠等） |
 | [patches/efi/](patches/efi/) | DarwinBoot 补丁（30 GiB 内存窗口、EBS 诊断） |
-| [patches/drivers/](patches/drivers/) | 上游驱动补丁（16 CPU、RTC 时钟、Ath12k AWDL） |
+| [patches/drivers/](patches/drivers/) | 上游驱动补丁（16 CPU、RTC 时钟、Ath12kWifi 完整改动） |
 | [tools/stage1-kc/](tools/stage1-kc/) | **原生 kext 源码**与 Kernel Collection 构建脚本 |
 | [tools/stage1-kernel/](tools/stage1-kernel/) | XNU 内核构建、Apple 设备树（ADT）生成 |
-| [tools/stage4-native-metal/](tools/stage4-native-metal/) | Adreno X1-85 原生 Metal 插件的补丁与构建脚本 |
+| [tools/stage4-native-metal/](tools/stage4-native-metal/) | Adreno X1-85 原生 Metal 插件（`v59`）的完整补丁与构建脚本 |
 | [tools/stage5-wifi/](tools/stage5-wifi/)、[tools/stage5-bt/](tools/stage5-bt/) | Wi-Fi / 蓝牙用户态组件 |
 | [tools/perf-suite/](tools/perf-suite/)、[tools/frame-pacing/](tools/frame-pacing/) | 跑分与流畅度测试套件（提交 PR 时必须用） |
 | [config/](config/) | 引导菜单模板、本机配置模板 |

@@ -14,6 +14,7 @@
 #include "X1EAdrenoService.h"
 #include "X1EGpuPageTable.h"
 #include "X1EGpuSlumberPolicy.h"
+#include "X1EGpuTlbBatch.h"
 #include "X1EPlatformShared.h"
 
 #include <IOKit/IOBufferMemoryDescriptor.h>
@@ -262,6 +263,7 @@ static volatile int32_t gX1EGpu2mPages = 1;
 static volatile int32_t gX1EGpuLlcc = 1;
 static volatile int32_t gX1EGpuPtWb = 1;
 static volatile int32_t gX1EGpuTlbVa = 1;
+static volatile int32_t gX1EGpuTlbBatch = 1;
 
 struct IoMdSegProvider {
     IOMemoryDescriptor *desc = nullptr;
@@ -365,12 +367,16 @@ struct CpState {
     bool ready = false;
     bool zapLoaded = false;
 
-    // 5.12: CB0 TLB invalidation telemetry (per-VA TLBIVAL vs full TLBIALL)
+    // 5.12 & Route 2: CB0 TLB invalidation telemetry & bounded deferred TLB batch
     volatile uint64_t tlbAllCount = 0ULL;
     volatile uint64_t tlbVaCalls = 0ULL;
     volatile uint64_t tlbVaPages = 0ULL;
     volatile uint64_t tlbSyncPolls = 0ULL;
     volatile uint64_t tlbSyncMaxPolls = 0ULL;
+    x1e_gpu::TlbBatchQueue<IOMemoryDescriptor> tlbBatch{};
+    volatile uint64_t tlbBatchFlushes = 0ULL;
+    volatile uint64_t tlbBatchDrained = 0ULL;
+    volatile uint64_t tlbBatchOverlapFlushes = 0ULL;
 
     // 4.52: Dual-ring preemption state
     uint32_t preemptBootMode = 0u;
@@ -623,22 +629,27 @@ static void syncCb0TlbAllLocked()
 // leaf entries in the target range while preserving all unrelated TLB entries (e.g.
 // WindowServer 3K/4K compositor surfaces). Ranges <= 4 MiB use CB0_TLBIVA; larger ranges
 // fall back to CB0_TLBIALL. Caller must hold gCp.ptLock.
-static void syncCb0TlbRangeLocked(uint64_t iova, uint64_t bytes)
+static void emitCb0TlbVaNoSyncLocked(uint64_t iova, uint64_t pages)
 {
     constexpr uint64_t kAsid = 2ULL;
+    volatile uint8_t *smmu8 = reinterpret_cast<volatile uint8_t *>(gCp.smmu);
+    volatile uint64_t *tlbiva =
+        reinterpret_cast<volatile uint64_t *>(smmu8 + gCp.cb0Off + 0x600u);
+    uint64_t va = iova & ~4095ULL;
+    const uint64_t asidBits = kAsid << 48;
+    for (uint64_t p = 0ULL; p < pages; p++, va += 4096ULL) {
+        *tlbiva = asidBits | ((va >> 12) & 0xFFFFFFFFFFFULL);
+    }
+}
+
+static void syncCb0TlbRangeLocked(uint64_t iova, uint64_t bytes)
+{
     constexpr uint64_t kTlbVaMaxPages = 1024ULL; // 4 MiB (covers 3K/4K offscreen surfaces)
     const uint64_t pages = (bytes + 4095ULL) >> 12;
     if (__atomic_load_n(&gX1EGpuTlbVa, __ATOMIC_ACQUIRE) != 0 &&
         pages > 0ULL && pages <= kTlbVaMaxPages &&
         iova < (1ULL << 39) && bytes <= (1ULL << 39) - iova) {
-        volatile uint8_t *smmu8 = reinterpret_cast<volatile uint8_t *>(gCp.smmu);
-        volatile uint64_t *tlbiva =
-            reinterpret_cast<volatile uint64_t *>(smmu8 + gCp.cb0Off + 0x600u);
-        uint64_t va = iova & ~4095ULL;
-        const uint64_t asidBits = kAsid << 48;
-        for (uint64_t p = 0ULL; p < pages; p++, va += 4096ULL) {
-            *tlbiva = asidBits | ((va >> 12) & 0xFFFFFFFFFFFULL);
-        }
+        emitCb0TlbVaNoSyncLocked(iova, pages);
         __asm__ volatile("dsb sy" ::: "memory");
         syncCb0TlbWaitLocked();
         __atomic_add_fetch(&gCp.tlbVaCalls, 1ULL, __ATOMIC_RELAXED);
@@ -646,6 +657,60 @@ static void syncCb0TlbRangeLocked(uint64_t iova, uint64_t bytes)
         return;
     }
     syncCb0TlbAllLocked();
+}
+
+using TlbBatchEntry = x1e_gpu::TlbBatchQueue<IOMemoryDescriptor>::Entry;
+
+static void releaseDrainedTlbEntries(const TlbBatchEntry *entries, uint32_t count)
+{
+    for (uint32_t i = 0u; i < count; ++i) {
+        if (entries[i].md) {
+            entries[i].md->complete(entries[i].readOnly ? kIODirectionOut : kIODirectionInOut);
+            entries[i].md->release();
+        }
+    }
+}
+
+static uint32_t flushTlbBatchLocked(TlbBatchEntry *outDrained, uint32_t cap)
+{
+    if (gCp.tlbBatch.count == 0u)
+        return 0u;
+    uint64_t totalPages = 0ULL;
+    const uint32_t n = gCp.tlbBatch.drain(outDrained, cap, &totalPages);
+    if (n == 0u)
+        return 0u;
+
+    bool usedVa = false;
+    if (__atomic_load_n(&gX1EGpuTlbVa, __ATOMIC_ACQUIRE) != 0 &&
+        totalPages > 0ULL &&
+        totalPages <= x1e_gpu::TlbBatchQueue<IOMemoryDescriptor>::kVaFlushMaxPages) {
+        bool allValid = true;
+        for (uint32_t i = 0u; i < n; ++i) {
+            if (outDrained[i].iova >= (1ULL << 39) ||
+                outDrained[i].bytes > (1ULL << 39) - outDrained[i].iova) {
+                allValid = false;
+                break;
+            }
+        }
+        if (allValid) {
+            for (uint32_t i = 0u; i < n; ++i) {
+                const uint64_t pages = x1e_gpu::TlbBatchQueue<IOMemoryDescriptor>::pagesFor(outDrained[i].bytes);
+                if (pages > 0ULL)
+                    emitCb0TlbVaNoSyncLocked(outDrained[i].iova, pages);
+            }
+            __asm__ volatile("dsb sy" ::: "memory");
+            syncCb0TlbWaitLocked();
+            __atomic_add_fetch(&gCp.tlbVaCalls, 1ULL, __ATOMIC_RELAXED);
+            __atomic_add_fetch(&gCp.tlbVaPages, totalPages, __ATOMIC_RELAXED);
+            usedVa = true;
+        }
+    }
+    if (!usedVa) {
+        syncCb0TlbAllLocked();
+    }
+    __atomic_add_fetch(&gCp.tlbBatchFlushes, 1ULL, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&gCp.tlbBatchDrained, n, __ATOMIC_RELAXED);
+    return n;
 }
 
 static bool setupGpuSmmuCb0(volatile uint32_t *smmu, bool allocPreempt)
@@ -1887,8 +1952,12 @@ bool x1eAdrenoCpBringup(volatile uint32_t *smmuVa,
     PE_parse_boot_argn("x1e-gpu-tlb-va", &tlbVaArg, sizeof(tlbVaArg));
     __atomic_store_n(&gX1EGpuTlbVa, tlbVaArg ? 1 : 0, __ATOMIC_RELEASE);
 
-    IOLog("[x1e-gpu] === Stage 4.3b GPU CP/SQE/PM4 Bring-up (sqe=%u zap=%u preempt=%u pages2m=%d llcc=%d ptWb=%d tlbVa=%d) ===\n",
-          x1e_sqe_fw_size, x1e_zap_fw_size, preemptArg, gX1EGpu2mPages, gX1EGpuLlcc, gX1EGpuPtWb, gX1EGpuTlbVa);
+    uint32_t tlbBatchArg = 1u;
+    PE_parse_boot_argn("x1e-gpu-tlb-batch", &tlbBatchArg, sizeof(tlbBatchArg));
+    __atomic_store_n(&gX1EGpuTlbBatch, tlbBatchArg ? 1 : 0, __ATOMIC_RELEASE);
+
+    IOLog("[x1e-gpu] === Stage 4.3b GPU CP/SQE/PM4 Bring-up (sqe=%u zap=%u preempt=%u pages2m=%d llcc=%d ptWb=%d tlbVa=%d tlbBatch=%d) ===\n",
+          x1e_sqe_fw_size, x1e_zap_fw_size, preemptArg, gX1EGpu2mPages, gX1EGpuLlcc, gX1EGpuPtWb, gX1EGpuTlbVa, gX1EGpuTlbBatch);
     if (x1e_sqe_fw_size < 64u || x1e_sqe_fw_size > kSizeSqe) {
         IOLog("[x1e-gpu] Invalid SQE firmware size %u\n", x1e_sqe_fw_size);
         return false;
@@ -2009,7 +2078,14 @@ IOReturn x1eGpuMapClientPages(uint64_t iova, IOMemoryDescriptor *md, uint64_t by
         return kIOReturnBadArgument;
 
     const bool allow2m = (__atomic_load_n(&gX1EGpu2mPages, __ATOMIC_RELAXED) != 0);
+    TlbBatchEntry drained[x1e_gpu::TlbBatchQueue<IOMemoryDescriptor>::kMaxEntries];
+    uint32_t drainedN = 0u;
     IOLockLock(gCp.ptLock);
+    if (gCp.tlbBatch.overlaps(iova, bytes)) {
+        drainedN = flushTlbBatchLocked(drained, x1e_gpu::TlbBatchQueue<IOMemoryDescriptor>::kMaxEntries);
+        if (drainedN)
+            __atomic_add_fetch(&gCp.tlbBatchOverlapFlushes, 1ULL, __ATOMIC_RELAXED);
+    }
     bool ok = gCp.clientPt.mapDescriptor(iova, md, bytes, writeback, shareability, true, readOnly, allow2m);
     if (!ok) {
         IOLog("[x1e-gpu] clientPt mapDescriptor failed: used=%u iova=%#llx bytes=%#llx\n",
@@ -2017,6 +2093,8 @@ IOReturn x1eGpuMapClientPages(uint64_t iova, IOMemoryDescriptor *md, uint64_t by
               static_cast<unsigned long long>(bytes));
     }
     IOLockUnlock(gCp.ptLock);
+    if (drainedN)
+        releaseDrainedTlbEntries(drained, drainedN);
     return ok ? kIOReturnSuccess : kIOReturnNoMemory;
 }
 
@@ -2028,13 +2106,22 @@ IOReturn x1eGpuRemapClientPagesNonCoherent(uint64_t iova, IOMemoryDescriptor *md
         return kIOReturnBadArgument;
 
     const bool allow2m = (__atomic_load_n(&gX1EGpu2mPages, __ATOMIC_RELAXED) != 0);
+    TlbBatchEntry drained[x1e_gpu::TlbBatchQueue<IOMemoryDescriptor>::kMaxEntries];
+    uint32_t drainedN = 0u;
     IOLockLock(gCp.ptLock);
+    if (gCp.tlbBatch.overlaps(iova, bytes)) {
+        drainedN = flushTlbBatchLocked(drained, x1e_gpu::TlbBatchQueue<IOMemoryDescriptor>::kMaxEntries);
+        if (drainedN)
+            __atomic_add_fetch(&gCp.tlbBatchOverlapFlushes, 1ULL, __ATOMIC_RELAXED);
+    }
     const bool ok = gCp.clientPt.mapDescriptor(iova, md, bytes, /*writeback=*/false,
                                                /*shareability=*/2u, /*user=*/true, /*readOnly=*/false,
                                                allow2m);
     if (ok)
         syncCb0TlbRangeLocked(iova, bytes);
     IOLockUnlock(gCp.ptLock);
+    if (drainedN)
+        releaseDrainedTlbEntries(drained, drainedN);
     return ok ? kIOReturnSuccess : kIOReturnNoMemory;
 }
 
@@ -2045,10 +2132,88 @@ void x1eGpuUnmapClientPages(uint64_t iova, uint64_t bytes)
     if (iova >= (1ULL << 39) || bytes > (1ULL << 39) - iova)
         return;
 
+    TlbBatchEntry drained[x1e_gpu::TlbBatchQueue<IOMemoryDescriptor>::kMaxEntries];
+    uint32_t drainedN = 0u;
     IOLockLock(gCp.ptLock);
+    if (gCp.tlbBatch.overlaps(iova, bytes)) {
+        drainedN = flushTlbBatchLocked(drained, x1e_gpu::TlbBatchQueue<IOMemoryDescriptor>::kMaxEntries);
+        if (drainedN)
+            __atomic_add_fetch(&gCp.tlbBatchOverlapFlushes, 1ULL, __ATOMIC_RELAXED);
+    }
     gCp.clientPt.unmapRange(iova, bytes);
     syncCb0TlbRangeLocked(iova, bytes);
     IOLockUnlock(gCp.ptLock);
+    if (drainedN)
+        releaseDrainedTlbEntries(drained, drainedN);
+}
+
+void x1eGpuUnmapClientPagesDeferred(uint64_t iova, uint64_t bytes,
+                                    IOMemoryDescriptor *md, bool readOnly)
+{
+    auto releaseDirect = [&]() {
+        if (md) {
+            md->complete(readOnly ? kIODirectionOut : kIODirectionInOut);
+            md->release();
+        }
+    };
+    if (!gCp.ready || !bytes || (iova & 4095ULL) || (bytes & 4095ULL) ||
+        iova >= (1ULL << 39) || bytes > (1ULL << 39) - iova) {
+        releaseDirect();
+        return;
+    }
+
+    TlbBatchEntry drained[x1e_gpu::TlbBatchQueue<IOMemoryDescriptor>::kMaxEntries];
+    uint32_t drainedN = 0u;
+    bool mdQueued = false;
+
+    IOLockLock(gCp.ptLock);
+    gCp.clientPt.unmapRange(iova, bytes);
+    const bool batchOn = (__atomic_load_n(&gX1EGpuTlbBatch, __ATOMIC_ACQUIRE) != 0);
+    if (!batchOn || !md ||
+        bytes >= x1e_gpu::TlbBatchQueue<IOMemoryDescriptor>::kMaxBytes) {
+        if (gCp.tlbBatch.count > 0u) {
+            drainedN = gCp.tlbBatch.drain(drained, x1e_gpu::TlbBatchQueue<IOMemoryDescriptor>::kMaxEntries, nullptr);
+            syncCb0TlbAllLocked();
+            __atomic_add_fetch(&gCp.tlbBatchFlushes, 1ULL, __ATOMIC_RELAXED);
+            __atomic_add_fetch(&gCp.tlbBatchDrained, drainedN, __ATOMIC_RELAXED);
+        } else {
+            syncCb0TlbRangeLocked(iova, bytes);
+        }
+    } else if (gCp.tlbBatch.shouldFlushAfterPush(bytes)) {
+        if (gCp.tlbBatch.count >= x1e_gpu::TlbBatchQueue<IOMemoryDescriptor>::kMaxEntries) {
+            drainedN = flushTlbBatchLocked(drained, x1e_gpu::TlbBatchQueue<IOMemoryDescriptor>::kMaxEntries);
+            (void)gCp.tlbBatch.push(iova, bytes, md, readOnly);
+            mdQueued = true;
+        } else {
+            (void)gCp.tlbBatch.push(iova, bytes, md, readOnly);
+            mdQueued = true;
+            drainedN = flushTlbBatchLocked(drained, x1e_gpu::TlbBatchQueue<IOMemoryDescriptor>::kMaxEntries);
+        }
+    } else {
+        mdQueued = gCp.tlbBatch.push(iova, bytes, md, readOnly);
+        if (!mdQueued) {
+            drainedN = flushTlbBatchLocked(drained, x1e_gpu::TlbBatchQueue<IOMemoryDescriptor>::kMaxEntries);
+            mdQueued = gCp.tlbBatch.push(iova, bytes, md, readOnly);
+        }
+    }
+    IOLockUnlock(gCp.ptLock);
+
+    if (drainedN)
+        releaseDrainedTlbEntries(drained, drainedN);
+    if (!mdQueued)
+        releaseDirect();
+}
+
+void x1eGpuFlushPendingTlb()
+{
+    if (!gCp.ready || !gCp.ptLock)
+        return;
+    TlbBatchEntry drained[x1e_gpu::TlbBatchQueue<IOMemoryDescriptor>::kMaxEntries];
+    IOLockLock(gCp.ptLock);
+    const uint32_t drainedN = flushTlbBatchLocked(drained, x1e_gpu::TlbBatchQueue<IOMemoryDescriptor>::kMaxEntries);
+    IOLockUnlock(gCp.ptLock);
+    if (drainedN)
+        releaseDrainedTlbEntries(drained, drainedN);
 }
 
 IOReturn x1eGpuSubmitIbs(const uint64_t *iovas, const uint32_t *dwords,
@@ -2567,12 +2732,26 @@ void x1eGpuSet2mPages(bool enable)
 void x1eGpuGetTlbStats(X1EGpuTlbStats *out)
 {
     if (!out) return;
-    out->tlbVaEnabled    = (__atomic_load_n(&gX1EGpuTlbVa, __ATOMIC_ACQUIRE) != 0);
-    out->tlbAllCount     = __atomic_load_n(&gCp.tlbAllCount, __ATOMIC_RELAXED);
-    out->tlbVaCalls      = __atomic_load_n(&gCp.tlbVaCalls, __ATOMIC_RELAXED);
-    out->tlbVaPages      = __atomic_load_n(&gCp.tlbVaPages, __ATOMIC_RELAXED);
-    out->tlbSyncPolls    = __atomic_load_n(&gCp.tlbSyncPolls, __ATOMIC_RELAXED);
-    out->tlbSyncMaxPolls = __atomic_load_n(&gCp.tlbSyncMaxPolls, __ATOMIC_RELAXED);
+    out->tlbVaEnabled        = (__atomic_load_n(&gX1EGpuTlbVa, __ATOMIC_ACQUIRE) != 0);
+    out->tlbBatchEnabled     = (__atomic_load_n(&gX1EGpuTlbBatch, __ATOMIC_ACQUIRE) != 0);
+    out->tlbAllCount         = __atomic_load_n(&gCp.tlbAllCount, __ATOMIC_RELAXED);
+    out->tlbVaCalls          = __atomic_load_n(&gCp.tlbVaCalls, __ATOMIC_RELAXED);
+    out->tlbVaPages          = __atomic_load_n(&gCp.tlbVaPages, __ATOMIC_RELAXED);
+    out->tlbSyncPolls        = __atomic_load_n(&gCp.tlbSyncPolls, __ATOMIC_RELAXED);
+    out->tlbSyncMaxPolls     = __atomic_load_n(&gCp.tlbSyncMaxPolls, __ATOMIC_RELAXED);
+    out->batchFlushes        = __atomic_load_n(&gCp.tlbBatchFlushes, __ATOMIC_RELAXED);
+    out->batchDrained        = __atomic_load_n(&gCp.tlbBatchDrained, __ATOMIC_RELAXED);
+    out->batchOverlapFlushes = __atomic_load_n(&gCp.tlbBatchOverlapFlushes, __ATOMIC_RELAXED);
+    uint32_t pendCnt = 0u;
+    uint64_t pendBytes = 0ULL;
+    if (gCp.ptLock) {
+        IOLockLock(gCp.ptLock);
+        pendCnt   = gCp.tlbBatch.count;
+        pendBytes = gCp.tlbBatch.totalBytes;
+        IOLockUnlock(gCp.ptLock);
+    }
+    out->pendingCount = pendCnt;
+    out->pendingBytes = pendBytes;
 }
 
 bool x1eGpuGetTlbVa()
@@ -2583,6 +2762,18 @@ bool x1eGpuGetTlbVa()
 void x1eGpuSetTlbVa(bool enable)
 {
     __atomic_store_n(&gX1EGpuTlbVa, enable ? 1 : 0, __ATOMIC_RELEASE);
+}
+
+bool x1eGpuGetTlbBatch()
+{
+    return __atomic_load_n(&gX1EGpuTlbBatch, __ATOMIC_ACQUIRE) != 0;
+}
+
+void x1eGpuSetTlbBatch(bool enable)
+{
+    __atomic_store_n(&gX1EGpuTlbBatch, enable ? 1 : 0, __ATOMIC_RELEASE);
+    if (!enable)
+        x1eGpuFlushPendingTlb();
 }
 
 bool x1eGpuGetLlcc()
@@ -2658,6 +2849,7 @@ bool x1eGpuTryEnterSlumber(bool forceWaitIdle)
 {
     if (!gCp.ready || !gCp.lock)
         return false;
+    x1eGpuFlushPendingTlb();
     IOLockLock(gCp.lock);
     bool ok = enterSlumberLocked(forceWaitIdle);
     IOLockUnlock(gCp.lock);
@@ -2679,6 +2871,7 @@ void x1eGpuPrepareForSystemSleep()
     x1eGmuPreSystemSleep();
     if (!gCp.ready || !gCp.lock)
         return;
+    x1eGpuFlushPendingTlb();
     IOLockLock(gCp.lock);
     __atomic_store_n(&gCp.systemSleepBlocked, true, __ATOMIC_RELEASE);
     bool ok = enterSlumberLocked(true);

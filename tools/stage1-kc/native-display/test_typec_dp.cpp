@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "X1ETypecDp.h"
+#include "X1EUcsi.h"
 
 namespace {
 
@@ -64,7 +65,7 @@ void testPs8830Encode()
     assert(regs[0] == 0x23u && regs[1] == 0x00u && regs[2] == 0x00u);
 
     /* USB4 */
-    x1e_typec_dp::ps8830Encode(0u, 3u, 0u, 0x0000u, false, regs);
+    x1e_typec_dp::ps8830Encode(0u, 4u, 0u, 0x0000u, false, regs);
     assert(regs[0] == 0x05u && regs[1] == 0x00u && regs[2] == 0x80u);
 
     /* Disconnected */
@@ -341,6 +342,35 @@ void sinkWr(void *c, uint32_t off, uint32_t v)
     }
 }
 
+void testPortRouting()
+{
+    using namespace x1e_typec_dp;
+    MockPhy phy{};
+    MmioOps io{&phy, phyRd, phyWr, auxDelay};
+    PortRouting route{};
+    assert(restorePortRouting(io, route) && phy.writes == 0);
+    for (uint32_t index = 0; index < sizeof(phy.regs) / sizeof(uint32_t); ++index)
+        phy.regs[index] = (index + 3u) & 0xffu;
+    const MockPhy original = phy;
+    savePortRouting(io, route);
+    assert(qmpComInitDp(io, 1, false));
+    DpRate rate{};
+    assert(dpRateFor(5400u, rate));
+    assert(qmpDpPhyPowerOn(io, rate, 4u, true).err == kPhyErrNone);
+    assert(qmpDpSetSwing(io, 5400u, 1u, 1u));
+    savePortRouting(io, route);
+    phy.regs[kQmpComPhyModeCtrl / 4] = 1;
+    const uint32_t before = phy.writes;
+    assert(!restorePortRouting(io, route) && phy.writes == before && route.saved);
+    phy.regs[kQmpComPhyModeCtrl / 4] = 2;
+    assert(restorePortRouting(io, route) && !route.saved);
+    assert(memcmp(phy.regs, original.regs, kQmpDpSerdesOff) == 0);
+    const uint32_t power = (kQmpDpPhyOff + kQmpDpPhyPdCtl) / 4;
+    assert(phy.regs[power] == original.regs[power]);
+    const uint32_t after = phy.writes;
+    assert(restorePortRouting(io, route) && phy.writes == after);
+}
+
 void testPhyAndLinkTrain()
 {
     using namespace x1e_typec_dp;
@@ -395,6 +425,7 @@ void testPhyAndLinkTrain()
     assert(sk.regs[kDpConfigurationCtrl >> 2] == 0x4077u);
     assert(sk.regs[kDpLaneMapping >> 2] == 0xE4u);
     assert((sk.regs[kDpMainlinkCtrl >> 2] & 3u) == 1u);
+    assert(sk.regs[kDpMainlinkCtrl >> 2] & (1u << 25));
     assert(sk.regs[kDpStateCtrl >> 2] == 0u);
     assert(lt.status[0] == 0x77u && lt.status[1] == 0x77u && (lt.status[2] & 1u));
 
@@ -404,6 +435,11 @@ void testPhyAndLinkTrain()
     dpAuxInit(nio);
     lt = dpLinkTrain(nio, pio, r, 4u, caps);
     assert(lt.rc == -110 && lt.stage == 1);
+    assert(nr.regs[kDpStateCtrl >> 2] == 0u && nr.dpcd[0x102] == 0u);
+    uint8_t invalidCaps[16] = {0, 0, 0, 1};
+    assert(!validSinkCaps(invalidCaps));
+    assert(dpLinkTrain(nio, pio, r, 4u, invalidCaps).rc == -22);
+    assert(dpLinkTrain(nio, pio, r, 3u, caps).rc == -22);
 }
 
 struct MockGeniState {
@@ -461,23 +497,23 @@ void testClockAndGdscOffsets()
 {
     static_assert(x1e_typec_dp::kGccPhysSize == 0x200000ULL, "GCC size mismatch");
     static_assert(x1e_typec_dp::kDispCcPhysSize == 0x20000ULL, "DISP_CC size mismatch");
-    static_assert(x1e_typec_dp::kGccQup1MAhbCbcr == 0x23150u, "QUP1 M AHB offset mismatch");
-    static_assert(x1e_typec_dp::kGccQup1SAhbCbcr == 0x23154u, "QUP1 S AHB offset mismatch");
-    static_assert(x1e_typec_dp::kGccQup1MAhbEnBit == (1u << 20), "QUP1 M AHB bit mismatch");
-    static_assert(x1e_typec_dp::kGccQup1SAhbEnBit == (1u << 21), "QUP1 S AHB bit mismatch");
+    using namespace x1e_typec_dp;
+    static_assert(kGccQupMAhbCbcr == 0x23000u && kGccQupSAhbCbcr == 0x23004u);
+    static_assert(kGccQupVote == 0x52020u && (kGccQupMAhbEnBit | kGccQupSAhbEnBit) == 0xc0u);
     static_assert(x1e_typec_dp::kGccDispAhbCbcr == 0x27004u, "GCC DISP AHB offset mismatch");
-    static_assert(x1e_typec_dp::kGccUsb3PrimGdscr == 0x39004u, "USB30 PRIM GDSCR offset mismatch");
-    static_assert(x1e_typec_dp::kGccUsb3PhyPrimBcr == 0x50000u, "USB3 PHY PRIM BCR mismatch");
-    static_assert(x1e_typec_dp::kGccUsb4Dp0PhyPrimBcr == 0x50010u, "USB4 DP0 PHY PRIM BCR mismatch");
+    static_assert(kDpPorts[0].usbBase == 0x39000 && kDpPorts[0].phyReset == 0x50000);
+    static_assert(kDpPorts[1].usbBase == 0xa1000 && kDpPorts[1].phyReset == 0x2a000);
+    static_assert(kDpPorts[2].usbBase == 0xa2000 && kDpPorts[2].phyReset == 0xa3000);
+    static_assert(kDpPorts[0].pixelConfig(true) == 0x2200 && kDpPorts[0].linkSource == 1);
+    static_assert(kDpPorts[1].pixelConfig(true) == 0x2400 && kDpPorts[1].linkSource == 2);
+    static_assert(kDpPorts[2].pixelConfig(true) == 0x2600 && kDpPorts[2].linkSource == 3);
+    static_assert(kDpPorts[0].linkRcg + 0x18 == 0x818c && kDpPorts[0].pixelRcg == 0x8190);
+    static_assert(kDpPorts[1].linkRcg + 0x18 == 0x8220 && kDpPorts[1].pixelRcg == 0x81d8);
+    static_assert(kDpPorts[2].linkRcg + 0x18 == 0x8254 && kDpPorts[2].pixelRcg == 0x8258);
     static_assert(x1e_typec_dp::kDispCcMdssGdscr == 0x9000u, "MDSS GDSCR offset mismatch");
     static_assert(x1e_typec_dp::kDispCcNonGdscAhbCbcr == 0xC004u, "DISP_CC NON_GDSC AHB offset mismatch");
 
-    assert(x1e_typec_dp::kGccQup1MAhbCbcr == 0x23150u);
-    assert(x1e_typec_dp::kGccQup1SAhbCbcr == 0x23154u);
     assert(x1e_typec_dp::kGccDispAhbCbcr == 0x27004u);
-    assert(x1e_typec_dp::kGccUsb3PrimGdscr == 0x39004u);
-    assert(x1e_typec_dp::kGccUsb3PhyPrimBcr == 0x50000u);
-    assert(x1e_typec_dp::kGccUsb4Dp0PhyPrimBcr == 0x50010u);
     assert(x1e_typec_dp::kDispCcMdssGdscr == 0x9000u);
     assert(x1e_typec_dp::kDispCcPhysSize == 0x20000ULL);
     static_assert(x1e_typec_dp::kQmpComPhyModeCtrl == 0x0000u, "COM PHY_MODE_CTRL mismatch");
@@ -586,9 +622,236 @@ void testVideoStreamMath()
     assert(tp.displayHctl == 0x0A6F0070u);
 }
 
+void testUcsi()
+{
+    using Session = x1e_batt::UcsiSession;
+    Session session{};
+    Session::Stage target;
+    uint8_t packet[52] = {0x20, 1};
+    auto receive = [&](uint32_t cci) {
+        session.writing = false;
+        session.reading = true;
+        memcpy(packet + 4, &cci, sizeof(cci));
+        assert(!session.next(true, target));
+        session.received(packet, sizeof(packet));
+        session.received(nullptr, 0);
+        assert(session.step != Session::Failed);
+    };
+    auto send = [&](uint64_t expected) {
+        assert(!session.next(false, target));
+        assert(session.next(true, target) == expected);
+        session.sent(target);
+        assert(!session.next(true, target));
+    };
+    session.step = Session::Version;
+    receive(0);
+    send(1);
+    receive(1u << 27);
+    send(0xdbe70005u);
+    receive(Session::kBusy | Session::kDone);
+    assert(!session.next(true, target));
+    receive(Session::kDone);
+    send(Session::kCommandAck);
+    receive(Session::kDone);
+    assert(!session.next(true, target));
+    receive(Session::kAck);
+    send(6);
+    packet[20] = 3;
+    receive(Session::kDone | 0x1000u);
+    send(Session::kCommandAck);
+    for (unsigned port = 1; port <= 3; ++port) {
+        receive(Session::kAck);
+        send(0x12u | (port << 16));
+        packet[18] = port == 2 ? 8 : 0;
+        receive(Session::kDone | 0x900u | 4u);
+        send(port == 2 ? Session::kChangeAck : Session::kCommandAck);
+    }
+    for (unsigned mode = 0; mode < 2; ++mode) {
+        receive(Session::kAck);
+        send(0x201000cu | (uint64_t(mode) << 32));
+        packet[16] = 1;
+        packet[17] = 255;
+        receive(Session::kDone | 0x600u);
+        send(Session::kCommandAck);
+    }
+    assert(session.conn[1].altSvid[1] == 0xff01);
+    receive(Session::kAck | 4u);
+    assert(session.step == Session::Idle);
+    const unsigned changes[] = {2u, 1u, 3u, 2u, 3u, 1u};
+    for (unsigned port : changes) {
+        receive(Session::kAck | (port << 1));
+        send(0x12u | (port << 16));
+        receive(Session::kDone | 0x900u | (port << 1));
+        send(Session::kChangeAck);
+        receive(Session::kAck);
+        assert(session.step == Session::Idle);
+    }
+    assert(session.changes == 6 && !session.conn[1].altSvid[1]);
+    receive(Session::kBusy);
+    assert(session.notified && !session.next(true, target));
+    receive(Session::kAck | 8u);
+    assert(!session.next(true, target));
+    session.deadline = 100;
+    assert(!session.timedOut(true, 100));
+    session.reading = true;
+    assert(!session.timedOut(true, 99) && session.timedOut(true, 100));
+    session.received(packet, 51);
+    assert(session.step == Session::Failed && !session.next(true, target));
+}
+
+void testFastMirror()
+{
+    using namespace x1e_typec_dp;
+    uint8_t edid[128] = {0, 255, 255, 255, 255, 255, 255, 0};
+    writeDtd(edid + 54, 26780, 2560, 160, 1600, 41);
+    edid[62] = 48;
+    edid[63] = 32;
+    edid[64] = 0x35;
+    edid[71] = 0x1a;
+    memcpy(edid + 72, edid + 54, 18);
+    writeDtd(edid + 72, 53562, 2560, 160, 1600, 41);
+    fillEdidChecksum(edid);
+    EdidSummary preferred{};
+    VideoMode normal{}, fast{};
+    assert(parseEdidBlock0(edid, preferred) && videoModeFromEdid(preferred, normal));
+    assert(fastMirrorMode(edid, normal, fast) && fast.pclkKhz == 535620u);
+    TuParams tu{};
+    assert(dpComputeTu(fast.pclkKhz, 24u, 4u, 5400u, tu));
+    assert(!dpComputeTu(fast.pclkKhz, 24u, 4u, 2700u, tu));
+    assert(!dpComputeTu(fast.pclkKhz, 24u, 2u, 5400u, tu));
+    uint32_t numerator, denominator, mvid, nvid;
+    assert(rcgComputeMn(1350000u, fast.pclkKhz, numerator, denominator));
+    dpMvidNvid(5400u, numerator, denominator, mvid, nvid);
+    assert(uint64_t(mvid) * 540000u == uint64_t(nvid) * 535620u);
+    uint8_t full[256] = {};
+    memcpy(full, edid, 128);
+    full[126] = 1;
+    fillEdidChecksum(full);
+    uint8_t *cta = full + 128;
+    cta[0] = 2;
+    cta[1] = 3;
+    cta[2] = 46;
+    uint8_t *native = cta + 82;
+    writeDtd(native, 64429, 2560, 160, 1600, 45);
+    native[8] = 48;
+    native[9] = 32;
+    native[10] = 0x45;
+    native[17] = 0x1e;
+    fillEdidChecksum(cta);
+    assert(cta144Mode(full, 256, normal, fast) && fast.pclkKhz == 644290u && !fast.vNeg);
+    ExternalTimings menu{};
+    menu.build(fast, full, 256, 5400, 4);
+    assert(menu.count == 1);
+    full[8] = 0x0f;
+    full[9] = 0x33;
+    full[10] = 0x5a;
+    full[11] = 0xbc;
+    fillEdidChecksum(full);
+    menu.build(fast, full, 256, 5400, 4);
+    assert(menu.count == 3 && menu.hz(0) == 144 && menu.hz(1) == 120 && menu.hz(2) == 60);
+    assert(menu.modes[0].vtotal == 1645 && menu.modes[1].vtotal == 1641 && menu.modes[2].vNeg);
+    assert(modeMilliHz(menu.modes[0]) == 143995 && modeMilliHz(menu.modes[1]) == 119999);
+    const VideoMode medium = menu.modes[1];
+    menu.build(medium, full, 128, 5400, 4);
+    assert(menu.count == 2 && menu.hz(0) == 120 && menu.hz(1) == 60);
+    menu.build(normal, full, 256, 5400, 4);
+    assert(menu.count == 1 && menu.hz(0) == 60);
+    menu.build(fast, full, 256, 2700, 4);
+    assert(menu.count == 1);
+    menu.build(fast, full, 256, 5400, 2);
+    assert(menu.count == 1);
+    menu.build(fast, full, 255, 5400, 4);
+    assert(menu.count == 1);
+    full[255] ^= 1;
+    menu.build(fast, full, 256, 5400, 4);
+    assert(menu.count == 1);
+    full[255] ^= 1;
+    assert(validFrameSample(18, 125000000, 144) && validFrameSample(15, 125000000, 120));
+    assert(validFrameSample(7, 125000000, 60) && validFrameSample(8, 125000000, 60));
+    assert(!validFrameSample(15, 125000000, 144) && !validFrameSample(18, 125000000, 120));
+    assert(!validFrameSample(0, 125000000, 144) && !validFrameSample(144, 1000000000, 144));
+    assert(dpComputeTu(fast.pclkKhz, 24, 4, 5400, tu));
+    assert(!dpComputeTu(fast.pclkKhz, 30, 4, 5400, tu));
+    assert(rcgComputeMn(1350000, fast.pclkKhz / 2, numerator, denominator));
+    assert(uint64_t(numerator) * 2700000u / denominator >= 644289u);
+    assert(!cta144Mode(full, 255, normal, fast));
+    native[17] |= 128;
+    assert(!cta144Mode(full, 256, normal, fast));
+    fillEdidChecksum(cta);
+    assert(!cta144Mode(full, 256, normal, fast));
+    cta[2] = 110;
+    fillEdidChecksum(cta);
+    assert(!cta144Mode(full, 256, normal, fast));
+    edid[89] |= 0x80u;
+    fillEdidChecksum(edid);
+    assert(!fastMirrorMode(edid, normal, fast));
+    edid[89] = 0x1au;
+    assert(!fastMirrorMode(edid, normal, fast));
+    edid[80]++;
+    fillEdidChecksum(edid);
+    assert(!fastMirrorMode(edid, normal, fast));
+}
+
+void testConnectorSelection()
+{
+    using namespace x1e_typec_dp;
+    DpConnectors connectors{};
+    const uint32_t usb = packPort(1, 1, 0, 0xff00, false);
+    const uint32_t dp = packPort(0, 2, 3, 0xff01, true);
+    const uint32_t flipped = packPort(1, 2, 5, 0xff01, true);
+    connectors.update(3, dp);
+    connectors.update(0, usb);
+    connectors.update(1, packPort(0, 2, 4, 0xff01, true));
+    connectors.update(2, packPort(0, 4, 0, 0, false));
+    assert(connectors.info(2).mux == 4);
+    assert(!connectors.request() && !connectors.changes());
+    for (uint32_t index = 0; index < kPortCount; ++index) {
+        connectors.update(index, dp);
+        assert(connectors.candidate() == index && connectors.request() == 1 + 2 * index);
+        const uint32_t generation = connectors.changes();
+        connectors.update(index, dp);
+        connectors.update((index + 1) % kPortCount, usb);
+        assert(generation == connectors.changes());
+        connectors.update(index, flipped);
+        assert(connectors.request() == 2 + 2 * index && connectors.changes() == generation + 1);
+        connectors.update(index, usb);
+        assert(connectors.candidate() == kPortCount && !connectors.request());
+    }
+    connectors.update(2, dp);
+    const uint32_t previous = connectors.changes();
+    connectors.update(0, flipped);
+    assert(connectors.request() == 2 && connectors.changes() == previous + 1);
+    connectors.update(2, dp);
+    assert(connectors.request() == 2);
+    connectors.update(0, 0);
+    assert(connectors.request() == 5);
+    connectors.update(0, flipped);
+    connectors.update(2, usb);
+    assert(connectors.request() == 2 && connectors.changes() == previous + 3);
+    connectors.update(0, 0);
+    connectors.update(0, flipped);
+    assert(connectors.request() == 2 && connectors.changes() == previous + 5);
+    connectors.update(0, usb, true);
+    assert(connectors.request() == 2 && connectors.changes() == previous + 5);
+    connectors.update(0, usb);
+    assert(!connectors.request());
+    connectors.update(1, dp);
+    connectors.update(1, packPort(0, 4, 0, 0, false), true);
+    assert(!connectors.request() && connectors.info(1).mux == 4);
+    connectors.update(1, dp);
+    connectors.update(1, packPort(0, 2, 3, 0xff01, false), true);
+    assert(!connectors.request());
+}
+
 void testDpuMirror()
 {
     using namespace x1e_typec_dp;
+    assert(desktopPort(unpackPort(packPort(0, 2, 3, 0xff01, true))));
+    assert(desktopPort(unpackPort(packPort(1, 2, 5, 0xff01, true))));
+    assert(!desktopPort(unpackPort(packPort(1, 2, 3, 0xff01, false))));
+    assert(!desktopPort(unpackPort(packPort(0, 3, 3, 0xff01, true))));
+    assert(!desktopPort(unpackPort(packPort(0, 2, 4, 0xff01, true))));
+    assert(!desktopPort(unpackPort(0)));
     /* Formula reproduces the live Linux eDP INTF_5 state (2944x1840@90, wide bus) */
     VideoMode e{};
     e.pclkKhz = 522540; e.hdisplay = 2944; e.hsyncStart = 2952; e.hsyncEnd = 2984; e.htotal = 3024;
@@ -645,7 +908,7 @@ void testDpuMirror()
     assert(mdp[(kMdpIntf0 + kIntfConfig) / 4] == 0x00800000u && mdp[(kMdpIntf0 + kIntfTimingEn) / 4] == 1u);
     assert(mdp[(kMdpCtl2 + kCtlTop) / 4] == 0xF0000000u && mdp[(kMdpCtl2 + kCtlLayerLm2) / 4] == 0x15000000u);
     assert(mdp[(kMdpCtl2 + kCtlFetchActive) / 4] == (1u << 19) && mdp[(kMdpCtl2 + kCtlIntfActive) / 4] == 1u);
-    assert(mdp[(kMdpCtl2 + kCtlFlush) / 4] == ((1u << 18) | (1u << 8) | (1u << 31)));
+    assert(mdp[(kMdpCtl2 + kCtlFlush) / 4] == ((1u << 17) | (1u << 18) | (1u << 8) | (1u << 31)));
     /* CTL_0 / VIG_0 / LM_0 untouched */
     assert(mdp[(kMdpCtl0 + kCtlFlush) / 4] == 0u && mdp[(kMdpLm0 + kLmOpMode) / 4] == 0x80000002u);
 
@@ -667,7 +930,7 @@ void testDpuMirror()
     memset(vbif, 0, sizeof(vbif));
     dpuMirrorEnable(mdp, vbif, m, kMirOptBorderOnly, rep);
     assert(mdp[(kMdpCtl2 + kCtlLayerLm2) / 4] == (1u << 24) && mdp[(kMdpCtl2 + kCtlFetchActive) / 4] == 0u);
-    assert(mdp[(kMdpCtl2 + kCtlFlush) / 4] == ((1u << 8) | (1u << 31)));
+    assert(mdp[(kMdpCtl2 + kCtlFlush) / 4] == ((1u << 17) | (1u << 8) | (1u << 31)));
 
     /* Wide bus + periph flush + INTF_CONFIG 0 */
     dpuMirrorEnable(mdp, vbif, m, kMirOptWideBus | kMirOptPeriphFlush | kMirOptIntfCfg0, rep);
@@ -678,23 +941,188 @@ void testDpuMirror()
     dpuMirrorDisable(mdp);
     dpuMirrorDetach(mdp);
     assert(mdp[(kMdpIntf0 + kIntfTimingEn) / 4] == 0u && mdp[(kMdpCtl2 + kCtlIntfActive) / 4] == 0u);
+    assert((mdp[(kMdpCtl2 + kCtlFlush) / 4] & (1u << 17)) != 0u);
+    assert(dpuMirrorFit(2944, 1840, 2560, 1600));
+    assert(!dpuMirrorFit(2944, 1840, 2560, 1440));
+    assert(!dpuMirrorFit(2944, 1840, 0, 0));
+    const uint32_t flags = kMirOptSplit | kMirOptOpaque | kMirOptMisr | kMirOptScale;
+    dpuMirrorEnable(mdp, vbif, m, flags, rep);
+    assert(rep.sx == 0 && rep.sy == 0 && rep.w == 2944 && rep.h == 1840);
+    assert(mdp[(kMdpVig3 + 0xa40) / 4] == 0x07300b80);
+    assert(mdp[(kMdpVig3 + 0xa48) / 4] == 0x06400a00);
+    assert(mdp[(kMdpVig3 + 0xa10) / 4] == 2411724);
+    assert(mdp[(kMdpLm3 + 4) / 4] == 0x06400500);
+    assert(mdp[(kMdpCtl2 + 0x0c) / 4] == 0x09000000);
+    assert(mdp[(kMdpCtl2 + 0xe4) / 4] == 2);
+    assert(mdp[(kMdpMerge1 + 4) / 4] == 3);
+    dpuMirrorDisable(mdp);
+    dpuMirrorDetach(mdp, flags);
+    assert(!mdp[(kMdpCtl2 + 0xe4) / 4] && !mdp[(kMdpMerge1 + 4) / 4]);
+    assert(!mdp[(kMdpIntf0 + 0x180) / 4] && !mdp[(kMdpLm2 + 0x310) / 4]);
+    const uint32_t alt = kMirOptDma1 | kMirOptCtl1 | kMirOptSplit | kMirOptOpaque | kMirOptActive;
+    dpuMirrorEnable(mdp, vbif, m, alt, rep);
+    assert(mdp[(kMdpCtl1 + kCtlLayerLm2) / 4] == 0x01400000u);
+    assert(mdp[(kMdpCtl1 + kCtlFetchActive) / 4] == 2u);
+    assert(mdp[(kMdpCtl1 + kCtlIntfActive) / 4] == 1u);
+    assert(mdp[(kMdpIntf0 + kIntfConfig) / 4] == 0x60800000u);
+    mdp[(kMdpVig0 + 0x14) / 4] = 0x10000000u;
+    dpuMirrorSyncFetch(mdp, alt);
+    assert(mdp[(kMdpDma1 + 0x14) / 4] == 0x10000000u);
+    assert(mdp[(kMdpCtl1 + kCtlFlush) / 4] == (1u << 12));
+    dpuMirrorDisable(mdp);
+    dpuMirrorDetach(mdp, alt);
+    assert(!mdp[(kMdpCtl1 + kCtlFetchActive) / 4]);
+    dpuMirrorEnable(mdp, vbif, m, kDesktopOptions, rep);
+    mdp[(kMdpCtl0 + kCtlFetchActive) / 4] = 0x30001u;
+    mdp[(0x24000 + kSsppOutSize) / 4] = (44u << 16) | 32u;
+    mdp[(0x24000 + kSsppOutXy) / 4] = (920u << 16) | 1472u;
+    mdp[(0x24000 + 0x14) / 4] = 0x18000000u;
+    dpuMirrorCursor(mdp, kDesktopOptions);
+    assert(mdp[(kMdpDma1 + kSsppOutXy) / 4] == ((800u << 16) | 1280u));
+    assert(mdp[(kMdpDma1 + 0x14) / 4] == 0x18000000u);
+    assert(mdp[(kMdpCtl1 + kCtlFetchActive) / 4] == 0x80002u);
+    assert(mdp[(kMdpCtl1 + kCtlLayerLm2) / 4] == 0x09c00000u);
+    assert(mdp[(kMdpCtl1 + 0xc) / 4] == 0x09c00000u);
+    mdp[(0x24000 + kSsppOutXy) / 4] = (1839u << 16) | 2943u;
+    dpuMirrorCursor(mdp, kDesktopOptions);
+    assert(mdp[(kMdpDma1 + kSsppOutSize) / 4] == 0x10001u);
+    assert(mdp[(kMdpCtl1 + kCtlFlush) / 4] == (1u << 12));
+    mdp[(kMdpCtl0 + kCtlFetchActive) / 4] = 0x30000u;
+    dpuMirrorCursor(mdp, kDesktopOptions);
+    assert(mdp[(kMdpCtl1 + kCtlFetchActive) / 4] == 0x80000u);
+    assert(mdp[(kMdpCtl1 + kCtlLayerLm2) / 4] == 0x09000000u);
+    dpuMirrorDisable(mdp);
+    dpuMirrorDetach(mdp, kDesktopOptions);
+    const auto dual = kDesktopOptions | kMirOptDualFetch;
+    dpuMirrorEnable(mdp, vbif, m, dual, rep);
+    assert(mdp[(kMdpVig2 + kSsppSrcSize) / 4] == 0x073005c0u);
+    assert(mdp[(kMdpVig3 + kSsppSrcXy) / 4] == 1472u);
+    assert(mdp[(kMdpVig3 + kSsppOutXy) / 4] == 1280u);
+    assert(mdp[(kMdpVig2 + 0xa10) / 4] == mdp[(kMdpVig3 + 0xa10) / 4]);
+    assert(mdp[(kMdpCtl1 + kCtlLayerLm2) / 4] == 0x09000080u);
+    assert(mdp[(kMdpCtl1 + kCtlFetchActive) / 4] == 0xc0000u);
+    mdp[(kMdpVig0 + 0x14) / 4] = 0x12000000u;
+    dpuMirrorSyncFetch(mdp, dual);
+    assert(mdp[(kMdpVig2 + 0x14) / 4] == 0x12000000u && mdp[(kMdpVig3 + 0x14) / 4] == 0x12000000u);
+    assert(mdp[(kMdpCtl1 + kCtlFlush) / 4] == 0x40004u);
+    mdp[(kMdpCtl0 + kCtlFetchActive) / 4] |= 1u;
+    mdp[(0x24000 + kSsppOutXy) / 4] = (920u << 16) | 2208u;
+    dpuMirrorCursor(mdp, dual);
+    assert(mdp[(kMdpDma1 + kSsppOutXy) / 4] == ((800u << 16) | 1920u));
+    const uint32_t independent = dual | kIndependentFetch;
+    assert(!dpuExternalGeometry(mdp, kDesktopOptions, 2560, 1600));
+    assert(!dpuExternalGeometry(mdp, independent, 2560, 1440));
+    assert(!dpuExternalGeometry(mdp, independent, 5120, 3200));
+    assert(dpuExternalGeometry(mdp, independent, 3840, 2400));
+    assert(mdp[(kMdpVig3 + kSsppSrcXy) / 4] == 1920u);
+    assert(mdp[(kMdpVig3 + kSsppOutXy) / 4] == 1280u);
+    assert(dpuExternalGeometry(mdp, independent, 2560, 1600));
+    assert(mdp[(kMdpVig2 + kSsppSrcSize) / 4] == 0x06400500u);
+    assert(mdp[(kMdpVig3 + kSsppSrcXy) / 4] == 1280u);
+    assert(mdp[(kMdpVig3 + kSsppOutXy) / 4] == 1280u);
+    mdp[(kMdpVig2 + 0x14) / 4] = 0x22000000u;
+    mdp[(kMdpVig3 + 0x14) / 4] = 0x22000000u;
+    mdp[(kMdpDma1 + kSsppOutXy) / 4] = 0x10002u;
+    dpuMirrorSyncFetch(mdp, independent);
+    dpuMirrorCursor(mdp, independent);
+    assert(mdp[(kMdpVig2 + 0x14) / 4] == 0x22000000u && mdp[(kMdpVig3 + 0x14) / 4] == 0x22000000u);
+    assert(mdp[(kMdpDma1 + kSsppOutXy) / 4] == 0x10002u);
+    assert(mdp[(kMdpVig0 + 0x14) / 4] == 0x12000000u);
+    for (const auto &hardware : kDpPorts) {
+        const uint32_t originalFlush = mdp[(kMdpCtl0 + kCtlFlush) / 4];
+        const uint32_t originalFetch = mdp[(kMdpCtl1 + kCtlFetchActive) / 4];
+        const uint16_t totals[] = {1645u, 1641u, 1645u};
+        for (const uint16_t total : totals) {
+            VideoMode updated = m;
+            updated.vtotal = total;
+            updated.vNeg = total == 1641;
+            dpuMirrorDisable(mdp, hardware);
+            dpuRetiming(mdp, updated, hardware);
+            assert(mdp[(hardware.intfBase() + kIntfVPeriodF0) / 4] == updated.htotal / 2u * total);
+            assert(mdp[(hardware.intfBase() + kIntfTimingEn) / 4] == 1u);
+            assert(mdp[(kMdpCtl1 + kCtlIntfFlush) / 4] == hardware.intfMask());
+            assert(mdp[(kMdpCtl1 + kCtlPeriphFlush) / 4] == hardware.intfMask());
+            assert(mdp[(kMdpCtl1 + kCtlFetchActive) / 4] == originalFetch);
+            assert(mdp[(kMdpCtl0 + kCtlFlush) / 4] == originalFlush);
+            assert(mdp[(kMdpVig2 + 0x14) / 4] == 0x22000000u && mdp[(kMdpVig3 + 0x14) / 4] == 0x22000000u);
+        }
+    }
+    dpuExternalCursorLayer(mdp, independent, false);
+    assert(!(mdp[(kMdpCtl1 + kCtlFetchActive) / 4] & 2u));
+    assert(mdp[(kMdpCtl0 + kCtlFetchActive) / 4] & 1u);
+    dpuMirrorDisable(mdp);
+    dpuMirrorDetach(mdp, dual);
 
     char buf[6144];
     const size_t n = dpuPipelineDump(mdp, vbif, true, buf, sizeof(buf));
     assert(n > 200 && n < sizeof(buf) && strstr(buf, "intf0:") && strstr(buf, "vbif:"));
+    const uint32_t bases[] = {0x34000u, 0x38000u, 0x3a000u, 0x39000u};
+    const uint32_t masks[] = {1, 16, 64};
+    const char *labels[] = {"intf0:", "intf4:", "intf6:"};
+    for (uint32_t index = 0; index < kPortCount; ++index) {
+        const auto &hw = kDpPorts[index];
+        assert(hw.intfBase() == bases[index] && hw.underrun == (1u << (24u - index * 4u)));
+        for (uint32_t base : bases) memset(mdp + base / 4, 0x5a, 0x280);
+        const uint32_t options = dual | kMirOptPeriphFlush;
+        dpuMirrorEnable(mdp, vbif, m, options, rep, hw);
+        assert(mdp[(kMdpCtl1 + kCtlIntfActive) / 4] == masks[index]);
+        assert(mdp[(kMdpCtl1 + kCtlIntfFlush) / 4] == masks[index]);
+        assert(mdp[(kMdpCtl1 + kCtlPeriphFlush) / 4] == masks[index]);
+        assert(mdp[(bases[index] + kIntfTimingEn) / 4] == 1);
+        assert(mdp[(bases[index] + kIntfMux) / 4] == 0xf0002);
+        dpuPipelineDump(mdp, vbif, true, buf, sizeof(buf), hw);
+        assert(strstr(buf, labels[index]));
+        dpuMirrorDisable(mdp, hw);
+        dpuMirrorDetach(mdp, options, hw);
+        assert(!mdp[(bases[index] + kIntfTimingEn) / 4] && !mdp[(kMdpCtl1 + kCtlIntfActive) / 4]);
+        assert(mdp[(bases[index] + kIntfMux) / 4] == 0xf000f);
+        assert(mdp[(kMdpCtl1 + kCtlIntfFlush) / 4] == masks[index]);
+        for (uint32_t base : bases)
+            if (base != bases[index])
+                for (uint32_t offset = 0; offset < 0x280; offset += 4)
+                    assert(mdp[(base + offset) / 4] == 0x5a5a5a5au);
+    }
+    for (const auto &port : kDpPorts) mdp[(port.intfBase() + kIntfMux) / 4] = 0xf000f;
+    const uint32_t sequence[] = {2, 1, 2, 0, 1, 0};
+    for (uint32_t index : sequence) {
+        const auto &port = kDpPorts[index];
+        dpuMirrorEnable(mdp, vbif, m, dual, rep, port);
+        for (const auto &peer : kDpPorts)
+            assert(mdp[(peer.intfBase() + kIntfMux) / 4] == (port.intf == peer.intf ? 0xf0002 : 0xf000f));
+        dpuMirrorDisable(mdp, port);
+        dpuMirrorDetach(mdp, dual, port);
+    }
 }
 
 } // namespace
 
 int main()
 {
+    using namespace x1e_typec_dp;
+    assert(displayUsbBus(0) == 2 && displayUsbBus(1) == 3 && displayUsbBus(2) == 1 && !displayUsbBus(3));
+    assert(displayUsbNeedsReset(0xe0206e1));
+    assert(!displayUsbNeedsReset(0xe000e03));
+    assert(!displayUsbNeedsReset(0xe0206e3));
+    assert(!displayUsbNeedsReset(0xe0206e9));
+    assert(!displayUsbNeedsReset(0xe0206f1));
+    assert(!displayUsbNeedsReset(0xe0206e0));
+    assert(!displayUsbNeedsReset(0xe1206e1));
+    assert(displayUsbPolling(0xe0006e1) && !displayUsbNeedsReset(0xe0006e1));
+    assert(!displayUsbEnabled(0xe0006e1) && !displayUsbEnabled(0xe0206e1));
+    assert(!displayUsbEnabled(0xe000e0b) && !displayUsbEnabled(0xe100e03));
+    assert(!displayUsbEnabled(0xe000e13) && !displayUsbEnabled(0xe000c03));
+    assert(displayUsbEnabled(0xe000e03));
+    testUcsi();
     testPs8830Encode();
     testEdidParser();
     testAuxHeaders();
     testAuxEdidMock();
+    testPortRouting();
     testPhyAndLinkTrain();
     testVideoStreamMath();
     testDpuMirror();
+    testFastMirror();
+    testConnectorSelection();
     testGeniI2cMock();
     testClockAndGdscOffsets();
     testQmpComInitDp();

@@ -426,6 +426,38 @@ uint32_t x1e_frpc_dispatch_reverse(const X1EAppsStdOps *ops,
         }
         return X1E_FRPC_AEE_EFAILED;
     }
+    case 15u: { /* apps_std_print_string(str) */
+        const char *str = (n_in >= 2u && cstr_valid(&ib[1])) ? (const char *)ib[1].ptr : "";
+        if (ops->log_call) ops->log_call(ops->ctx, handle, 15u, sc, str, X1E_FRPC_AEE_SUCCESS);
+        return X1E_FRPC_AEE_SUCCESS;
+    }
+    case 16u: { /* apps_std_getenv(name -> valLenReq, val[valLen]) */
+        if (n_in < 2u || ib[0].len < 8u || !cstr_valid(&ib[1])) return X1E_FRPC_AEE_EBADPARM;
+        const uint32_t val_cap = fr_rd32(ib[0].ptr + 4u);
+        const char *name = (const char *)ib[1].ptr;
+        const char *val_str = NULL;
+        if (strcmp(name, "ADSP_LIBRARY_PATH") == 0 || strcmp(name, "DSP_LIBRARY_PATH") == 0) {
+            val_str = "/usr/local/lib/dsp;/private/var/firmware/qcom/x1e80100/LENOVO/83ED/dsp";
+        }
+        if (!val_str) {
+            if (ops->log_call) ops->log_call(ops->ctx, handle, 16u, sc, name, X1E_FRPC_AEE_ENOENT);
+            return X1E_FRPC_AEE_ENOENT;
+        }
+        const uint32_t need = (uint32_t)strlen(val_str) + 1u;
+        if (val_cap > out_wire_cap || 16u > out_wire_cap - val_cap) return X1E_FRPC_AEE_ENOMEMORY;
+        if (ops->log_call) ops->log_call(ops->ctx, handle, 16u, sc, name, X1E_FRPC_AEE_SUCCESS);
+        fr_wr32(out_wire + 0u, 4u);
+        fr_wr32(out_wire + 4u, 0u);
+        fr_wr32(out_wire + 8u, need);
+        fr_wr32(out_wire + 12u, val_cap);
+        if (val_cap > 0u) {
+            memset(out_wire + 16u, 0, val_cap);
+            const uint32_t cpy = (need <= val_cap) ? need : (val_cap - 1u);
+            if (cpy > 0u) memcpy(out_wire + 16u, val_str, cpy);
+        }
+        *out_wire_len = 16u + val_cap;
+        return X1E_FRPC_AEE_SUCCESS;
+    }
     case 19u: { /* apps_std_fopen_with_env(env, delim, name, mode -> fd) */
         if (n_in < 5u || !cstr_valid(&ib[3]) || !cstr_valid(&ib[4]) || !ops->open_file) {
             return X1E_FRPC_AEE_EBADPARM;

@@ -11,6 +11,7 @@
 #include "X1EAdrenoService.h"
 #include "X1EGpuDcvsPolicy.h"
 #include "X1EGpuSlumberPolicy.h"
+#include "X1EGpuTlbBatch.h"
 #include "X1EPlatformShared.h"
 
 #include <IOKit/IOBufferMemoryDescriptor.h>
@@ -32,6 +33,9 @@ namespace {
 // Physical windows (verified from X1E80100 DT and Stage 4.2)
 static constexpr IOPhysicalAddress kCmdDbPhys    = 0x81C60000ULL;
 static constexpr uint32_t          kCmdDbBytes   = 0x20000u;
+static constexpr IOPhysicalAddress kQfpPhys      = 0x221C8000ULL;
+static constexpr uint32_t          kQfpBytes     = 0x1000u;
+static constexpr uint32_t          kQfpSpeedOff  = 0x118u;
 static constexpr IOPhysicalAddress kGpuPhys      = 0x03D00000ULL;
 static constexpr uint32_t          kGpuBytes     = 0x40000u;
 static constexpr IOPhysicalAddress kRsccPhys     = 0x03D50000ULL;
@@ -327,8 +331,9 @@ static constexpr GpuOppEntry kGpuOpps[] = {
     { 1500000u, 456u, 16500000u },
 };
 static constexpr uint32_t kNumGpuOpps = sizeof(kGpuOpps) / sizeof(kGpuOpps[0]);
-static constexpr uint32_t kMinSafeOpp = 1u;   // 300 MHz
-static constexpr uint32_t kMaxSafeOpp = 11u;  // 1250 MHz (G2: >1250 MHz gated on speed-bin fuse)
+static constexpr uint32_t kMinSafeOpp  = 1u;   // 300 MHz
+static constexpr uint32_t kMaxSafeOpp  = 11u;  // 1250 MHz default fallback
+static constexpr uint32_t kMaxTableOpp = 13u;  // 1500 MHz table top
 
 static constexpr uint32_t kBwLevels[] = {
     0u, 2136719u, 3000000u, 6074219u, 8171875u,
@@ -339,7 +344,7 @@ static constexpr uint32_t kNumBwLevels = sizeof(kBwLevels) / sizeof(kBwLevels[0]
 static uint32_t bwIndexForOpp(uint32_t oppIdx)
 {
     if (oppIdx < kMinSafeOpp) oppIdx = kMinSafeOpp;
-    if (oppIdx > kMaxSafeOpp) oppIdx = kMaxSafeOpp;
+    if (oppIdx >= kNumGpuOpps) oppIdx = kNumGpuOpps - 1u;
     for (uint32_t i = 1u; i < kNumBwLevels; i++) {
         if (kBwLevels[i] >= kGpuOpps[oppIdx].peakKBps)
             return i;
@@ -399,6 +404,11 @@ struct GmuBringupState {
     volatile uint64_t activityCount = 0;
     volatile uint64_t swapCount = 0;
     volatile uint64_t computeCount = 0;
+
+    // Route 2: QFPROM speed-bin & cmd-db OPP voltage bounds
+    X1EGpuFuseInfo    fuseInfo{};
+    volatile uint32_t cmdDbMaxOpp = 11u;
+    volatile uint32_t fuseSafeMaxOpp = 11u;
 };
 static GmuBringupState gGmu;
 
@@ -846,12 +856,66 @@ static uint32_t arcIndex(const uint8_t *aux, uint16_t auxLen, uint32_t level, bo
     return clamp ? lastValid : 0;
 }
 
-static uint32_t makeArcVote(const CmdDbEntry &pri, const CmdDbEntry &sec, uint32_t level)
+static uint32_t makeArcVote(const CmdDbEntry &pri, const CmdDbEntry &sec, uint32_t level, bool clamp = false)
 {
-    uint32_t pi = arcIndex(pri.aux, pri.auxLen, level, false);
+    uint32_t pi = arcIndex(pri.aux, pri.auxLen, level, clamp);
     uint16_t pval = u16le(pri.aux + pi * 2u);
     uint32_t si = arcIndex(sec.aux, sec.auxLen, pval, true);
     return (static_cast<uint32_t>(pval) << 16) | (si << 8) | pi;
+}
+
+static uint32_t maxValidAuxLevel(const CmdDbEntry &e)
+{
+    const uint32_t cnt = e.auxLen / 2u;
+    uint32_t maxLvl = 0u;
+    for (uint32_t i = 0u; i < cnt; i++) {
+        const uint16_t v = u16le(e.aux + i * 2u);
+        if (i > 0u && v == 0u) break;
+        if (v > maxLvl) maxLvl = v;
+    }
+    return maxLvl;
+}
+
+static void probeGpuSpeedBinLocked()
+{
+    X1EGpuFuseInfo fi{};
+    fi.fuseMaxOpp  = kMaxSafeOpp;
+    fi.cmdDbMaxOpp = kMaxSafeOpp;
+    fi.effMaxOpp   = kMaxSafeOpp;
+
+    IOMemoryDescriptor *qfpMd = IOMemoryDescriptor::withPhysicalAddress(kQfpPhys, kQfpBytes, kIODirectionIn);
+    if (qfpMd) {
+        IOMemoryMap *qfpMap = qfpMd->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapInhibitCache);
+        qfpMd->release();
+        if (qfpMap) {
+            const uintptr_t base = static_cast<uintptr_t>(qfpMap->getVirtualAddress());
+            if (base) {
+                const uint32_t w = *reinterpret_cast<const volatile uint32_t *>(base + kQfpSpeedOff);
+                __asm__ volatile("dsb sy" ::: "memory");
+                fi.rawWord = w;
+                fi.fuseReadOk = x1e_gpu::decodeX1eGpuSpeedBin(w, &fi.speedBin, &fi.fuseMaxOpp);
+            }
+            qfpMap->release();
+        }
+    }
+    gGmu.fuseInfo = fi;
+}
+
+static uint32_t computeMaxAllowedOpp()
+{
+    const uint32_t cmdMax = __atomic_load_n(&gGmu.cmdDbMaxOpp, __ATOMIC_ACQUIRE);
+    const uint32_t fuseSafe = __atomic_load_n(&gGmu.fuseSafeMaxOpp, __ATOMIC_ACQUIRE);
+    const int32_t oc = __atomic_load_n(&gX1EGpuOcMaxOpp, __ATOMIC_ACQUIRE);
+    uint32_t eff = fuseSafe;
+    if (oc >= static_cast<int32_t>(kMaxSafeOpp) &&
+        static_cast<uint32_t>(oc) <= cmdMax &&
+        static_cast<uint32_t>(oc) > eff) {
+        eff = static_cast<uint32_t>(oc);
+    }
+    if (eff < kMinSafeOpp) eff = kMinSafeOpp;
+    if (eff > kMaxTableOpp) eff = kMaxTableOpp;
+    if (eff >= kNumGpuOpps) eff = kNumGpuOpps - 1u;
+    return eff;
 }
 
 static uint32_t bcmTcsCmd(bool commit, bool valid, uint32_t voteX, uint32_t voteY)
@@ -866,6 +930,8 @@ static bool buildAndCacheHfiTables()
 {
     if (gGmu.tablesCached)
         return true;
+
+    probeGpuSpeedBinLocked();
 
     IOMemoryDescriptor *md = IOMemoryDescriptor::withPhysicalAddress(kCmdDbPhys, kCmdDbBytes, kIODirectionIn);
     if (!md) return false;
@@ -895,13 +961,24 @@ static bool buildAndCacheHfiTables()
         { 550000u, 128u },
     };
 
+    const uint32_t maxGfxLevel = maxValidAuxLevel(gfx);
+    uint32_t cmdDbMaxOpp = kMinSafeOpp;
+    for (uint32_t i = kMinSafeOpp; i < kNumGpuOpps; i++) {
+        if (kGpuOpps[i].level <= maxGfxLevel)
+            cmdDbMaxOpp = i;
+    }
+    if (cmdDbMaxOpp < kMaxSafeOpp)
+        cmdDbMaxOpp = kMaxSafeOpp;
+
     // 1. HFI_H2F_MSG_PERF_TABLE (id=4)
     HfiPerfTableMsg &perfMsg = gGmu.cachedPerfMsg;
     memset(&perfMsg, 0, sizeof(perfMsg));
     perfMsg.num_gpu_levels = kNumGpuOpps;
     perfMsg.num_gmu_levels = sizeof(kGmuOpps) / sizeof(kGmuOpps[0]);
     for (uint32_t i = 0; i < perfMsg.num_gpu_levels; i++) {
-        perfMsg.gx[i].vote = makeArcVote(gfx, gmxc, kGpuOpps[i].level);
+        // Guard against 0-volt entries if cmd-db gfx.lvl lacks higher turbo levels.
+        const bool clampLevel = (kGpuOpps[i].level > maxGfxLevel);
+        perfMsg.gx[i].vote = makeArcVote(gfx, gmxc, kGpuOpps[i].level, clampLevel);
         perfMsg.gx[i].acd  = 0xFFFFFFFFu;
         perfMsg.gx[i].freq = kGpuOpps[i].khz;
     }
@@ -909,6 +986,34 @@ static bool buildAndCacheHfiTables()
         perfMsg.cx[i].vote = makeArcVote(cx, mx, kGmuOpps[i].level);
         perfMsg.cx[i].freq = kGmuOpps[i].khz;
     }
+
+    uint32_t fuseSafe = (gGmu.fuseInfo.fuseMaxOpp < cmdDbMaxOpp) ? gGmu.fuseInfo.fuseMaxOpp : cmdDbMaxOpp;
+    if (fuseSafe < kMinSafeOpp) fuseSafe = kMinSafeOpp;
+    __atomic_store_n(&gGmu.cmdDbMaxOpp, cmdDbMaxOpp, __ATOMIC_RELEASE);
+    __atomic_store_n(&gGmu.fuseSafeMaxOpp, fuseSafe, __ATOMIC_RELEASE);
+
+    uint32_t ocArg = 0u;
+    if (PE_parse_boot_argn("x1e-gpu-oc-max", &ocArg, sizeof(ocArg))) {
+        if (ocArg >= 12u && ocArg <= cmdDbMaxOpp) {
+            __atomic_store_n(&gX1EGpuOcMaxOpp, static_cast<int32_t>(ocArg), __ATOMIC_RELEASE);
+        } else {
+            __atomic_store_n(&gX1EGpuOcMaxOpp, 0, __ATOMIC_RELEASE);
+        }
+    }
+
+    gGmu.fuseInfo.cmdDbMaxOpp = cmdDbMaxOpp;
+    gGmu.fuseInfo.maxGfxLevel = maxGfxLevel;
+    gGmu.fuseInfo.oppVotes[0] = perfMsg.gx[11].vote;
+    gGmu.fuseInfo.oppVotes[1] = perfMsg.gx[12].vote;
+    gGmu.fuseInfo.oppVotes[2] = perfMsg.gx[13].vote;
+    gGmu.fuseInfo.ocMaxOpp    = static_cast<uint32_t>(__atomic_load_n(&gX1EGpuOcMaxOpp, __ATOMIC_ACQUIRE));
+    gGmu.fuseInfo.effMaxOpp   = computeMaxAllowedOpp();
+
+    IOLog("[x1e-gpu] QFPROM speed-bin: raw(0x221c8118)=%#x ok=%u bin=%u fuseMax=%u(%uMHz) cmdDbMax=%u(maxGfxLvl=%u) ocMax=%u effMax=%u votes=[11:%#x 12:%#x 13:%#x]\n",
+          gGmu.fuseInfo.rawWord, gGmu.fuseInfo.fuseReadOk ? 1u : 0u, gGmu.fuseInfo.speedBin,
+          gGmu.fuseInfo.fuseMaxOpp, kGpuOpps[gGmu.fuseInfo.fuseMaxOpp].khz / 1000u,
+          cmdDbMaxOpp, maxGfxLevel, gGmu.fuseInfo.ocMaxOpp, gGmu.fuseInfo.effMaxOpp,
+          gGmu.fuseInfo.oppVotes[0], gGmu.fuseInfo.oppVotes[1], gGmu.fuseInfo.oppVotes[2]);
 
     // 2. HFI_H2F_MSG_BW_TABLE (id=3)
     HfiBwTableMsg &bwMsg = gGmu.cachedBwMsg;
@@ -1001,8 +1106,9 @@ static bool sendStartupHfiAndOobGx(volatile uint32_t *gpuccVa, uint32_t gpuOpp, 
     struct __attribute__((packed)) { uint32_t header; } hfiStart = { 0 };
     if (!hfiSendAndWaitAck(10u, &hfiStart, sizeof(hfiStart), "START", verbose)) return false;
 
+    const uint32_t maxAllowed = computeMaxAllowedOpp();
     if (gpuOpp < kMinSafeOpp) gpuOpp = kMinSafeOpp;
-    if (gpuOpp > kMaxSafeOpp) gpuOpp = kMaxSafeOpp;
+    if (gpuOpp > maxAllowed) gpuOpp = maxAllowed;
     uint32_t bwIdx = bwIndexForOpp(gpuOpp);
     if (verbose) {
         IOLog("[x1e-gpu] Voting GX OPP idx=%u (%u MHz, lvl=%u) BW idx=%u (%u KB/s)\n",
@@ -1053,18 +1159,20 @@ static bool sendHfiStartupAndPowerGx(volatile uint32_t *gpuccVa)
 {
     if (!gGmu.gpuccVa)
         gGmu.gpuccVa = gGmu.gpucc.va ? gGmu.gpucc.va : gpuccVa;
-    // G2: Clamp x1e-gpu-opp to safe range 1..11 (300..1250 MHz; 1375/1500 MHz require speed-bin fuse check)
-    uint32_t gpuOpp = kMaxSafeOpp;
+    if (!buildAndCacheHfiTables())
+        return false;
+    const uint32_t maxAllowed = computeMaxAllowedOpp();
+    uint32_t gpuOpp = (maxAllowed < kMaxSafeOpp) ? maxAllowed : kMaxSafeOpp;
     PE_parse_boot_argn("x1e-gpu-opp", &gpuOpp, sizeof(gpuOpp));
     if (gpuOpp < kMinSafeOpp) {
         IOLog("[x1e-gpu] x1e-gpu-opp=%u clamped to min %u (%u MHz)\n",
               gpuOpp, kMinSafeOpp, kGpuOpps[kMinSafeOpp].khz / 1000u);
         gpuOpp = kMinSafeOpp;
     }
-    if (gpuOpp > kMaxSafeOpp) {
-        IOLog("[x1e-gpu] x1e-gpu-opp=%u clamped to safe max %u (%u MHz; >1250 MHz requires speed-bin fuse check)\n",
-              gpuOpp, kMaxSafeOpp, kGpuOpps[kMaxSafeOpp].khz / 1000u);
-        gpuOpp = kMaxSafeOpp;
+    if (gpuOpp > maxAllowed) {
+        IOLog("[x1e-gpu] x1e-gpu-opp=%u clamped to allowed max %u (%u MHz)\n",
+              gpuOpp, maxAllowed, kGpuOpps[maxAllowed].khz / 1000u);
+        gpuOpp = maxAllowed;
     }
     if (!sendStartupHfiAndOobGx(gGmu.gpuccVa, gpuOpp, true))
         return false;
@@ -1092,8 +1200,9 @@ static uint64_t readGmuBusyTicks()
 static bool voteGpuOpp(uint32_t oppIdx, uint32_t minBwIdx = 0u)
 {
     if (!gGmu.hfiReady) return false;
+    const uint32_t maxAllowed = computeMaxAllowedOpp();
     if (oppIdx < kMinSafeOpp) oppIdx = kMinSafeOpp;
-    if (oppIdx > kMaxSafeOpp) oppIdx = kMaxSafeOpp;
+    if (oppIdx > maxAllowed) oppIdx = maxAllowed;
     uint32_t bwIdx = bwIndexForOpp(oppIdx);
     if (bwIdx < minBwIdx)
         bwIdx = minBwIdx;
@@ -1123,24 +1232,25 @@ static void wakeupDcvsThread()
 
 static void gpuDcvsThread(void *, wait_result_t)
 {
+    const uint32_t initAllowedMax = computeMaxAllowedOpp();
     uint32_t minOpp = (__atomic_load_n(&gX1EGpuSlumberMode, __ATOMIC_ACQUIRE) > 0) ? 1u : 2u; // G-2a: default 390 MHz (2) when Slumber disabled
-    uint32_t maxOpp = kMaxSafeOpp; // 11 = 1250 MHz
+    uint32_t maxOpp = initAllowedMax;
     uint32_t wakeOpp = 6u; // 800 MHz wake boost target
     uint32_t targetPct = 50u; // Balanced target: ramp quickly under load, let idle/light desktop downclock
-    uint32_t swapFloorOpp = 6u; // 800 MHz floor during passive desktop swaps; HID input boosts to maxOpp (1250 MHz)
+    uint32_t swapFloorOpp = 6u; // 800 MHz floor during passive desktop swaps; HID input boosts to maxOpp
     PE_parse_boot_argn("x1e-gpu-dcvs-min", &minOpp, sizeof(minOpp));
     PE_parse_boot_argn("x1e-gpu-dcvs-max", &maxOpp, sizeof(maxOpp));
     PE_parse_boot_argn("x1e-gpu-dcvs-target", &targetPct, sizeof(targetPct));
     PE_parse_boot_argn("x1e-gpu-dcvs-swap-opp", &swapFloorOpp, sizeof(swapFloorOpp));
     if (minOpp < kMinSafeOpp) minOpp = kMinSafeOpp;
-    if (minOpp > kMaxSafeOpp) minOpp = kMaxSafeOpp;
+    if (minOpp > initAllowedMax) minOpp = initAllowedMax;
     if (maxOpp < minOpp) maxOpp = minOpp;
-    if (maxOpp > kMaxSafeOpp) maxOpp = kMaxSafeOpp;
+    if (maxOpp > initAllowedMax) maxOpp = initAllowedMax;
     if (wakeOpp < minOpp) wakeOpp = minOpp;
     if (wakeOpp > maxOpp) wakeOpp = maxOpp;
     if (targetPct < 10u) targetPct = 10u;
     if (targetPct > 90u) targetPct = 90u;
-    if (swapFloorOpp > kMaxSafeOpp) swapFloorOpp = kMaxSafeOpp;
+    if (swapFloorOpp > initAllowedMax) swapFloorOpp = initAllowedMax;
 
     __atomic_store_n(&gX1EGpuDcvsTarget, static_cast<int32_t>(targetPct), __ATOMIC_RELEASE);
     __atomic_store_n(&gX1EGpuDcvsSwapOpp, static_cast<int32_t>(swapFloorOpp), __ATOMIC_RELEASE);
@@ -1231,9 +1341,11 @@ static void gpuDcvsThread(void *, wait_result_t)
         int32_t rtSwapOpp = __atomic_load_n(&gX1EGpuDcvsSwapOpp, __ATOMIC_RELAXED);
         int32_t rtAnimOpp = __atomic_load_n(&gX1EGpuAnimOpp, __ATOMIC_RELAXED);
         int32_t cBoost = __atomic_load_n(&gX1EGpuComputeBoost, __ATOMIC_RELAXED);
+        const uint32_t dynMaxOpp = computeMaxAllowedOpp();
+        gGmu.maxOpp = dynMaxOpp;
         int32_t tmCap = __atomic_load_n(&x1e_gpu_thermal_max_opp, __ATOMIC_RELAXED);
         if (tmCap < static_cast<int32_t>(minOpp)) tmCap = static_cast<int32_t>(minOpp);
-        if (tmCap > static_cast<int32_t>(maxOpp)) tmCap = static_cast<int32_t>(maxOpp);
+        if (tmCap > static_cast<int32_t>(dynMaxOpp)) tmCap = static_cast<int32_t>(dynMaxOpp);
         const uint32_t effMaxOpp = static_cast<uint32_t>(tmCap);
         if (rtLock < 0) rtLock = 0;
         if (rtLock > static_cast<int32_t>(effMaxOpp)) rtLock = static_cast<int32_t>(effMaxOpp);
@@ -1280,7 +1392,8 @@ static void gpuDcvsThread(void *, wait_result_t)
             minBwIdx = 8u;
         if (ddrFloor != 0 &&
             ((shared && (__atomic_load_n(&shared->cpuMaxClusterUtil, __ATOMIC_RELAXED) >= 45u ||
-                         __atomic_load_n(&shared->vpuActiveCount, __ATOMIC_RELAXED) > 0u)) ||
+                         __atomic_load_n(&shared->vpuActiveCount, __ATOMIC_RELAXED) > 0u ||
+                         __atomic_load_n(&shared->cdspActiveCount, __ATOMIC_RELAXED) > 0u)) ||
              cur >= 9u)) {
             if (minBwIdx < 8u)
                 minBwIdx = 8u;
@@ -1441,7 +1554,15 @@ static void gpuDcvsThread(void *, wait_result_t)
                 __atomic_add_fetch(&gGmu.dcvsChanges, 1ULL, __ATOMIC_RELAXED);
             } else {
                 __atomic_add_fetch(&gGmu.dcvsFailedVotes, 1ULL, __ATOMIC_RELAXED);
-                if (++consecutiveFails >= 3u) {
+                if (want >= 12u) {
+                    const uint32_t fallbackOpp = want - 1u;
+                    const uint32_t fuseSafe = __atomic_load_n(&gGmu.fuseSafeMaxOpp, __ATOMIC_ACQUIRE);
+                    const int32_t nextOc = (fallbackOpp > fuseSafe) ? static_cast<int32_t>(fallbackOpp) : 0;
+                    __atomic_store_n(&gX1EGpuOcMaxOpp, nextOc, __ATOMIC_RELEASE);
+                    IOLog("[x1e-gpu] OPP %u (%u MHz) rejected by GMU, clamping ocMaxOpp to %d\n",
+                          want, kGpuOpps[want].khz / 1000u, nextOc);
+                    consecutiveFails = 0;
+                } else if (++consecutiveFails >= 3u) {
                     IOLog("[x1e-gpu] DCVS paused after 3 consecutive HFI vote failures (holding OPP=%u %u MHz)\n",
                           cur, kGpuOpps[cur].khz / 1000u);
                     __atomic_store_n(&gGmu.dcvsEnabled, false, __ATOMIC_RELEASE);
@@ -1472,6 +1593,25 @@ volatile int32_t gX1EGpuComputeBoost = 0;
 volatile int32_t gX1EDdrBwFloor = 1;
 volatile int32_t gX1EGpuSlumberMode = 0;
 volatile int32_t gX1EGpuSlumberMs = 500;
+volatile int32_t gX1EGpuOcMaxOpp = 0;
+
+uint32_t x1eGmuGetMaxAllowedOpp()
+{
+    return computeMaxAllowedOpp();
+}
+
+uint32_t x1eGmuGetCmdDbMaxOpp()
+{
+    return __atomic_load_n(&gGmu.cmdDbMaxOpp, __ATOMIC_ACQUIRE);
+}
+
+void x1eGmuGetFuseInfo(X1EGpuFuseInfo *out)
+{
+    if (!out) return;
+    *out = gGmu.fuseInfo;
+    out->ocMaxOpp  = static_cast<uint32_t>(__atomic_load_n(&gX1EGpuOcMaxOpp, __ATOMIC_ACQUIRE));
+    out->effMaxOpp = computeMaxAllowedOpp();
+}
 
 bool x1eAdrenoGmuBringup(volatile uint32_t *gpuccVa)
 {
@@ -1622,9 +1762,10 @@ void x1eGmuStartDcvs()
                          static_cast<int32_t>(x1e_slumber::sanitizeIdleThresholdMs(slumberMsArg)),
                          __ATOMIC_RELEASE);
     }
+    const uint32_t maxAllowed = computeMaxAllowedOpp();
     uint32_t cBoost = 0u;
     if (PE_parse_boot_argn("x1e-gpu-cboost", &cBoost, sizeof(cBoost))) {
-        if (cBoost > kMaxSafeOpp) cBoost = kMaxSafeOpp;
+        if (cBoost > maxAllowed) cBoost = maxAllowed;
         __atomic_store_n(&gX1EGpuComputeBoost, static_cast<int32_t>(cBoost), __ATOMIC_RELEASE);
     }
     uint32_t ddrFloorArg = 1u;
@@ -1632,7 +1773,7 @@ void x1eGmuStartDcvs()
     __atomic_store_n(&gX1EDdrBwFloor, ddrFloorArg ? 1 : 0, __ATOMIC_RELEASE);
     uint32_t animOppArg = 10u;
     if (PE_parse_boot_argn("x1e-gpu-anim-opp", &animOppArg, sizeof(animOppArg))) {
-        if (animOppArg > kMaxSafeOpp) animOppArg = kMaxSafeOpp;
+        if (animOppArg > maxAllowed) animOppArg = maxAllowed;
         __atomic_store_n(&gX1EGpuAnimOpp, static_cast<int32_t>(animOppArg), __ATOMIC_RELEASE);
     }
     if (!wantDcvs) {
@@ -1689,7 +1830,7 @@ void x1eGmuGetDcvsStats(X1EGpuDcvsStats *out)
     out->curMHz      = kGpuOpps[opp].khz / 1000u;
     out->curBwIdx    = __atomic_load_n(&gGmu.curBwIdx, __ATOMIC_ACQUIRE);
     out->minOpp      = gGmu.minOpp;
-    out->maxOpp      = gGmu.maxOpp;
+    out->maxOpp      = computeMaxAllowedOpp();
     out->busyPct     = __atomic_load_n(&gGmu.busyPct, __ATOMIC_RELAXED);
     out->changes     = __atomic_load_n(&gGmu.dcvsChanges, __ATOMIC_RELAXED);
     out->failedVotes = __atomic_load_n(&gGmu.dcvsFailedVotes, __ATOMIC_RELAXED);
@@ -1701,7 +1842,8 @@ uint32_t x1eGmuGetCurMHz()
     uint32_t opp = __atomic_load_n(&gGmu.curOpp, __ATOMIC_ACQUIRE);
     if (opp == 0 || opp >= kNumGpuOpps)
         return 0;
-    if (opp > kMaxSafeOpp)
-        opp = kMaxSafeOpp;
+    const uint32_t maxAllowed = computeMaxAllowedOpp();
+    if (opp > maxAllowed)
+        opp = maxAllowed;
     return kGpuOpps[opp].khz / 1000u;
 }

@@ -165,6 +165,10 @@ tools/stage1-kernel/prepare-tree.sh
 ```
 
 ```bash
+tools/stage5-wifi/prepare-ath12k.sh
+```
+
+```bash
 export X1E_MACOS_BUILD=custom
 ```
 
@@ -175,6 +179,7 @@ tools/stage1-kc/build-kc-x1e.sh
 - `fetch-refs.sh` 浅克隆 UniXNU、DarwinBoot、Ath12kWifi 等参考仓库，放到 `refs/`。
 - `build-unixnu-efi.sh` 生成 `build/efi/UniXNU.efi` 和 `DarwinBoot.efi`。
 - `prepare-tree.sh` 把 `patches/xnu-x1e/` 打到 DroidVM 的 k27 内核树上。
+- `prepare-ath12k.sh` 克隆 UniXNU/Ath12kWifi 的固定提交 `61c3fac`，打上 [Ath12kWifi-x1e-overlay.patch](../../patches/drivers/Ath12kWifi-x1e-overlay.patch)（AWDL / 隔空投送引擎和 WCN7850 数据通路修复），再下载锁定版本的 Linux、wpa_supplicant 源码，生成 `build/ath12k/src`。Wi-Fi 驱动 X1EWifi 和 wpa_supplicant 都从这里编译。
 - `build-kc-x1e.sh` 编译内核和全部原生 kext，再与 Apple kext 链接成 `build/efi/kc-x1e.macho`，同时生成 `.adt`（设备树，包含你的序列号）和 `.gpuaddon`（Wi-Fi / 蓝牙固件包）。
 - `X1E_MACOS_BUILD=custom` 跳过维护者机器上的信任缓存校验。把 DroidVM 生成的信任缓存复制过来：
 
@@ -208,7 +213,8 @@ sudo tools/deploy-esp.sh
 | 项目 | 做法 |
 | --- | --- |
 | **APFS 扩容** | 在启动参数里临时加上 `x1e-apfs-grow=1`，启动一次，容器就会扩满整个分区 |
-| **GPU 加速** | 在 Mac 上运行 `MAC_HOST=<你的 Mac> tools/stage4-native-metal/build-bundle-on-mac.sh` 生成 `NativeAdrenoMetalV2.bundle`，再运行 `TARGET=user@<Yoga 的 IP> tools/macos/install-native-metal.sh` 安装 |
+| **GPU 加速** | 在 Mac 上先运行一次 `MAC_HOST=<你的 Mac> tools/stage4-native-metal/prepare-sources-on-mac.sh`（拉取 NativeMetal `f884d7e` 与 Mesa `85fda3b`，打上 `v59` 补丁并编译 Mesa），再运行 `MAC_HOST=<你的 Mac> tools/stage4-native-metal/build-bundle-on-mac.sh` 生成 `NativeAdrenoMetalV2.bundle`，再运行 `TARGET=user@<Yoga 的 IP> tools/macos/install-native-metal.sh` 安装 |
+| **外接显示器 / 触控屏** | 在 Mac 上执行 `clang -O2 -arch arm64 -o x1e-dp0d tools/stage1-kc/native-display/x1e-dp0d.c`，把 `x1e-dp0d` 和 `x1e-display-ready.sh` 复制到 Yoga 的 `/usr/local/libexec/`，把 `org.x1e.dp0.plist`、`org.x1e.display-ready.plist` 复制到 `/Library/LaunchDaemons/`（属主 `root:wheel`），再从启动菜单选 `macOS 27 (90 Hz, native GPU, USB-C displays)`。3 个 USB-C 口都能接 DP 显示器，带触控的显示器一根线即可 |
 | **Wi-Fi** | 在 Yoga 的终端执行 `sysctl -b debug.x1e_wifi_install > /tmp/i.sh && sudo sh /tmp/i.sh`，然后在菜单栏选择网络 |
 | **音频 / 传感器固件** | 把 `/lib/firmware/qcom/x1e80100/LENOVO/83ED/` 复制到 macOS 的 `/private/var/firmware/qcom/x1e80100/LENOVO/83ED/` |
 | **音频 HAL / 视频硬件加速** | 在 Mac 上分别运行 `tools/stage1-kc/native-audio/hal/build-hal-on-mac.sh` 和 `tools/stage1-kc/native-video/daemon/build-daemon-on-mac.sh` |

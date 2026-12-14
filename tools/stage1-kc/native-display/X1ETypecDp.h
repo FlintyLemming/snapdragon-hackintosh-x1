@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent
  *
- * X1ETypecDp.h — Clean-room Port 0 Type-C DP Alt Mode Phase 1 driver/probe
+ * X1ETypecDp.h — Clean-room Type-C DP Alt Mode driver
  * for Lenovo Yoga Slim 7x (Snapdragon X Elite X1E80100).
  *
  * Verified live Port 0 hardware path (from /proc/device-tree & PMIC GLINK PAN):
@@ -40,46 +40,71 @@ static constexpr uint64_t kDispCcPhysBase     = 0x0AF00000ULL;
 static constexpr uint64_t kDispCcPhysSize     = 0x00020000ULL;
 static constexpr uint64_t kTlmmGpio10Phys     = 0x0F10A000ULL;
 static constexpr uint64_t kTlmmGpioSize       = 0x00001000ULL;
-static constexpr uint64_t kGeniI2c4PhysBase   = 0x00B8C000ULL; // Port 0 PS8830 (Linux 3-0008)
-static constexpr uint64_t kGeniI2c4PhysSize   = 0x00004000ULL;
-static constexpr uint64_t kQmpPhy0PhysBase    = 0x00FD5000ULL; // Port 0 QMP Combo PHY
-static constexpr uint64_t kQmpPhy0PhysSize    = 0x00004000ULL;
-static constexpr uint64_t kDp0PhysBase        = 0x0AE90000ULL; // Port 0 DP controller
-static constexpr uint64_t kDp0PhysSize        = 0x00002000ULL;
-static constexpr uint64_t kUsb4Router0Phys    = 0x1563F000ULL; // UBF0.PRT0 (NHI, deferred until clk/pwr gate)
+static constexpr uint64_t kGeniPhysSize       = 0x4000u;
+static constexpr uint64_t kQmpPhysSize        = 0x4000u;
+static constexpr uint64_t kDpPhysSize         = 0x2000u;
 
 // GCC offsets (verified against Linux 7.3.6 gcc-x1e80100)
-static constexpr uint32_t kGccQup1S3Cbcr          = 0x183B4u;
-static constexpr uint32_t kGccQup1S3Rcg           = 0x183C8u;
-static constexpr uint32_t kGccQup1MAhbCbcr        = 0x23150u;
-static constexpr uint32_t kGccQup1SAhbCbcr        = 0x23154u;
+static constexpr uint32_t kGccQupMAhbCbcr         = 0x23000u;
+static constexpr uint32_t kGccQupSAhbCbcr         = 0x23004u;
 static constexpr uint32_t kGccDispAhbCbcr         = 0x27004u;
 static constexpr uint32_t kGccQmipDispAhbCbcr     = 0x27008u;
 static constexpr uint32_t kGccDispHfAxiCbcr       = 0x2700Cu;
-static constexpr uint32_t kGccAppsClkEn1          = 0x52008u;
-static constexpr uint32_t kGccQup1MAhbEnBit       = (1u << 20);
-static constexpr uint32_t kGccQup1SAhbEnBit       = (1u << 21);
-static constexpr uint32_t kGccQup1S3EnBit         = (1u << 25);
-static constexpr uint32_t kGccUsb3PrimGdscr       = 0x39004u;
-static constexpr uint32_t kGccUsb3PrimMstCbcr     = 0x39018u;
-static constexpr uint32_t kGccUsb3PrimAuxCbcr     = 0x39060u;
-static constexpr uint32_t kGccUsb3PrimComAuxCbcr  = 0x39064u;
-static constexpr uint32_t kGccUsb3PrimPipeCbcr    = 0x39068u;
-static constexpr uint32_t kGccUsb3PrimAuxRcg      = 0x39074u;
-static constexpr uint32_t kGccUsb3PhyPrimBcr      = 0x50000u;
-static constexpr uint32_t kGccUsb4Dp0PhyPrimBcr   = 0x50010u;
+static constexpr uint32_t kGccQupVote             = 0x52020u;
+static constexpr uint32_t kGccQupMAhbEnBit        = (1u << 6);
+static constexpr uint32_t kGccQupSAhbEnBit        = (1u << 7);
 
 // DISP_CC offsets (relative to 0x0AF00000, verified against dispcc-x1e80100)
 static constexpr uint32_t kDispCcMdssGdscr        = 0x9000u;
 static constexpr uint32_t kDispCcNonGdscAhbCbcr   = 0xC004u;
 static constexpr uint32_t kDispCcAhbCbcr          = 0x80A8u;
-static constexpr uint32_t kDispCcDp0LinkCbcr      = 0x8040u;
-static constexpr uint32_t kDispCcDp0LinkIntfCbcr  = 0x8048u;
-static constexpr uint32_t kDispCcDp0Pix0Cbcr      = 0x8050u;
-static constexpr uint32_t kDispCcDp0AuxCbcr       = 0x8058u;
-static constexpr uint32_t kDispCcDp0LinkRcg       = 0x8174u;
-static constexpr uint32_t kDispCcDp0Pix0Rcg       = 0x8190u;
-static constexpr uint32_t kDispCcDp0AuxRcg        = 0x81C0u;
+
+struct DpHardware {
+    uint32_t i2cBase, phyBase, dpBase;
+    uint32_t serialCbcr, serialRcg, serialVote;
+    uint32_t usbBase, phyReset;
+    uint32_t linkCbcr, intfCbcr, pixelCbcr, auxCbcr;
+    uint32_t linkRcg, pixelRcg, auxRcg;
+    uint32_t linkSource, pixelSource;
+    uint32_t intf, underrun;
+
+    constexpr uint32_t intfBase() const { return 0x34000u + intf * 0x1000u; }
+    constexpr uint32_t intfMask() const { return 1u << intf; }
+    constexpr uint32_t pixelConfig(bool fractional) const {
+        return (pixelSource << 8) | (fractional ? 2u << 12 : 0u);
+    }
+};
+
+static constexpr DpHardware kDpPorts[] = {
+    {0xb8c000, 0xfd5000, 0xae90000, 0x423b4, 0x423c8, 1u << 13, 0x39000, 0x50000,
+     0x8040, 0x8048, 0x8050, 0x8058, 0x8174, 0x8190, 0x81c0, 1, 2, 0, 1u << 24},
+    {0xb9c000, 0xfda000, 0xae98000, 0x4289c, 0x428a8, 1u << 17, 0xa1000, 0x2a000,
+     0x8064, 0x806c, 0x805c, 0x8074, 0x8208, 0x81d8, 0x8224, 2, 4, 4, 1u << 20},
+    {0xb84000, 0xfdf000, 0xae9a000, 0x4213c, 0x42148, 1u << 11, 0xa2000, 0xa3000,
+     0x8080, 0x8084, 0x8078, 0x8090, 0x823c, 0x8258, 0x8288, 3, 6, 6, 1u << 16},
+};
+static constexpr uint32_t kPortCount = sizeof(kDpPorts) / sizeof(kDpPorts[0]);
+
+static inline uint32_t displayUsbBus(uint32_t connector)
+{
+    constexpr uint32_t buses[] = {2, 3, 1};
+    return connector < kPortCount ? buses[connector] : 0;
+}
+
+static inline bool displayUsbPolling(uint32_t state)
+{
+    return (state & 0x1003fbu) == 0x2e1u;
+}
+
+static inline bool displayUsbNeedsReset(uint32_t state)
+{
+    return displayUsbPolling(state) && (state & (1u << 17));
+}
+
+static inline bool displayUsbEnabled(uint32_t state)
+{
+    return (state & 0x10021bu) == 0x203u;
+}
 
 static constexpr uint32_t kClkEnableBit           = (1u << 0);
 static constexpr uint32_t kClkOffBit              = (1u << 31);
@@ -165,10 +190,70 @@ static constexpr uint8_t  kEdidI2cAddr            = 0x50u;
 struct PanPortInfo {
     bool     valid = false;
     uint8_t  orientation = 0; // 0=normal, 1=flipped
-    uint8_t  mux = 0;         // 0=none, 1=USB3, 2=DP Alt, 3=USB4
+    uint8_t  mux = 0;         // 0=none, 1=USB3, 2=DP, 3=USB3+DP, 4=tunneling
     uint8_t  pinAssign = 0;   // 3=Pin C (4-lane DP), 4=Pin D (2-lane DP + USB3), 5=Pin E, 6=Pin F
     uint16_t svid = 0;
     bool     hpd = false;
+};
+
+static inline uint32_t packPort(uint8_t orientation, uint8_t mux, uint8_t pin, uint16_t svid, bool hpd)
+{
+    if (orientation > 1 || mux > 4 || pin > 63) return 0;
+    return (uint32_t(svid) << 16) | 0x8000u | (uint32_t(hpd) << 10) |
+           (uint32_t(pin) << 4) | (uint32_t(mux) << 1) | orientation;
+}
+
+static inline PanPortInfo unpackPort(uint32_t word)
+{
+    PanPortInfo port{};
+    port.valid = (word & 0x8000u) != 0;
+    port.orientation = word & 1u;
+    port.mux = (word >> 1) & 7u;
+    port.pinAssign = (word >> 4) & 63u;
+    port.svid = static_cast<uint16_t>(word >> 16);
+    port.hpd = (word & 0x400u) != 0;
+    return port;
+}
+
+static inline bool desktopPort(const PanPortInfo &port)
+{
+    return port.valid && port.mux == 2u && port.svid == 0xff01u && port.hpd &&
+           (port.pinAssign == 3u || port.pinAssign == 5u);
+}
+
+struct DpConnectors {
+    uint32_t words[kPortCount] = {};
+    uint32_t selection = 0;
+
+    PanPortInfo info(uint32_t index) const {
+        return unpackPort(__atomic_load_n(&words[index], __ATOMIC_ACQUIRE));
+    }
+    uint32_t request() const { return __atomic_load_n(&selection, __ATOMIC_ACQUIRE) & 255u; }
+    uint32_t changes() const { return __atomic_load_n(&selection, __ATOMIC_ACQUIRE) >> 8; }
+    uint32_t candidate() const {
+        const uint32_t code = request();
+        return code ? (code - 1u) / 2u : kPortCount;
+    }
+    void update(uint32_t index, uint32_t word, bool restarting = false) {
+        if (index >= kPortCount) return;
+        const auto incoming = unpackPort(word);
+        const auto active = info(index);
+        if (restarting && index == candidate() && desktopPort(active) && incoming.valid &&
+            incoming.mux == 1 && incoming.svid == 0xff00 && incoming.orientation == active.orientation)
+            return;
+        const uint32_t previous = __atomic_exchange_n(&words[index], word, __ATOMIC_ACQ_REL);
+        if (previous == word) return;
+        const uint32_t current = candidate();
+        if (current < kPortCount && index != current &&
+            (!desktopPort(incoming) || desktopPort(unpackPort(previous)))) return;
+        uint32_t chosen = index;
+        if (!desktopPort(info(chosen))) {
+            for (chosen = 0; chosen < kPortCount && !desktopPort(info(chosen)); ++chosen) {}
+        }
+        if (chosen == kPortCount && current == kPortCount) return;
+        const uint32_t code = chosen < kPortCount ? 1u + 2u * chosen + info(chosen).orientation : 0u;
+        __atomic_store_n(&selection, ((changes() + 1u) << 8) | code, __ATOMIC_RELEASE);
+    }
 };
 
 struct EdidSummary {
@@ -210,7 +295,7 @@ static inline void ps8830Encode(uint8_t orientation, uint8_t mux, uint8_t pinAss
     }
 
     const uint8_t base = (orientation == 1u) ? 0x03u : 0x01u;
-    if (svid == 0xFF01u && mux >= 2u) {
+    if (svid == 0xFF01u && (mux == 2u || mux == 3u)) {
         if (pinAssign == 4u || pinAssign == 6u) {
             /* Pin D / F: 2-lane DP + USB3 */
             outRegs[0] = static_cast<uint8_t>(base | 0x20u);
@@ -229,7 +314,7 @@ static inline void ps8830Encode(uint8_t orientation, uint8_t mux, uint8_t pinAss
         return;
     }
 
-    if (mux == 3u) {
+    if (mux == 4u) {
         /* USB4 / TBT3 tunnelled mode */
         outRegs[0] = static_cast<uint8_t>(base | 0x04u);
         outRegs[1] = 0x00u;
@@ -284,7 +369,8 @@ static inline bool buildAuxHeader(uint8_t cmd, uint32_t addr, uint32_t len, uint
     return true;
 }
 
-static inline bool parseEdidBlock0(const uint8_t edid[128], EdidSummary &out)
+static inline bool parseEdidBlock0(const uint8_t edid[128], EdidSummary &out, uint32_t timingIndex = 0u,
+                                   const uint8_t *extensionTiming = nullptr)
 {
     out = EdidSummary{};
     if (!edid) return false;
@@ -304,9 +390,9 @@ static inline bool parseEdidBlock0(const uint8_t edid[128], EdidSummary &out)
 
     /* Parse preferred DTD at offset 54..71 and monitor name descriptor (0xFC) in 54..125 */
     for (uint32_t idx = 0; idx < 4u; ++idx) {
-        const uint8_t *d = edid + 54u + idx * 18u;
+        const uint8_t *d = extensionTiming && idx == timingIndex ? extensionTiming : edid + 54u + idx * 18u;
         const uint16_t pclk10k = static_cast<uint16_t>(uint16_t(d[0]) | (uint16_t(d[1]) << 8));
-        if (pclk10k != 0u && idx == 0u) {
+        if (pclk10k != 0u && idx == timingIndex && !(d[17] & 0x80u)) {
             out.pixelClkKhz = static_cast<uint32_t>(pclk10k) * 10u;
             out.hActive = static_cast<uint16_t>(d[2] | ((uint16_t(d[4] & 0xF0u)) << 4));
             out.hBlank  = static_cast<uint16_t>(d[3] | ((uint16_t(d[4] & 0x0Fu)) << 8));
@@ -643,6 +729,7 @@ static const uint8_t kDpPreHi[4][4]   = {{0x20,0x2C,0x35,0x3B},{0x22,0x2E,0x36,0
 
 /* DP controller link block (0x400) and AHB registers (msm dp_reg.h layout, verified in msm.ko) */
 static constexpr uint32_t kDpMainlinkCtrl         = 0x400u;
+static constexpr uint32_t kDpMainlinkFbBoundarySel = 1u << 25;
 static constexpr uint32_t kDpStateCtrl            = 0x404u;
 static constexpr uint32_t kDpConfigurationCtrl    = 0x408u;
 static constexpr uint32_t kDpLaneMapping          = 0x438u;
@@ -817,6 +904,14 @@ static inline bool dpcdR(const MmioOps &dp, uint32_t addr, uint8_t *b, uint32_t 
     return dpAuxTransfer(dp, kAuxNativeRd, addr, b, len, false) == 0;
 }
 
+static inline bool validSinkCaps(const uint8_t caps[16])
+{
+    const uint8_t lanes = caps[2] & 0x1fu;
+    return caps[0] >= 0x10u && caps[0] <= 0x21u &&
+           (caps[1] == 0x06u || caps[1] == 0x0au || caps[1] == 0x14u || caps[1] == 0x1eu) &&
+           (lanes == 1u || lanes == 2u || lanes == 4u);
+}
+
 static inline bool dpLaneCrOk(const uint8_t st[6], uint8_t lanes)
 {
     for (uint8_t l = 0; l < lanes; ++l)
@@ -874,7 +969,7 @@ static inline bool dpSetPatternState(const MmioOps &dp, uint32_t stateBit, uint3
 
 /* DPCD-side + controller-side link training (TPS1 CR, then TPS3/TPS2 EQ),
  * the same order as msm_dp_ctrl_link_train_1_2. Assumes PHY and link clocks are up. */
-static inline LinkTrainResult dpLinkTrain(const MmioOps &dp, const MmioOps &phy, const DpRate &r,
+static inline LinkTrainResult dpTrainPatterns(const MmioOps &dp, const MmioOps &phy, const DpRate &r,
                                           uint8_t lanes, const uint8_t caps[16])
 {
     LinkTrainResult res{};
@@ -886,11 +981,11 @@ static inline LinkTrainResult dpLinkTrain(const MmioOps &dp, const MmioOps &phy,
     const uint32_t eqDelay = interval ? (interval > 4u ? 16000u : interval * 4000u) : 400u;
 
     /* Controller: mainlink reset/enable, config, identity lane map */
-    uint32_t ml = dp.rd32(dp.ctx, kDpMainlinkCtrl) & ~0x3u;
+    uint32_t ml = dp.rd32(dp.ctx, kDpMainlinkCtrl) & ~0x03800003u;
     dp.wr32(dp.ctx, kDpMainlinkCtrl, ml);
     dp.wr32(dp.ctx, kDpMainlinkCtrl, ml | 0x2u);
     dp.wr32(dp.ctx, kDpMainlinkCtrl, ml);
-    dp.wr32(dp.ctx, kDpMainlinkCtrl, ml | 0x1u);
+    dp.wr32(dp.ctx, kDpMainlinkCtrl, ml | kDpMainlinkFbBoundarySel | 0x1u);
     dp.wr32(dp.ctx, kDpConfigurationCtrl,
             0x4000u | 0x7u | (uint32_t(lanes - 1u) << 4) | (enh ? 0x40u : 0u));
     dp.wr32(dp.ctx, kDpLaneMapping, 0xE4u);
@@ -942,13 +1037,25 @@ static inline LinkTrainResult dpLinkTrain(const MmioOps &dp, const MmioOps &phy,
     res.v = v; res.p = p;
     if (!eqOk) { if (res.rc == -1) res.rc = -73; return res; }
 
-    /* Training done: stop sending patterns, leave the link idle (no video yet). */
-    uint8_t off0 = 0u;
-    (void)dpcdW(dp, 0x102u, &off0, 1u);
-    dp.wr32(dp.ctx, kDpStateCtrl, 0u);
     res.stage = 3;
     res.rc = 0;
     return res;
+}
+
+static inline LinkTrainResult dpLinkTrain(const MmioOps &dp, const MmioOps &phy, const DpRate &rate,
+                                          uint8_t lanes, const uint8_t caps[16])
+{
+    if (!validSinkCaps(caps) || (lanes != 1u && lanes != 2u && lanes != 4u) ||
+        lanes > (caps[2] & 0x1fu) || rate.bwCode > caps[1]) {
+        LinkTrainResult invalid{};
+        invalid.rc = -22;
+        return invalid;
+    }
+    LinkTrainResult result = dpTrainPatterns(dp, phy, rate, lanes, caps);
+    uint8_t disable = 0u;
+    if (!dpcdW(dp, 0x102u, &disable, 1u) && !result.rc) result.rc = -5;
+    dp.wr32(dp.ctx, kDpStateCtrl, 0u);
+    return result;
 }
 
 
@@ -1014,7 +1121,93 @@ static inline bool videoModeFromEdid(const EdidSummary &e, VideoMode &m)
     m.vtotal     = static_cast<uint16_t>(e.vActive + e.vBlank);
     m.hNeg = e.hSyncNeg;
     m.vNeg = e.vSyncNeg;
-    return m.hsyncEnd <= m.htotal && m.vsyncEnd <= m.vtotal;
+    return m.hsyncEnd <= m.htotal && m.vsyncEnd <= m.vtotal && m.hdisplay && m.vdisplay && m.pclkKhz;
+}
+
+static inline bool fastMirrorMode(const uint8_t edid[128], const VideoMode &preferred, VideoMode &out)
+{
+    if (preferred.hdisplay != 2560u || preferred.vdisplay != 1600u) return false;
+    for (uint32_t index = 1; index < 4u; ++index) {
+        EdidSummary timing{};
+        VideoMode next{};
+        if (!parseEdidBlock0(edid, timing, index) || timing.refreshMilliHz < 119000u ||
+            timing.refreshMilliHz > 120100u || !videoModeFromEdid(timing, next)) continue;
+        if (next.hdisplay != preferred.hdisplay || next.vdisplay != preferred.vdisplay ||
+            next.htotal != preferred.htotal || next.vtotal != preferred.vtotal ||
+            next.hsyncStart != preferred.hsyncStart || next.hsyncEnd != preferred.hsyncEnd ||
+            next.vsyncStart != preferred.vsyncStart || next.vsyncEnd != preferred.vsyncEnd ||
+            next.hNeg != preferred.hNeg || next.vNeg != preferred.vNeg ||
+            (next.pclkKhz & 1u) || next.pclkKhz > 540000u) continue;
+        out = next;
+        return true;
+    }
+    return false;
+}
+
+static inline bool cta144Mode(const uint8_t *edid, uint32_t length, const VideoMode &preferred, VideoMode &out)
+{
+    if (!edid || length < 256u || !edid[126] || preferred.hdisplay != 2560u || preferred.vdisplay != 1600u)
+        return false;
+    const uint8_t *cta = edid + 128;
+    if (cta[0] != 2u || cta[1] < 3u || cta[2] < 4u || cta[2] > 109u) return false;
+    uint32_t checksum = 0;
+    for (uint32_t offset = 0; offset < 128u; ++offset) checksum += cta[offset];
+    if (checksum & 255u) return false;
+    for (uint32_t offset = cta[2]; offset + 18u <= 127u; offset += 18u) {
+        EdidSummary timing{};
+        VideoMode next{};
+        if (!parseEdidBlock0(edid, timing, 0, cta + offset) || !videoModeFromEdid(timing, next)) continue;
+        if (next.hdisplay != preferred.hdisplay || next.vdisplay != preferred.vdisplay ||
+            next.htotal != 2720u || next.vtotal != 1645u || next.pclkKhz != 644290u ||
+            next.hsyncStart != 2608u || next.hsyncEnd != 2640u || next.vsyncStart != 1604u ||
+            next.vsyncEnd != 1609u || (cta[offset + 17u] & 0x9eu) != 0x1eu) continue;
+        out = next;
+        return true;
+    }
+    return false;
+}
+
+static inline uint32_t modeMilliHz(const VideoMode &mode)
+{
+    const uint32_t total = uint32_t(mode.htotal) * mode.vtotal;
+    return total ? (uint64_t(mode.pclkKhz) * 1000000u + total / 2u) / total : 0u;
+}
+
+struct ExternalTimings {
+    VideoMode modes[3]{};
+    uint32_t count = 0;
+
+    uint32_t hz(uint32_t index) const { return (modeMilliHz(modes[index]) + 500u) / 1000u; }
+
+    void build(const VideoMode &active, const uint8_t *edid, uint32_t length, uint32_t mbps, uint32_t lanes)
+    {
+        count = 1;
+        modes[0] = active;
+        if (mbps != 5400u || lanes != 4u || !edid || length < 128u) return;
+        EdidSummary summary{};
+        VideoMode normal{}, fast{}, highest{};
+        if (!parseEdidBlock0(edid, summary) || summary.product != 0xbc5au || strcmp(summary.mfg, "CYS") ||
+            !videoModeFromEdid(summary, normal) || normal.pclkKhz != 267800u ||
+            normal.hdisplay != 2560u || normal.vdisplay != 1600u || normal.htotal != 2720u ||
+            normal.vtotal != 1641u || normal.hsyncStart != 2608u || normal.hsyncEnd != 2640u ||
+            normal.vsyncStart != 1603u || normal.vsyncEnd != 1608u || normal.hNeg || !normal.vNeg)
+            return;
+        const bool hasFast = fastMirrorMode(edid, normal, fast) && fast.pclkKhz == 535620u;
+        if (hz(0) == 144u && cta144Mode(edid, length, normal, highest) && active.pclkKhz == highest.pclkKhz) {
+            if (hasFast) modes[count++] = fast;
+        } else if (hz(0) != 120u || !hasFast || active.pclkKhz != fast.pclkKhz) {
+            return;
+        }
+        modes[count++] = normal;
+    }
+};
+
+static inline bool validFrameSample(uint32_t frames, uint64_t elapsedNs, uint32_t hz)
+{
+    if (elapsedNs < 100000000ULL || elapsedNs > 500000000ULL || !frames) return false;
+    const uint64_t actual = uint64_t(frames) * 1000000000ULL;
+    const uint64_t expected = elapsedNs * hz;
+    return actual + 1100000000ULL >= expected && actual <= expected + 1100000000ULL;
 }
 
 struct MsaRegs { uint32_t total, start, syncPol, active, misc; };
@@ -1131,17 +1324,20 @@ static inline TpgRegs dpTpgRegs(const VideoMode &m)
 // state in research/2026-12-06-gpu-g5-0-linux/90hz/dri0/kms.txt.
 // ============================================================================
 static constexpr uint32_t kMdpCtl0           = 0x15000u;
+static constexpr uint32_t kMdpCtl1           = 0x16000u;
 static constexpr uint32_t kMdpCtl2           = 0x17000u;
+static constexpr uint32_t kMdpDma1           = 0x26000u;
 static constexpr uint32_t kMdpVig0           = 0x4000u;
+static constexpr uint32_t kMdpVig2           = 0x8000u;
 static constexpr uint32_t kMdpVig3           = 0xA000u;
 static constexpr uint32_t kMdpLm0            = 0x44000u;
 static constexpr uint32_t kMdpLm2            = 0x46000u;
-static constexpr uint32_t kMdpIntf0          = 0x34000u;
+static constexpr uint32_t kMdpLm3            = 0x47000u;
+static constexpr uint32_t kMdpMerge1         = 0x4f000u;
+static constexpr uint32_t kMdpIntf0          = kDpPorts[0].intfBase();
 static constexpr uint32_t kMdpIntf5          = 0x39000u;
 static constexpr uint32_t kMdpIntrStatus     = 0x014u;
 static constexpr uint32_t kMdpIntrClear      = 0x018u;
-static constexpr uint32_t kMdpIntf0Underrun  = 1u << 24;
-static constexpr uint32_t kMdpIntf0Vsync     = 1u << 25;
 /* CTL */
 static constexpr uint32_t kCtlLayerLm0       = 0x000u;
 static constexpr uint32_t kCtlLayerLm2       = 0x008u;
@@ -1158,6 +1354,7 @@ static constexpr uint32_t kCtlTopVideoGroup  = 0xFu << 28;   /* default group id
 static constexpr uint32_t kCtlBorderOut      = 1u << 24;
 static constexpr uint32_t kCtlVig0Shift      = 0u;
 static constexpr uint32_t kCtlVig3Shift      = 26u;
+static constexpr uint32_t kCtlFlushControl   = 1u << 17;
 static constexpr uint32_t kCtlFlushVig3      = 1u << 18;
 static constexpr uint32_t kCtlFlushLm2       = 1u << 8;
 static constexpr uint32_t kCtlFlushIntf      = 1u << 31;
@@ -1230,7 +1427,31 @@ static constexpr uint32_t kMirOptWideBus     = 1u << 8;   /* 2 px/clk as Linux r
 static constexpr uint32_t kMirOptPeriphFlush = 1u << 9;   /* CTL_PERIPH_FLUSH INTF_0 + DP MAINLINK flush mode SDE periph */
 static constexpr uint32_t kMirOptIntfCfg0    = 1u << 10;  /* INTF_CONFIG 0 (UEFI's INTF_5) instead of 0x00800000 */
 static constexpr uint32_t kMirOptNoFbBoundary = 1u << 11; /* do not set DP MAINLINK_CTRL FB_BOUNDARY_SEL (bit 25) */
-static constexpr uint32_t kDpMainlinkFbBoundarySel = 0x02000000u; /* Linux sets it on every mainlink enable; DPU-sourced video needs it */
+static constexpr uint32_t kMirOptMisr        = 1u << 12;
+static constexpr uint32_t kMirOptSplit       = 1u << 14;
+static constexpr uint32_t kMirOptOpaque      = 1u << 15;
+static constexpr uint32_t kMirOptScale       = 1u << 16;
+static constexpr uint32_t kMirOptEarlySend   = 1u << 17;
+static constexpr uint32_t kMirOptCursor      = 1u << 18;
+static constexpr uint32_t kMirOptCtl1        = 1u << 19;
+static constexpr uint32_t kMirOptDma1        = 1u << 20;
+static constexpr uint32_t kMirOptActive      = 1u << 21;
+static constexpr uint32_t kMirOptDualFetch   = 1u << 22;
+static constexpr uint32_t kRetiming = 1u << 29;
+static constexpr uint32_t kIndependentFetch = 1u << 30;
+static constexpr uint32_t kDesktopOptions = kMirOptWideBus | kMirOptPeriphFlush | kMirOptMisr |
+    kMirOptSplit | kMirOptOpaque | kMirOptScale | kMirOptEarlySend | kMirOptCursor | kMirOptCtl1 | kMirOptActive;
+
+static inline uint32_t mirrorCtl(uint32_t opts)
+{
+    return (opts & kMirOptCtl1) ? kMdpCtl1 : kMdpCtl2;
+}
+
+static inline uint32_t mirrorPipeFlush(uint32_t opts)
+{
+    if (opts & kMirOptDma1) return 1u << 12;
+    return kCtlFlushVig3 | ((opts & kMirOptDualFetch) ? (1u << 2) : 0u);
+}
 static constexpr uint32_t kCtlPeriphFlush    = 0x128u;
 static constexpr uint32_t kCtlFlushPeriph    = 1u << 30;
 
@@ -1299,33 +1520,162 @@ struct MirrorReport {
     uint32_t lmOp = 0, intfCfg = 0, panelFmt = 0;
 };
 
-/* Copy VIG_0's per-flip fetch state to VIG_3 and flush it on CTL_2.
- * Called after every internal flip while the mirror is on (CTL lock held). */
-static inline void dpuMirrorSyncFetch(volatile uint32_t *mdp)
+static inline bool dpuMirrorFit(uint32_t width, uint32_t height, uint32_t targetWidth, uint32_t targetHeight)
 {
-    for (uint32_t off : kSsppFetchRegs)
-        mdp[(kMdpVig3 + off) / 4u] = mdp[(kMdpVig0 + off) / 4u];
-    mdp[(kMdpCtl2 + kCtlFlush) / 4u] = kCtlFlushVig3;
+    return width && height && targetWidth && targetHeight && width <= 5120u && height <= 4096u &&
+           targetWidth <= 2560u && targetHeight <= 4096u && width >= targetWidth && width <= 2u * targetWidth &&
+           width * targetHeight == height * targetWidth;
 }
 
-/* Programs VIG_3/LM_2/CTL_2/INTF_0 and starts INTF_0's timing engine.
+static inline void dpuMirrorScaler(volatile uint32_t *mdp, uint32_t pipe, uint32_t source, uint32_t target)
+{
+    volatile uint32_t *scaler = mdp + (pipe + 0xa00u) / 4u;
+    if (source == target) {
+        scaler[1] = 1u << 14;
+        return;
+    }
+    const auto phase = [](uint32_t pixels, uint32_t output) {
+        return static_cast<uint32_t>((static_cast<uint64_t>(pixels) << 21) / output);
+    };
+    const uint32_t horizontal = phase(source & 0xffffu, target & 0xffffu);
+    const uint32_t vertical = phase(source >> 16, target >> 16);
+    for (uint32_t channel = 0; channel != 4; ++channel) {
+        scaler[0x90u / 4u + channel] = 0u;
+        scaler[0x10u / 4u + channel] = (channel & 1u) ? vertical : horizontal;
+    }
+    scaler[0x20u / 4u] = 0x02040204u;
+    scaler[0x40u / 4u] = source;
+    scaler[0x44u / 4u] = source;
+    scaler[0x48u / 4u] = target;
+    scaler[1] = (1u << 31) | (3u << 16) | (1u << 14) | 1u;
+}
+
+/* Copy VIG_0's per-flip fetch state to VIG_3 and flush it on CTL_2.
+ * Called after every internal flip while the mirror is on (CTL lock held). */
+static inline void dpuMirrorSyncFetch(volatile uint32_t *mdp, uint32_t opts = 0u)
+{
+    if (opts & (kIndependentFetch | kRetiming)) return;
+    const uint32_t source = (opts & kMirOptDma1) ? kMdpDma1 : kMdpVig3;
+    for (uint32_t off : kSsppFetchRegs) {
+        const uint32_t value = mdp[(kMdpVig0 + off) / 4u];
+        mdp[(source + off) / 4u] = value;
+        if (opts & kMirOptDualFetch) mdp[(kMdpVig2 + off) / 4u] = value;
+    }
+    mdp[(mirrorCtl(opts) + kCtlFlush) / 4u] = mirrorPipeFlush(opts);
+}
+
+static inline void dpuExternalCursorLayer(volatile uint32_t *mdp, uint32_t opts, bool show)
+{
+    const uint32_t control = mirrorCtl(opts) / 4u;
+    const uint32_t active = mdp[control + kCtlFetchActive / 4u];
+    const bool staged = (active & 2u) != 0;
+    if (!show && !staged) return;
+    uint32_t flush = 1u << 12;
+    if (show != staged) {
+        const uint32_t mixers = (opts & kMirOptSplit) ? 2u : 1u;
+        for (uint32_t side = 0; side < mixers; ++side) {
+            volatile uint32_t &layer = mdp[control + kCtlLayerLm2 / 4u + side];
+            layer = (layer & ~(7u << 21)) | (show ? 6u << 21 : 0u);
+            flush |= kCtlFlushLm2 << side;
+        }
+        mdp[control + kCtlFetchActive / 4u] = show ? (active | 2u) : (active & ~2u);
+        flush |= kCtlFlushControl;
+    }
+    mdp[control + kCtlFlush / 4u] = flush;
+}
+
+static inline bool dpuExternalGeometry(volatile uint32_t *mdp, uint32_t opts, uint32_t width, uint32_t height)
+{
+    if (!mdp || !width || !height || (width & 1u) || width > 4096u || height > 2560u ||
+        width * 5u != height * 8u || !(opts & kMirOptDualFetch) || !(opts & kMirOptCtl1) ||
+        (opts & (kMirOptBorderOnly | kMirOptDma1))) return false;
+    const uint32_t source = (height << 16) | (width / 2u);
+    const uint32_t target = (1600u << 16) | 1280u;
+    for (uint32_t part = 0; part < 2; ++part) {
+        const uint32_t pipe = part ? kMdpVig3 : kMdpVig2;
+        mdp[(pipe + kSsppSrcSize) / 4u] = source;
+        mdp[(pipe + kSsppImgSize) / 4u] = (height << 16) | width;
+        mdp[(pipe + kSsppSrcXy) / 4u] = part * (width / 2u);
+        mdp[(pipe + kSsppOutSize) / 4u] = target;
+        mdp[(pipe + kSsppOutXy) / 4u] = part * 1280u;
+        dpuMirrorScaler(mdp, pipe, source, target);
+        for (uint32_t channel = 0; channel < 3u; ++channel)
+            mdp[(pipe + 0x108u + channel * 0x10u) / 4u] = source;
+    }
+    return true;
+}
+
+static inline void dpuMirrorCursor(volatile uint32_t *mdp, uint32_t opts)
+{
+    if (opts & (kIndependentFetch | kRetiming)) return;
+    if (!(opts & kMirOptCursor) || (opts & (kMirOptDma1 | kMirOptBorderOnly))) return;
+    const uint32_t control = mirrorCtl(opts) / 4u;
+    const volatile uint32_t *inner = mdp + 0x24000u / 4u;
+    volatile uint32_t *outer = mdp + kMdpDma1 / 4u;
+    const uint32_t sourceSize = mdp[(kMdpVig3 + kSsppSrcSize) / 4u];
+    const uint32_t outputSize = mdp[(kMdpVig3 + kSsppOutSize) / 4u];
+    const uint32_t halves = (opts & kMirOptDualFetch) ? 2u : 1u;
+    const uint32_t offset = mdp[((halves == 2u ? kMdpVig2 : kMdpVig3) + kSsppSrcXy) / 4u];
+    const uint32_t srcWidth = (sourceSize & 0xffffu) * halves, srcHeight = sourceSize >> 16;
+    const uint32_t width = (outputSize & 0xffffu) * halves, height = outputSize >> 16;
+    if (!srcWidth || !srcHeight || !width || !height) return;
+    const uint32_t pos = inner[kSsppOutXy / 4u];
+    const int32_t left = int32_t(pos & 0xffffu) - int32_t(offset & 0xffffu);
+    const int32_t top = int32_t(pos >> 16) - int32_t(offset >> 16);
+    const uint32_t glyph = inner[kSsppOutSize / 4u];
+    const uint32_t glyphWidth = glyph & 0xffffu, glyphHeight = glyph >> 16;
+    const uint32_t clipLeft = left < 0 ? uint32_t(-left) : 0u;
+    const uint32_t clipTop = top < 0 ? uint32_t(-top) : 0u;
+    const uint32_t destLeft = left <= 0 ? 0u : (uint32_t(left) * width) / srcWidth;
+    const uint32_t destTop = top <= 0 ? 0u : (uint32_t(top) * height) / srcHeight;
+    const bool show = (mdp[(kMdpCtl0 + kCtlFetchActive) / 4u] & 1u) &&
+        glyphWidth <= 128u && glyphHeight <= 128u && clipLeft < glyphWidth && clipTop < glyphHeight &&
+        destLeft < width && destTop < height;
+    const uint32_t active = mdp[control + kCtlFetchActive / 4u];
+    const bool staged = (active & 2u) != 0;
+    if (!show && !staged) return;
+    if (show) {
+        const uint32_t span = glyphWidth - clipLeft < width - destLeft ? glyphWidth - clipLeft : width - destLeft;
+        const uint32_t rows = glyphHeight - clipTop < height - destTop ? glyphHeight - clipTop : height - destTop;
+        const uint32_t size = (rows << 16) | span;
+        if (!staged) {
+            outer[kSsppClkCtrl / 4u] = inner[kSsppClkCtrl / 4u];
+            for (uint32_t off : kSsppQosRegs) outer[off / 4u] = inner[off / 4u];
+        }
+        for (uint32_t off : kSsppFetchRegs) outer[off / 4u] = inner[off / 4u];
+        outer[kSsppSrcSize / 4u] = size;
+        outer[kSsppImgSize / 4u] = inner[kSsppImgSize / 4u];
+        outer[kSsppSrcXy / 4u] = inner[kSsppSrcXy / 4u] + (clipTop << 16) + clipLeft;
+        outer[kSsppOutSize / 4u] = size;
+        outer[kSsppOutXy / 4u] = (destTop << 16) | destLeft;
+        for (uint32_t channel = 0; channel < 3u; ++channel)
+            outer[(0x108u + channel * 0x10u) / 4u] = size;
+    }
+    dpuExternalCursorLayer(mdp, opts, show);
+}
+
+/* Programs the external mirror and starts the selected timing engine.
  * mdp: MDP 0x0AE01000 words, vbif: 0x0AEB0000 words (may be null). */
 static inline void dpuMirrorEnable(volatile uint32_t *mdp, volatile uint32_t *vbif, const VideoMode &m,
-                                   uint32_t opts, MirrorReport &rep)
+                                   uint32_t opts, MirrorReport &rep, const DpHardware &hw = kDpPorts[0])
 {
     auto R = [&](uint32_t off) -> uint32_t { return mdp[off / 4u]; };
     auto W = [&](uint32_t off, uint32_t v) { mdp[off / 4u] = v; };
     const bool borderOnly = (opts & kMirOptBorderOnly) != 0u;
+    const bool split = (opts & kMirOptSplit) != 0u;
+    const bool opaque = (opts & kMirOptOpaque) != 0u;
+    const bool dma = (opts & kMirOptDma1) != 0u;
+    const bool dual = (opts & kMirOptDualFetch) != 0u;
     rep = MirrorReport{};
 
     /* VBIF: xin 12 read limit and halt (UEFI only set up the pipes it used) */
-    if (vbif && !(opts & kMirOptNoVbif) && !borderOnly) {
+    if (vbif && !(opts & kMirOptNoVbif) && !borderOnly && !dma) {
         rep.vbifLimBefore = vbif[kVbifRdLimConf3 / 4u];
         rep.vbifHaltBefore = vbif[kVbifHaltCtrl0 / 4u];
         uint32_t lim = rep.vbifLimBefore;
         if ((lim & 0xFFu) == 0u) lim |= vbif[kVbifRdLimConf0 / 4u] & 0xFFu; /* xin 12 <- xin 0 (VIG_0) */
         vbif[kVbifRdLimConf3 / 4u] = lim;
-        vbif[kVbifHaltCtrl0 / 4u] = rep.vbifHaltBefore & ~(1u << kVig3Xin);
+        vbif[kVbifHaltCtrl0 / 4u] = rep.vbifHaltBefore & ~((1u << kVig3Xin) | (dual ? 1u << 8 : 0u));
         rep.vbifLimAfter = vbif[kVbifRdLimConf3 / 4u];
         rep.vbifHaltAfter = vbif[kVbifHaltCtrl0 / 4u];
     }
@@ -1340,34 +1690,56 @@ static inline void dpuMirrorEnable(volatile uint32_t *mdp, volatile uint32_t *vb
     }
     const uint32_t imgW = rep.imgSize & 0xFFFFu, imgH = rep.imgSize >> 16;
     dpuMirrorCrop(imgW, imgH, m.hdisplay, m.vdisplay, !(opts & kMirOptCropOrigin), rep.sx, rep.sy, rep.w, rep.h);
-    if (!borderOnly) {
-        W(kMdpVig3 + kSsppClkCtrl, R(kMdpVig0 + kSsppClkCtrl));
-        for (uint32_t off : kSsppFetchRegs) W(kMdpVig3 + off, R(kMdpVig0 + off));
+    const bool scale = !dma && (opts & kMirOptScale) && dpuMirrorFit(imgW, imgH, m.hdisplay, m.vdisplay);
+    if (scale) {
+        rep.sx = rep.sy = 0u;
+        rep.w = imgW;
+        rep.h = imgH;
+    }
+    const uint32_t pipeCount = dual ? 2u : 1u;
+    const uint32_t srcWidth = rep.w / pipeCount;
+    const uint32_t dstWidth = (scale ? m.hdisplay : rep.w) / pipeCount;
+    const uint32_t srcSize = (rep.h << 16) | srcWidth;
+    const uint32_t outSize = ((scale ? uint32_t(m.vdisplay) : rep.h) << 16) | dstWidth;
+    for (uint32_t part = 0; !borderOnly && part < pipeCount; ++part) {
+        const uint32_t pipe = dma ? kMdpDma1 : (dual && !part ? kMdpVig2 : kMdpVig3);
+        W(pipe + kSsppClkCtrl, R(kMdpVig0 + kSsppClkCtrl));
+        for (uint32_t off : kSsppFetchRegs) W(pipe + off, R(kMdpVig0 + off));
         if (!(opts & kMirOptNoQos))
-            for (uint32_t off : kSsppQosRegs) W(kMdpVig3 + off, R(kMdpVig0 + off));
-        W(kMdpVig3 + kSsppSrcSize, (rep.h << 16) | rep.w);
-        W(kMdpVig3 + kSsppImgSize, rep.imgSize);
-        W(kMdpVig3 + kSsppSrcXy, (rep.sy << 16) | rep.sx);
-        W(kMdpVig3 + kSsppOutSize, (rep.h << 16) | rep.w);
-        W(kMdpVig3 + kSsppOutXy, 0u);
+            for (uint32_t off : kSsppQosRegs) W(pipe + off, R(kMdpVig0 + off));
+        W(pipe + kSsppSrcSize, srcSize);
+        W(pipe + kSsppImgSize, rep.imgSize);
+        W(pipe + kSsppSrcXy, (rep.sy << 16) | (rep.sx + part * srcWidth));
+        W(pipe + kSsppOutSize, outSize);
+        W(pipe + kSsppOutXy, part * dstWidth);
+        if (!dma) dpuMirrorScaler(mdp, pipe, srcSize, outSize);
         for (uint32_t c = 0; c < 3u; ++c) {            /* SW pixel extension: none, fetch the rectangle */
-            W(kMdpVig3 + 0x100u + 0x10u * c, 0u);
-            W(kMdpVig3 + 0x104u + 0x10u * c, 0u);
-            W(kMdpVig3 + 0x108u + 0x10u * c, (rep.h << 16) | rep.w);
+            W(pipe + 0x100u + 0x10u * c, 0u);
+            W(pipe + 0x104u + 0x10u * c, 0u);
+            W(pipe + 0x108u + 0x10u * c, srcSize);
         }
     }
 
     /* LM_2: LM_0's blend configuration, full-width output, left mixer */
-    for (uint32_t off = 0x20u; off < kLmCopyEnd; off += 4u) W(kMdpLm2 + off, R(kMdpLm0 + off));
-    rep.lmOp = R(kMdpLm0 + kLmOpMode) & ~(1u << 31);
-    W(kMdpLm2 + kLmOpMode, rep.lmOp);
-    W(kMdpLm2 + kLmOutSize, (uint32_t(m.vdisplay) << 16) | m.hdisplay);
-    W(kMdpLm2 + kLmBorder0, borderOnly ? 0x0FFF0000u : 0u);
-    W(kMdpLm2 + kLmBorder1, borderOnly ? 0x00000FFFu : 0u);
+    rep.lmOp = opaque ? 2u : (R(kMdpLm0 + kLmOpMode) & ~(1u << 31));
+    const uint32_t mixerWidth = split ? m.hdisplay / 2u : m.hdisplay;
+    for (uint32_t side = 0; side <= static_cast<uint32_t>(split); ++side) {
+        const uint32_t base = side ? kMdpLm3 : kMdpLm2;
+        for (uint32_t off = 0x20u; off < kLmCopyEnd; off += 4u) W(base + off, R(kMdpLm0 + off));
+        if (opaque) {
+            W(base + 0x20u, 0x100u);
+            W(base + 0x24u, 0x00ff0000u);
+        }
+        W(base + kLmOpMode, rep.lmOp | (side << 31));
+        W(base + kLmOutSize, (uint32_t(m.vdisplay) << 16) | mixerWidth);
+        W(base + kLmBorder0, borderOnly ? 0x0fff0000u : 0u);
+        W(base + kLmBorder1, borderOnly ? 0x0fff0fffu : 0u);
+    }
+    if (split) W(kMdpMerge1 + 4u, 3u);
 
     /* INTF_0 timing (single pixel per clock, matching DP0 P0 INTF_CONFIG and the pixel clock) */
     const DpuIntfRegs t = dpuIntfRegsFor(m, (opts & kMirOptWideBus) != 0u);
-    const uint32_t I = kMdpIntf0;
+    const uint32_t I = hw.intfBase();
     W(I + kIntfTimingEn, 0u);
     W(I + kIntfHsync, t.hsync);
     W(I + kIntfVPeriodF0, t.vPeriod);
@@ -1390,6 +1762,7 @@ static inline void dpuMirrorEnable(volatile uint32_t *mdp, volatile uint32_t *vb
     W(I + kIntfPolarity, t.polarity);
     W(I + kIntfFrameLineEn, 3u);
     rep.intfCfg = (opts & kMirOptIntfCfg0) ? 0u : kIntfConfigDp;
+    if (opts & kMirOptActive) rep.intfCfg |= (3u << 29);
     W(I + kIntfConfig, rep.intfCfg);
     rep.panelFmt = (opts & kMirOptFmt8bpc) ? 0x213Fu : 0x2100u;
     W(I + kIntfPanelFormat, rep.panelFmt);
@@ -1398,49 +1771,99 @@ static inline void dpuMirrorEnable(volatile uint32_t *mdp, volatile uint32_t *vb
     W(I + kIntfActDataHctl, 0u);
     W(I + kIntfProgFetch, 0u);
     W(I + kIntfMux, (0xFu << 16) | 2u);                 /* PINGPONG_2 */
+    if (opts & kMirOptMisr) {
+        W(kMdpLm2 + 0x310u, 0x400u);
+        W(I + 0x180u, 0x400u);
+        W(kMdpLm2 + 0x310u, 0x80000101u);
+        W(I + 0x180u, 0x81000101u);
+    }
 
-    /* CTL_2: video mode, LM_2 <- VIG_3, INTF_0 active, then flush everything */
     rep.ctl0Layer = R(kMdpCtl0 + kCtlLayerLm0);
     rep.ctlLayer = borderOnly ? kCtlBorderOut : ctlLayerVig3FromLm0(rep.ctl0Layer);
-    const uint32_t C = kMdpCtl2;
+    if (!borderOnly && opaque) rep.ctlLayer = kCtlBorderOut | (2u << kCtlVig3Shift);
+    if (!borderOnly && dma) rep.ctlLayer = kCtlBorderOut | (2u << 21);
+    if (!borderOnly && dual) rep.ctlLayer |= ((rep.ctlLayer >> kCtlVig3Shift) & 7u) << 6;
+    const uint32_t C = mirrorCtl(opts);
     W(C + kCtlTop, kCtlTopVideoGroup);
     W(C + kCtlLayerLm2, rep.ctlLayer);
+    W(C + 0x0cu, split ? rep.ctlLayer : 0u);
     W(C + kCtlLayerExtLm2, 0u);
     W(C + kCtlLayerExt2Lm2, 0u);
     W(C + kCtlLayerExt3Lm2, 0u);
     W(C + kCtlLayerExt4Lm2, 0u);
-    W(C + kCtlFetchActive, borderOnly ? 0u : kCtlFetchVig3);
-    W(C + kCtlIntfActive, 1u);                          /* INTF_0 */
-    W(C + kCtlIntfFlush, 1u);
-    uint32_t fl = (borderOnly ? 0u : kCtlFlushVig3) | kCtlFlushLm2 | kCtlFlushIntf;
+    const uint32_t videoFetch = kCtlFetchVig3 | (dual ? 1u << 18 : 0u);
+    W(C + kCtlFetchActive, borderOnly ? 0u : (dma ? 2u : videoFetch));
+    W(C + kCtlIntfActive, hw.intfMask());
+    W(C + kCtlIntfFlush, hw.intfMask());
+    uint32_t fl = (borderOnly ? 0u : mirrorPipeFlush(opts)) | kCtlFlushControl | kCtlFlushLm2 | kCtlFlushIntf;
+    if (split) {
+        W(C + 0xe4u, 2u);
+        W(C + 0x100u, 2u);
+        fl |= (1u << 9) | (1u << 23);
+    }
     if (opts & kMirOptPeriphFlush) {
-        W(C + kCtlPeriphFlush, 1u);                     /* INTF_0 */
+        W(C + kCtlPeriphFlush, hw.intfMask());
         fl |= kCtlFlushPeriph;
     }
     W(C + kCtlFlush, fl);
     W(I + kIntfTimingEn, 1u);
 }
 
-static inline void dpuMirrorDisable(volatile uint32_t *mdp)
+static inline void dpuRetiming(volatile uint32_t *mdp, const VideoMode &mode, const DpHardware &hw)
 {
-    mdp[(kMdpIntf0 + kIntfTimingEn) / 4u] = 0u;
+    const DpuIntfRegs timing = dpuIntfRegsFor(mode, true);
+    volatile uint32_t *intf = mdp + hw.intfBase() / 4u;
+    intf[kIntfVPeriodF0 / 4u] = timing.vPeriod;
+    intf[kIntfVPwF0 / 4u] = timing.vPw;
+    intf[kIntfDispVStartF0 / 4u] = timing.dispVStart;
+    intf[kIntfDispVEndF0 / 4u] = timing.dispVEnd;
+    intf[kIntfActVStartF0 / 4u] = timing.actVStart;
+    intf[kIntfActVEndF0 / 4u] = timing.actVEnd;
+    intf[kIntfPolarity / 4u] = timing.polarity;
+    mdp[(kMdpLm2 + 0x310u) / 4u] = 0x400u;
+    intf[0x180u / 4u] = 0x400u;
+    mdp[(kMdpLm2 + 0x310u) / 4u] = 0x80000101u;
+    intf[0x180u / 4u] = 0x81000101u;
+    mdp[(kMdpCtl1 + kCtlIntfFlush) / 4u] = hw.intfMask();
+    mdp[(kMdpCtl1 + kCtlPeriphFlush) / 4u] = hw.intfMask();
+    mdp[(kMdpCtl1 + kCtlFlush) / 4u] = kCtlFlushIntf | kCtlFlushPeriph;
+    intf[kIntfTimingEn / 4u] = 1u;
+}
+
+static inline void dpuMirrorDisable(volatile uint32_t *mdp, const DpHardware &hw = kDpPorts[0])
+{
+    mdp[(hw.intfBase() + kIntfTimingEn) / 4u] = 0u;
 }
 
 /* Second half of disable, after a frame time: detach the pipe and the interface. */
-static inline void dpuMirrorDetach(volatile uint32_t *mdp)
+static inline void dpuMirrorDetach(volatile uint32_t *mdp, uint32_t opts = 0u, const DpHardware &hw = kDpPorts[0])
 {
-    const uint32_t C = kMdpCtl2;
+    const uint32_t C = mirrorCtl(opts);
+    mdp[(hw.intfBase() + kIntfMux) / 4u] |= 0xfu;
+    uint32_t extra = 0u;
+    if (opts & kMirOptSplit) {
+        mdp[(C + 0x0cu) / 4u] = 0u;
+        mdp[(C + 0xe4u) / 4u] = 0u;
+        mdp[(C + 0x100u) / 4u] = 2u;
+        mdp[(kMdpMerge1 + 4u) / 4u] = 0u;
+        extra = (1u << 9) | (1u << 23);
+    }
+    if (opts & kMirOptCursor) extra |= 1u << 12;
+    if (opts & kMirOptMisr) {
+        mdp[(hw.intfBase() + 0x180u) / 4u] = 0u;
+        mdp[(kMdpLm2 + 0x310u) / 4u] = 0u;
+    }
     mdp[(C + kCtlLayerLm2) / 4u] = 0u;
     mdp[(C + kCtlFetchActive) / 4u] = 0u;
     mdp[(C + kCtlIntfActive) / 4u] = 0u;
-    mdp[(C + kCtlIntfFlush) / 4u] = 1u;
-    mdp[(C + kCtlFlush) / 4u] = kCtlFlushVig3 | kCtlFlushLm2 | kCtlFlushIntf;
+    mdp[(C + kCtlIntfFlush) / 4u] = hw.intfMask();
+    mdp[(C + kCtlFlush) / 4u] = kCtlFlushControl | mirrorPipeFlush(opts) | kCtlFlushLm2 | kCtlFlushIntf | extra;
 }
 
 /* Read-only snapshot of the display pipeline. withNew: also VIG_3/LM_2/INTF_0
  * (only once they have been set up; an unclocked block may stall the bus). */
 static inline size_t dpuPipelineDump(const volatile uint32_t *mdp, const volatile uint32_t *vbif, bool withNew,
-                                     char *out, size_t cap)
+                                     char *out, size_t cap, const DpHardware &hw = kDpPorts[0])
 {
     size_t n = 0;
     auto put = [&](const char *name, uint32_t base, const uint32_t *offs, size_t cnt) {
@@ -1450,29 +1873,85 @@ static inline size_t dpuPipelineDump(const volatile uint32_t *mdp, const volatil
             n += static_cast<size_t>(snprintf(out + n, cap - n, " %x=%x", offs[i], mdp[(base + offs[i]) / 4u]));
         if (n + 2 < cap) { out[n++] = '\n'; out[n] = 0; }
     };
-    static const uint32_t kCtl[] = {0x00, 0x04, 0x08, 0x14, 0x18, 0xE4, 0xF4, 0xFC, 0x110, 0x128, 0x250, 0x278};
+    static const uint32_t kCtl[] = {0x00, 0x04, 0x08, 0x0c, 0x14, 0x18, 0x1c, 0x30, 0x3c, 0x64, 0x68, 0xd8, 0xdc, 0xe0, 0xE4, 0xF4, 0xFC, 0x110, 0x128, 0x250, 0x278};
     static const uint32_t kLm[] = {0x00, 0x04, 0x08, 0x10, 0x20, 0x24, 0x38, 0x3C, 0x50, 0x54, 0x68, 0x6C, 0x80, 0x84};
     static const uint32_t kVig[] = {0x00, 0x04, 0x08, 0x0C, 0x10, 0x14, 0x1C, 0x24, 0x28, 0x30, 0x34, 0x38, 0x44,
                                     0x48, 0x60, 0x64, 0x68, 0x6C, 0x74, 0x78, 0x108, 0x134, 0x330};
     static const uint32_t kIntf[] = {0x00, 0x04, 0x08, 0x0C, 0x14, 0x1C, 0x24, 0x2C, 0x34, 0x3C, 0x40, 0x48, 0x50,
-                                     0x60, 0x64, 0x68, 0x8C, 0x90, 0xA8, 0xAC, 0xB0, 0x170, 0x25C};
+                                     0x60, 0x64, 0x68, 0x8C, 0x90, 0x94, 0xA8, 0xAC, 0xB0, 0xb8, 0x170, 0x25C, 0x26c};
     static const uint32_t kTop[] = {kMdpIntrStatus, 0x460u};
     put("top", 0u, kTop, 2);
     put("ctl0", kMdpCtl0, kCtl, sizeof(kCtl) / 4);
+    put("ctl1", kMdpCtl1, kCtl, sizeof(kCtl) / 4);
     put("ctl2", kMdpCtl2, kCtl, sizeof(kCtl) / 4);
     put("lm0", kMdpLm0, kLm, sizeof(kLm) / 4);
     put("vig0", kMdpVig0, kVig, sizeof(kVig) / 4);
     put("intf5", kMdpIntf5, kIntf, sizeof(kIntf) / 4);
     if (withNew) {
+        static const uint32_t lmCheck[] = {0x310u, 0x314u};
+        static const uint32_t intfCheck[] = {0x100u, 0x104u, 0x108u, 0x180u, 0x184u};
+        static const uint32_t scaleCheck[] = {0xa00u, 0xa04u, 0xa10u, 0xa14u, 0xa20u, 0xa40u, 0xa48u};
+        put("lmcheck", kMdpLm2, lmCheck, 2);
+        put("outcheck", hw.intfBase(), intfCheck, 5);
+        put("scale", kMdpVig3, scaleCheck, 7);
         put("lm2", kMdpLm2, kLm, sizeof(kLm) / 4);
+        put("vig2", kMdpVig2, kVig, sizeof(kVig) / 4);
         put("vig3", kMdpVig3, kVig, sizeof(kVig) / 4);
-        put("intf0", kMdpIntf0, kIntf, sizeof(kIntf) / 4);
+        put("dma1", kMdpDma1, kVig, sizeof(kVig) / 4);
+        put(hw.intf == 0 ? "intf0" : hw.intf == 4 ? "intf4" : "intf6", hw.intfBase(), kIntf, sizeof(kIntf) / 4);
     }
     if (vbif && n + 64 < cap)
         n += static_cast<size_t>(snprintf(out + n, cap - n, "vbif: b0=%x b4=%x b8=%x bc=%x 200=%x 204=%x\n",
                                           vbif[0xB0 / 4], vbif[0xB4 / 4], vbif[0xB8 / 4], vbif[0xBC / 4],
                                           vbif[0x200 / 4], vbif[0x204 / 4]));
     return n;
+}
+
+static constexpr uint32_t kSharedTxFields[] = {
+    kQmpTxDrvLvl, kQmpTxEmpPost1Lvl, kQmpTxPolInv, kQmpTxHighzDrvrEn, kQmpTxTransceiverBiasEn
+};
+static constexpr uint32_t kSharedComFields[] = {
+    kQmpComTypecCtrl, kQmpComPhyModeCtrl, kQmpComSwiCtrl, kQmpComSwReset, kQmpComResetOvrdCtrl, kQmpComPowerDownCtrl
+};
+struct PortRouting {
+    bool saved = false;
+    uint32_t common[sizeof(kSharedComFields) / sizeof(uint32_t)] = {};
+    uint32_t tx[2][sizeof(kQmpV6N4DpTx) / sizeof(RegVal) + sizeof(kSharedTxFields) / sizeof(uint32_t)] = {};
+    uint32_t power = 0;
+};
+
+static inline void savePortRouting(const MmioOps &io, PortRouting &route)
+{
+    if (route.saved) return;
+    uint32_t index = 0;
+    for (uint32_t offset : kSharedComFields) route.common[index++] = io.rd32(io.ctx, offset);
+    for (uint32_t lane = 0; lane < 2; ++lane) {
+        index = 0;
+        const uint32_t base = kQmpDpTxBlocks[lane];
+        for (const auto &field : kQmpV6N4DpTx) route.tx[lane][index++] = io.rd32(io.ctx, base + field.off);
+        for (uint32_t offset : kSharedTxFields) route.tx[lane][index++] = io.rd32(io.ctx, base + offset);
+    }
+    route.power = io.rd32(io.ctx, kQmpDpPhyOff + kQmpDpPhyPdCtl);
+    route.saved = true;
+}
+
+static inline bool restorePortRouting(const MmioOps &io, PortRouting &route)
+{
+    if (!route.saved) return true;
+    if ((io.rd32(io.ctx, kQmpComPhyModeCtrl) & 3u) != 2u) return false;
+    io.wr32(io.ctx, kQmpComResetOvrdCtrl, io.rd32(io.ctx, kQmpComResetOvrdCtrl) | 0x3fu);
+    (void)io.rd32(io.ctx, kQmpComResetOvrdCtrl);
+    for (uint32_t lane = 0; lane < 2; ++lane) {
+        const uint32_t base = kQmpDpTxBlocks[lane];
+        uint32_t index = 0;
+        for (const auto &field : kQmpV6N4DpTx) io.wr32(io.ctx, base + field.off, route.tx[lane][index++]);
+        for (uint32_t offset : kSharedTxFields) io.wr32(io.ctx, base + offset, route.tx[lane][index++]);
+    }
+    io.wr32(io.ctx, kQmpDpPhyOff + kQmpDpPhyPdCtl, route.power);
+    uint32_t index = 0;
+    for (uint32_t offset : kSharedComFields) io.wr32(io.ctx, offset, route.common[index++]);
+    route.saved = (io.rd32(io.ctx, kQmpComPhyModeCtrl) & 3u) != (route.common[1] & 3u);
+    return !route.saved;
 }
 
 static inline bool qmpComInitDp(const MmioOps &io, uint8_t orientation, bool comboUsb3)
@@ -1515,6 +1994,9 @@ static inline bool qmpComInitDp(const MmioOps &io, uint8_t orientation, bool com
 // ============================================================================
 struct Dp0State {
     IOLock *lock = nullptr;
+    uint32_t portIndex = 0;
+    uint32_t generation = 0;
+    const DpHardware &hardware() const { return kDpPorts[portIndex]; }
     int32_t lastCtrl = 0;
     int32_t lastRc = 0;
     char    status[512] = "unprobed";
@@ -1525,6 +2007,12 @@ struct Dp0State {
     uint32_t edidLen = 0u;
     EdidSummary edidSum{};
     bool     linkTrained = false;
+    bool     desktopPrepared = false;
+    bool     pipeActive = false;
+    uint32_t activeOptions = 0u;
+    PortRouting route{};
+    bool retimerSaved = false;
+    uint8_t retimer[3] = {};
     bool     streamReady = false;   /* 5.42 ctrl=7 programmed MSA/TU and DP0 sends video */
     VideoMode mode{};
     uint16_t linkMbps = 0;
@@ -1541,6 +2029,10 @@ static inline Dp0State *dp0State()
     Dp0State *n = static_cast<Dp0State *>(IOMallocZero(sizeof(Dp0State)));
     if (!n) return nullptr;
     n->lock = IOLockAlloc();
+    if (!n->lock) {
+        IOFree(n, sizeof(Dp0State));
+        return nullptr;
+    }
     snprintf(n->status, sizeof(n->status), "unprobed");
     Dp0State *exp = nullptr;
     if (!__atomic_compare_exchange_n(&gDp0State, &exp, n, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
@@ -1637,13 +2129,12 @@ static inline bool enableGccVoteClk(volatile uint8_t *gccBase, uint32_t cbcrOff,
     return ok;
 }
 
-static inline bool enableGccQup1I2c4(volatile uint8_t *gccBase,
-                                      uint32_t *outMAhb, uint32_t *outSAhb, uint32_t *outS3)
+static inline bool enableRetimerClocks(volatile uint8_t *gccBase, const DpHardware &hw,
+                                      uint32_t *outMAhb, uint32_t *outSAhb, uint32_t *outSerial)
 {
-    const bool okM = enableGccVoteClk(gccBase, kGccQup1MAhbCbcr, kGccAppsClkEn1, kGccQup1MAhbEnBit, outMAhb);
-    const bool okS = enableGccVoteClk(gccBase, kGccQup1SAhbCbcr, kGccAppsClkEn1, kGccQup1SAhbEnBit, outSAhb);
-    const bool ok3 = enableGccVoteClk(gccBase, kGccQup1S3Cbcr, kGccAppsClkEn1, kGccQup1S3EnBit, outS3);
-    return okM && okS && ok3;
+    return enableGccVoteClk(gccBase, kGccQupMAhbCbcr, kGccQupVote, kGccQupMAhbEnBit, outMAhb) &&
+           enableGccVoteClk(gccBase, kGccQupSAhbCbcr, kGccQupVote, kGccQupSAhbEnBit, outSAhb) &&
+           enableGccVoteClk(gccBase, hw.serialCbcr, kGccQupVote, hw.serialVote, outSerial);
 }
 
 static inline bool ensureGdscOn(volatile uint8_t *ccBase, uint32_t gdscrOff, uint32_t *outVal)
@@ -1696,20 +2187,20 @@ struct DispCcSnapshot {
     uint32_t mdssGdsc, dAhb, dNonGdscAhb, dAux, dLnk, dLnkIntf, dPix;
 };
 
-static inline GccSnapshot readGccSnapshot(volatile uint8_t *gcc)
+static inline GccSnapshot readGccSnapshot(volatile uint8_t *gcc, const DpHardware &hw)
 {
     GccSnapshot s{};
-    s.qMAhb     = mmioRd32(gcc, kGccQup1MAhbCbcr);
-    s.qSAhb     = mmioRd32(gcc, kGccQup1SAhbCbcr);
-    s.qS3       = mmioRd32(gcc, kGccQup1S3Cbcr);
-    s.qRcg      = mmioRd32(gcc, kGccQup1S3Rcg);
-    s.uGdsc     = mmioRd32(gcc, kGccUsb3PrimGdscr);
-    s.uMst      = mmioRd32(gcc, kGccUsb3PrimMstCbcr);
-    s.pAux      = mmioRd32(gcc, kGccUsb3PrimAuxCbcr);
-    s.pCom      = mmioRd32(gcc, kGccUsb3PrimComAuxCbcr);
-    s.pPipe     = mmioRd32(gcc, kGccUsb3PrimPipeCbcr);
-    s.pRst0     = mmioRd32(gcc, kGccUsb3PhyPrimBcr);
-    s.pRst1     = mmioRd32(gcc, kGccUsb4Dp0PhyPrimBcr);
+    s.qMAhb     = mmioRd32(gcc, kGccQupMAhbCbcr);
+    s.qSAhb     = mmioRd32(gcc, kGccQupSAhbCbcr);
+    s.qS3       = mmioRd32(gcc, hw.serialCbcr);
+    s.qRcg      = mmioRd32(gcc, hw.serialRcg);
+    s.uGdsc     = mmioRd32(gcc, hw.usbBase + 0x04u);
+    s.uMst      = mmioRd32(gcc, hw.usbBase + 0x18u);
+    s.pAux      = mmioRd32(gcc, hw.usbBase + 0x60u);
+    s.pCom      = mmioRd32(gcc, hw.usbBase + 0x64u);
+    s.pPipe     = mmioRd32(gcc, hw.usbBase + 0x68u);
+    s.pRst0     = mmioRd32(gcc, hw.phyReset);
+    s.pRst1     = mmioRd32(gcc, hw.phyReset + 0x10u);
     s.gDispAhb  = mmioRd32(gcc, kGccDispAhbCbcr);
     s.gQmipDisp = mmioRd32(gcc, kGccQmipDispAhbCbcr);
     return s;
@@ -1723,11 +2214,11 @@ static inline int ctrlGccOnlyLocked(Dp0State *st, const PanPortInfo &p0)
         snprintf(st->status, sizeof(st->status), "ctrl=10 map_err=gcc");
         return ENOMEM;
     }
-    const GccSnapshot g = readGccSnapshot(gcc);
+    const GccSnapshot g = readGccSnapshot(gcc, st->hardware());
     mGcc->release();
     snprintf(st->status, sizeof(st->status),
-             "gcc qM=0x%x qS=0x%x q3=0x%x rcg=0x%x uGdsc=0x%x uMst=0x%x pAux=0x%x pCom=0x%x pPipe=0x%x r0=0x%x r1=0x%x dAhb=0x%x qDisp=0x%x p0=(v=%d,o=%u,m=%u,pin=%u)",
-             g.qMAhb, g.qSAhb, g.qS3, g.qRcg, g.uGdsc, g.uMst, g.pAux, g.pCom, g.pPipe,
+             "gcc port=%u qM=0x%x qS=0x%x se=0x%x rcg=0x%x uGdsc=0x%x uMst=0x%x pAux=0x%x pCom=0x%x pPipe=0x%x r0=0x%x r1=0x%x dAhb=0x%x qDisp=0x%x pan=(v=%d,o=%u,m=%u,pin=%u)",
+             st->portIndex, g.qMAhb, g.qSAhb, g.qS3, g.qRcg, g.uGdsc, g.uMst, g.pAux, g.pCom, g.pPipe,
              g.pRst0, g.pRst1, g.gDispAhb, g.gQmipDisp,
              p0.valid ? 1 : 0, p0.orientation, p0.mux, p0.pinAssign);
     return 0;
@@ -1748,7 +2239,8 @@ static inline int ctrlGpio10OnlyLocked(Dp0State *st)
     return 0;
 }
 
-static inline int readDispCcIfClocked(volatile uint8_t *gcc, DispCcSnapshot &out, uint32_t *outGccDispAhb)
+static inline int readDispCcIfClocked(volatile uint8_t *gcc, DispCcSnapshot &out, uint32_t *outGccDispAhb,
+                                      const DpHardware &hw)
 {
     const uint32_t gDispAhb = mmioRd32(gcc, kGccDispAhbCbcr);
     if (outGccDispAhb) *outGccDispAhb = gDispAhb;
@@ -1764,10 +2256,10 @@ static inline int readDispCcIfClocked(volatile uint8_t *gcc, DispCcSnapshot &out
     out.mdssGdsc    = mmioRd32(dispcc, kDispCcMdssGdscr);
     out.dAhb        = mmioRd32(dispcc, kDispCcAhbCbcr);
     out.dNonGdscAhb = mmioRd32(dispcc, kDispCcNonGdscAhbCbcr);
-    out.dAux        = mmioRd32(dispcc, kDispCcDp0AuxCbcr);
-    out.dLnk        = mmioRd32(dispcc, kDispCcDp0LinkCbcr);
-    out.dLnkIntf    = mmioRd32(dispcc, kDispCcDp0LinkIntfCbcr);
-    out.dPix        = mmioRd32(dispcc, kDispCcDp0Pix0Cbcr);
+    out.dAux        = mmioRd32(dispcc, hw.auxCbcr);
+    out.dLnk        = mmioRd32(dispcc, hw.linkCbcr);
+    out.dLnkIntf    = mmioRd32(dispcc, hw.intfCbcr);
+    out.dPix        = mmioRd32(dispcc, hw.pixelCbcr);
     mDisp->release();
     return 0;
 }
@@ -1782,7 +2274,7 @@ static inline int ctrlDispCcOnlyLocked(Dp0State *st)
     }
     DispCcSnapshot d{};
     uint32_t gDispAhb = 0u;
-    const int rc = readDispCcIfClocked(gcc, d, &gDispAhb);
+    const int rc = readDispCcIfClocked(gcc, d, &gDispAhb, st->hardware());
     mGcc->release();
     if (rc != 0) {
         snprintf(st->status, sizeof(st->status),
@@ -1804,16 +2296,18 @@ static inline int ctrlDiagLocked(Dp0State *st, const PanPortInfo &p0)
         snprintf(st->status, sizeof(st->status), "ctrl=1 map_err=gcc");
         return ENOMEM;
     }
-    const GccSnapshot g = readGccSnapshot(gcc);
+    const GccSnapshot g = readGccSnapshot(gcc, st->hardware());
     DispCcSnapshot d{};
     uint32_t gDispAhb = 0u;
-    const int dRc = readDispCcIfClocked(gcc, d, &gDispAhb);
+    const int dRc = readDispCcIfClocked(gcc, d, &gDispAhb, st->hardware());
     mGcc->release();
 
     uint32_t gCfg = 0u, gIo = 0u;
     int gRc = 0;
     volatile uint8_t *gpio10 = nullptr;
-    if (IOMemoryMap *mGpio = mapPhys(kTlmmGpio10Phys, kTlmmGpioSize, &gpio10)) {
+    if (st->portIndex != 0) {
+        gRc = ENODEV;
+    } else if (IOMemoryMap *mGpio = mapPhys(kTlmmGpio10Phys, kTlmmGpioSize, &gpio10)) {
         gCfg = mmioRd32(gpio10, 0x0u);
         gIo  = mmioRd32(gpio10, 0x4u);
         mGpio->release();
@@ -1822,16 +2316,20 @@ static inline int ctrlDiagLocked(Dp0State *st, const PanPortInfo &p0)
     }
 
     snprintf(st->status, sizeof(st->status),
-             "diag q=(%x,%x,%x) u=(%x,%x,%x,%x,%x) r=(%x,%x) gD=%x dRc=%d gdsc=%x dp=(%x,%x,%x,%x) g10(%d)=(%x,%x) p0=(%d,%u,%u,%u)",
-             g.qMAhb, g.qSAhb, g.qS3, g.uGdsc, g.uMst, g.pAux, g.pCom, g.pPipe,
+             "diag port=%u q=(%x,%x,%x) u=(%x,%x,%x,%x,%x) r=(%x,%x) gD=%x dRc=%d gdsc=%x dp=(%x,%x,%x,%x) g10(%d)=(%x,%x) pan=(%d,%u,%u,%u)",
+             st->portIndex, g.qMAhb, g.qSAhb, g.qS3, g.uGdsc, g.uMst, g.pAux, g.pCom, g.pPipe,
              g.pRst0, g.pRst1, g.gDispAhb, dRc, d.mdssGdsc, d.dAhb, d.dAux, d.dLnk, d.dLnkIntf,
              gRc, gCfg, gIo, p0.valid ? 1 : 0, p0.orientation, p0.mux, p0.pinAssign);
     return (dRc != 0 && d.gatedOff) ? dRc : 0;
 }
 
-static inline int ctrlPs8830Impl(Dp0State *st, const PanPortInfo &p0, bool readOnly)
+static inline int ctrlPs8830Impl(Dp0State *st, const PanPortInfo &p0, bool readOnly, bool restore = false)
 {
-    if (!readOnly && !p0.valid) {
+    if (!readOnly && p0.valid && p0.mux >= 3u) {
+        snprintf(st->status, sizeof(st->status), "ps8830 err=usb4_busy");
+        return EBUSY;
+    }
+    if (!readOnly && !restore && !p0.valid) {
         snprintf(st->status, sizeof(st->status), "ctrl=2 err=no_pan (enable debug.x1e_typec_pan=1 first)");
         return EINVAL;
     }
@@ -1842,17 +2340,17 @@ static inline int ctrlPs8830Impl(Dp0State *st, const PanPortInfo &p0, bool readO
         return ENOMEM;
     }
     uint32_t cbM = 0u, cbS = 0u, cb3 = 0u;
-    const bool clkOk = enableGccQup1I2c4(gcc, &cbM, &cbS, &cb3);
+    const bool clkOk = enableRetimerClocks(gcc, st->hardware(), &cbM, &cbS, &cb3);
     mGcc->release();
     if (!clkOk) {
         snprintf(st->status, sizeof(st->status),
-                 "ctrl=%d err=qup1_clk_off mAhb=0x%x sAhb=0x%x s3=0x%x",
+                 "ctrl=%d err=qup0_clk_off mAhb=0x%x sAhb=0x%x se=0x%x",
                  readOnly ? 20 : 2, cbM, cbS, cb3);
         return EIO;
     }
 
     volatile uint8_t *i2c4 = nullptr;
-    IOMemoryMap *mI2c4 = mapPhys(kGeniI2c4PhysBase, kGeniI2c4PhysSize, &i2c4);
+    IOMemoryMap *mI2c4 = mapPhys(st->hardware().i2cBase, kGeniPhysSize, &i2c4);
     if (!mI2c4) return ENOMEM;
 
     const uint32_t i2cFw  = mmioRd32(i2c4, kGeniFwRevisionRo);
@@ -1867,13 +2365,24 @@ static inline int ctrlPs8830Impl(Dp0State *st, const PanPortInfo &p0, bool readO
     if (readOnly) {
         mI2c4->release();
         snprintf(st->status, sizeof(st->status),
-                 "ps8830_ro fw=0x%x st=0x%x ios=0x%x r0=%d regs=%02x.%02x.%02x p0=(v=%d,o=%u,m=%u,pin=%u)",
-                 i2cFw, i2cSt, i2cIos, r0, before[0], before[1], before[2],
+                 "ps8830_ro port=%u fw=0x%x st=0x%x ios=0x%x r0=%d regs=%02x.%02x.%02x pan=(v=%d,o=%u,m=%u,pin=%u)",
+                 st->portIndex, i2cFw, i2cSt, i2cIos, r0, before[0], before[1], before[2],
                  p0.valid ? 1 : 0, p0.orientation, p0.mux, p0.pinAssign);
         return (r0 != 0) ? EIO : 0;
     }
 
-    ps8830Encode(p0.orientation, p0.mux, p0.pinAssign, p0.svid, p0.hpd, target);
+    if (restore) {
+        if (p0.valid && p0.mux == 1u)
+            ps8830Encode(p0.orientation, p0.mux, p0.pinAssign, p0.svid, p0.hpd, target);
+        else
+            memcpy(target, st->retimer, sizeof(target));
+    } else {
+        ps8830Encode(p0.orientation, p0.mux, p0.pinAssign, p0.svid, p0.hpd, target);
+        if (r0 == 0 && desktopPort(p0) && !st->retimerSaved) {
+            memcpy(st->retimer, before, sizeof(before));
+            st->retimerSaved = true;
+        }
+    }
     int wrc = 0, r1 = 0;
     if (r0 == 0) {
         for (uint32_t r = 0; r < 3u && wrc == 0; ++r) {
@@ -1887,15 +2396,67 @@ static inline int ctrlPs8830Impl(Dp0State *st, const PanPortInfo &p0, bool readO
     }
     mI2c4->release();
     snprintf(st->status, sizeof(st->status),
-             "ps8830 fw=0x%x st=0x%x ios=0x%x r0=%d w=%d r1=%d before=%02x.%02x.%02x target=%02x.%02x.%02x after=%02x.%02x.%02x p0=(o=%u,m=%u,pin=%u)",
-             i2cFw, i2cSt, i2cIos, r0, wrc, r1, before[0], before[1], before[2],
+             "ps8830 port=%u fw=0x%x st=0x%x ios=0x%x r0=%d w=%d r1=%d before=%02x.%02x.%02x target=%02x.%02x.%02x after=%02x.%02x.%02x pan=(o=%u,m=%u,pin=%u)",
+             st->portIndex, i2cFw, i2cSt, i2cIos, r0, wrc, r1, before[0], before[1], before[2],
              target[0], target[1], target[2], after[0], after[1], after[2],
              p0.orientation, p0.mux, p0.pinAssign);
-    return (r0 != 0 || wrc != 0 || r1 != 0) ? EIO : 0;
+    return (r0 != 0 || wrc != 0 || r1 != 0 || memcmp(after, target, sizeof(target)) != 0) ? EIO : 0;
+}
+
+static inline int releasePortLocked(Dp0State *st, const PanPortInfo &port)
+{
+    if (st->pipeActive) return EBUSY;
+    st->auxReady = st->linkTrained = st->desktopPrepared = st->streamReady = false;
+    st->edidLen = 0;
+    st->edidSum = {};
+    st->linkMbps = st->linkLanes = 0;
+    if (port.valid && port.mux >= 3u) {
+        st->route.saved = st->retimerSaved = false;
+        snprintf(st->status, sizeof(st->status), "mirror off, shared or tunneled mode owns port");
+        return 0;
+    }
+    if (st->route.saved) {
+        volatile uint8_t *gcc = nullptr, *phy = nullptr;
+        IOMemoryMap *clocks = mapPhys(kGccPhysBase, kGccPhysSize, &gcc);
+        if (!clocks) return ENOMEM;
+        const DpHardware &hw = st->hardware();
+        const GccSnapshot snapshot = readGccSnapshot(gcc, hw);
+        const bool powered = (snapshot.uGdsc & kGdscPwrOnBit) &&
+            !((snapshot.pAux | snapshot.pCom) & kClkOffBit) && !((snapshot.pRst0 | snapshot.pRst1) & 1u);
+        clocks->release();
+        if (!powered) {
+            snprintf(st->status, sizeof(st->status), "mirror off, PHY unavailable");
+            return EIO;
+        }
+        IOMemoryMap *mapping = mapPhys(hw.phyBase, kQmpPhysSize, &phy);
+        if (!mapping) return ENOMEM;
+        KernMmioCtx context{phy};
+        MmioOps io{&context, kernRd32, kernWr32, kernDelayUs};
+        const bool restored = restorePortRouting(io, st->route);
+        mapping->release();
+        if (!restored) {
+            snprintf(st->status, sizeof(st->status), "mirror off, PHY mode changed");
+            return EIO;
+        }
+    }
+    if (st->retimerSaved) {
+        const int error = ctrlPs8830Impl(st, port, false, true);
+        if (error) return error;
+        st->retimerSaved = false;
+    }
+    snprintf(st->status, sizeof(st->status), "mirror off, port released port=%u", st->portIndex);
+    return 0;
 }
 
 static inline int ctrlDp0AuxEdidLocked(Dp0State *st, const PanPortInfo &p0)
 {
+    st->auxReady = st->linkTrained = st->streamReady = st->desktopPrepared = false;
+    st->edidLen = 0;
+    st->edidSum = {};
+    if (!p0.valid || !p0.hpd || p0.mux != 2u || p0.svid != 0xff01u) {
+        snprintf(st->status, sizeof(st->status), "ctrl=3 err=no_dp_hpd");
+        return ENODEV;
+    }
     volatile uint8_t *gcc = nullptr, *dispcc = nullptr;
     IOMemoryMap *mGcc  = mapPhys(kGccPhysBase, kGccPhysSize, &gcc);
     if (!mGcc) {
@@ -1927,9 +2488,10 @@ static inline int ctrlDp0AuxEdidLocked(Dp0State *st, const PanPortInfo &p0)
     }
 
     uint32_t uGdsc = 0u;
-    const bool uGdscOk = ensureGdscOn(gcc, kGccUsb3PrimGdscr, &uGdsc);
-    const uint32_t pRst0 = mmioRd32(gcc, kGccUsb3PhyPrimBcr);
-    const uint32_t pRst1 = mmioRd32(gcc, kGccUsb4Dp0PhyPrimBcr);
+    const DpHardware &hw = st->hardware();
+    const bool uGdscOk = ensureGdscOn(gcc, hw.usbBase + 0x04u, &uGdsc);
+    const uint32_t pRst0 = mmioRd32(gcc, hw.phyReset);
+    const uint32_t pRst1 = mmioRd32(gcc, hw.phyReset + 0x10u);
     if (!uGdscOk || (pRst0 & 1u) != 0u || (pRst1 & 1u) != 0u) {
         mDisp->release();
         mGcc->release();
@@ -1939,10 +2501,10 @@ static inline int ctrlDp0AuxEdidLocked(Dp0State *st, const PanPortInfo &p0)
         return EIO;
     }
 
-    const bool phyAuxOk = enableXoBranchClk(gcc, kGccUsb3PrimAuxCbcr, kGccUsb3PrimAuxRcg);
-    const bool phyComOk = enableXoBranchClk(gcc, kGccUsb3PrimComAuxCbcr, 0u);
-    const bool dpAuxOk  = enableXoBranchClk(dispcc, kDispCcDp0AuxCbcr, kDispCcDp0AuxRcg);
-    const bool dpIntfOk = enableXoBranchClk(dispcc, kDispCcDp0LinkIntfCbcr, kDispCcDp0LinkRcg);
+    const bool phyAuxOk = enableXoBranchClk(gcc, hw.usbBase + 0x60u, hw.usbBase + 0x74u);
+    const bool phyComOk = enableXoBranchClk(gcc, hw.usbBase + 0x64u, 0u);
+    const bool dpAuxOk  = enableXoBranchClk(dispcc, hw.auxCbcr, hw.auxRcg);
+    const bool dpIntfOk = enableXoBranchClk(dispcc, hw.intfCbcr, hw.linkRcg);
     mDisp->release();
     mGcc->release();
     if (!phyAuxOk || !phyComOk || !dpAuxOk || !dpIntfOk) {
@@ -1953,8 +2515,8 @@ static inline int ctrlDp0AuxEdidLocked(Dp0State *st, const PanPortInfo &p0)
     }
 
     volatile uint8_t *phy0 = nullptr, *dp0 = nullptr;
-    IOMemoryMap *mPhy0 = mapPhys(kQmpPhy0PhysBase, kQmpPhy0PhysSize, &phy0);
-    IOMemoryMap *mDp0  = mapPhys(kDp0PhysBase, kDp0PhysSize, &dp0);
+    IOMemoryMap *mPhy0 = mapPhys(hw.phyBase, kQmpPhysSize, &phy0);
+    IOMemoryMap *mDp0  = mapPhys(hw.dpBase, kDpPhysSize, &dp0);
     if (!mPhy0 || !mDp0) {
         if (mDp0) mDp0->release();
         if (mPhy0) mPhy0->release();
@@ -1969,6 +2531,7 @@ static inline int ctrlDp0AuxEdidLocked(Dp0State *st, const PanPortInfo &p0)
     MmioOps pio{&pc, kernRd32, kernWr32, kernDelayUs};
     const uint8_t orient   = p0.valid ? p0.orientation : 0u;
     const bool comboUsb3   = (p0.pinAssign == 4u || p0.pinAssign == 6u);
+    if (desktopPort(p0)) savePortRouting(pio, st->route);
     (void)qmpComInitDp(pio, orient, comboUsb3);
     IODelay(50u);
     qmpPhy0InitDpAux(phy0);
@@ -1979,10 +2542,21 @@ static inline int ctrlDp0AuxEdidLocked(Dp0State *st, const PanPortInfo &p0)
 
     KernMmioCtx dc{dp0};
     MmioOps dio{&dc, kernRd32, kernWr32, kernDelayUs};
+    const uint32_t reset = mmioRd32(dp0, 0x10u) & ~1u;
+    mmioWr32(dp0, 0x10u, reset | 1u);
+    IOSleep(1);
+    mmioWr32(dp0, 0x10u, reset);
     dpAuxInit(dio);
     uint8_t dpcd[16] = {};
     uint32_t dpcdIntr = 0u;
-    const int dpcdRc = dpAuxTransfer(dio, kAuxNativeRd, 0x0000u, dpcd, 16u, false, &dpcdIntr);
+    int dpcdRc = dpAuxTransfer(dio, kAuxNativeRd, 0x0000u, dpcd, 16u, false, &dpcdIntr);
+    if (!dpcdRc && !validSinkCaps(dpcd)) {
+        uint8_t power = 1u;
+        dpcdW(dio, 0x600u, &power, 1u);
+        IOSleep(50);
+        dpcdRc = dpAuxTransfer(dio, kAuxNativeRd, 0x0000u, dpcd, 16u, false, &dpcdIntr);
+    }
+    if (!dpcdRc && !validSinkCaps(dpcd)) dpcdRc = -5;
 
     uint8_t edid[128] = {};
     uint32_t edidIntr = 0u, edidFailPos = 0u;
@@ -2015,7 +2589,7 @@ static inline int ctrlDp0AuxEdidLocked(Dp0State *st, const PanPortInfo &p0)
 
     EdidSummary es{};
     const bool edidOk = (edidRc == 0) && parseEdidBlock0(edid, es);
-    st->auxReady = (dpcdRc == 0);
+    st->auxReady = (dpcdRc == 0 && edidOk);
     if (dpcdRc == 0) memcpy(st->caps, dpcd, sizeof(st->caps));
     if (edidRc == 0) {
         memcpy(st->edid, edid, 128u);
@@ -2024,8 +2598,8 @@ static inline int ctrlDp0AuxEdidLocked(Dp0State *st, const PanPortInfo &p0)
     }
     if (edidOk) st->edidSum = es;
     snprintf(st->status, sizeof(st->status),
-             "dp0 ver=0x%x com=0x%x->0x%x phyPd=0x%x->0x%x dpcdRc=%d(intr=0x%x) dpcd=%02x.%02x.%02x.%02x edidRc=%d(intr=0x%x,pos=%u,phyAux=0x%x) ext=%u/%d ok=%d mfg=%s prod=0x%04x name='%s' %ux%u@%u.%03uHz pclk=%ukHz",
-             dpVer, comModeBefore, comModeAfter, phyPdBefore, phyPdAfter,
+             "dp%u ver=0x%x com=0x%x->0x%x phyPd=0x%x->0x%x dpcdRc=%d(intr=0x%x) dpcd=%02x.%02x.%02x.%02x edidRc=%d(intr=0x%x,pos=%u,phyAux=0x%x) ext=%u/%d ok=%d mfg=%s prod=0x%04x name='%s' %ux%u@%u.%03uHz pclk=%ukHz",
+             st->portIndex, dpVer, comModeBefore, comModeAfter, phyPdBefore, phyPdAfter,
              dpcdRc, dpcdIntr, dpcd[0], dpcd[1], dpcd[2], dpcd[3],
              edidRc, edidIntr, edidFailPos, auxSt, edid[126], edid1Rc,
              edidOk ? 1 : 0, es.mfg, es.product, es.monitorName,
@@ -2056,11 +2630,12 @@ static inline uint32_t branchOn(volatile uint8_t *cc, uint32_t cbcr)
  * have succeeded in this boot (COM in DP mode, AUX initialised, sink caps). */
 static inline int ctrlDp0LinkTrainLocked(Dp0State *st, const PanPortInfo &p0, uint16_t wantMbps)
 {
+    st->linkTrained = st->streamReady = st->desktopPrepared = false;
     if (!st->auxReady) {
         snprintf(st->status, sizeof(st->status), "ctrl=lt err=need_ctrl3 (run ctrl=2 then ctrl=3 first)");
         return EINVAL;
     }
-    if (!p0.valid || p0.mux != 2u || p0.svid != 0xFF01u) {
+    if (!p0.valid || !p0.hpd || p0.mux != 2u || p0.svid != 0xFF01u) {
         snprintf(st->status, sizeof(st->status), "ctrl=lt err=not_dp_alt p0=(v=%d,m=%u,svid=0x%x)",
                  p0.valid ? 1 : 0, p0.mux, p0.svid);
         return EINVAL;
@@ -2075,8 +2650,9 @@ static inline int ctrlDp0LinkTrainLocked(Dp0State *st, const PanPortInfo &p0, ui
         return EIO;
     }
     IOMemoryMap *mDisp = mapPhys(kDispCcPhysBase, kDispCcPhysSize, &dispcc);
-    IOMemoryMap *mPhy0 = mapPhys(kQmpPhy0PhysBase, kQmpPhy0PhysSize, &phy0);
-    IOMemoryMap *mDp0  = mapPhys(kDp0PhysBase, kDp0PhysSize, &dp0);
+    const DpHardware &hw = st->hardware();
+    IOMemoryMap *mPhy0 = mapPhys(hw.phyBase, kQmpPhysSize, &phy0);
+    IOMemoryMap *mDp0  = mapPhys(hw.dpBase, kDpPhysSize, &dp0);
     auto unmapAll = [&]() {
         if (mDp0) mDp0->release();
         if (mPhy0) mPhy0->release();
@@ -2084,8 +2660,8 @@ static inline int ctrlDp0LinkTrainLocked(Dp0State *st, const PanPortInfo &p0, ui
     };
     if (!mDisp || !mPhy0 || !mDp0) { unmapAll(); return ENOMEM; }
     const uint32_t mdssGdsc = mmioRd32(dispcc, kDispCcMdssGdscr);
-    const uint32_t dAux = mmioRd32(dispcc, kDispCcDp0AuxCbcr);
-    const uint32_t dIntf = mmioRd32(dispcc, kDispCcDp0LinkIntfCbcr);
+    const uint32_t dAux = mmioRd32(dispcc, hw.auxCbcr);
+    const uint32_t dIntf = mmioRd32(dispcc, hw.intfCbcr);
     if ((mdssGdsc & kGdscPwrOnBit) == 0u || (dAux & kClkOffBit) || (dIntf & kClkOffBit)) {
         unmapAll();
         snprintf(st->status, sizeof(st->status), "ctrl=lt err=clk_gate gdsc=0x%x aux=0x%x intf=0x%x",
@@ -2103,7 +2679,11 @@ static inline int ctrlDp0LinkTrainLocked(Dp0State *st, const PanPortInfo &p0, ui
     IOSleep(2u);
     uint8_t caps[16] = {};
     const int capRc = dpAuxTransfer(dio, kAuxNativeRd, 0x0000u, caps, 16u, false);
-    if (capRc != 0) memcpy(caps, st->caps, sizeof(caps));
+    if (capRc != 0 || !validSinkCaps(caps)) {
+        unmapAll();
+        snprintf(st->status, sizeof(st->status), "lt err=caps rc=%d dpcd=%02x.%02x.%02x", capRc, caps[0], caps[1], caps[2]);
+        return EIO;
+    }
 
     const uint8_t sinkMaxBw = caps[1];
     uint16_t mbps = wantMbps;
@@ -2128,8 +2708,8 @@ static inline int ctrlDp0LinkTrainLocked(Dp0State *st, const PanPortInfo &p0, ui
     }
 
     /* DISP_CC: link RCG <- DP0 PHY link clock (src 1, bypass), pixel RCG <- DP0 PHY vco_div (src 2) with M/N */
-    mmioWr32(dispcc, kDispCcDp0LinkRcg + 4u, (1u << 8));
-    const bool linkRcgOk = rcgUpdate(dispcc, kDispCcDp0LinkRcg);
+    mmioWr32(dispcc, hw.linkRcg + 4u, hw.linkSource << 8);
+    const bool linkRcgOk = rcgUpdate(dispcc, hw.linkRcg);
     uint32_t m = 0u, n = 0u;
     bool pixRcgOk = false;
     const uint32_t pclk = st->edidSum.valid ? st->edidSum.pixelClkKhz : 0u;
@@ -2139,16 +2719,16 @@ static inline int ctrlDp0LinkTrainLocked(Dp0State *st, const PanPortInfo &p0, ui
         uint32_t d = n;
         if (d < m) d = m;
         if (d > 2u * nMinusM) d = 2u * nMinusM;
-        mmioWr32(dispcc, kDispCcDp0Pix0Rcg + 0x8u, m & mask);
-        mmioWr32(dispcc, kDispCcDp0Pix0Rcg + 0xCu, (~nMinusM) & mask);
-        mmioWr32(dispcc, kDispCcDp0Pix0Rcg + 0x10u, (~d) & mask);
-        mmioWr32(dispcc, kDispCcDp0Pix0Rcg + 4u, (2u << 8) | ((m != n) ? (2u << 12) : 0u));
-        pixRcgOk = rcgUpdate(dispcc, kDispCcDp0Pix0Rcg);
+        mmioWr32(dispcc, hw.pixelRcg + 0x8u, m & mask);
+        mmioWr32(dispcc, hw.pixelRcg + 0xCu, (~nMinusM) & mask);
+        mmioWr32(dispcc, hw.pixelRcg + 0x10u, (~d) & mask);
+        mmioWr32(dispcc, hw.pixelRcg + 4u, hw.pixelConfig(m != n));
+        pixRcgOk = rcgUpdate(dispcc, hw.pixelRcg);
     }
-    const uint32_t linkDiv = mmioRd32(dispcc, 0x818Cu);
-    const uint32_t cLink = branchOn(dispcc, kDispCcDp0LinkCbcr);
-    const uint32_t cIntf = mmioRd32(dispcc, kDispCcDp0LinkIntfCbcr);
-    const uint32_t cPix = pixRcgOk ? branchOn(dispcc, kDispCcDp0Pix0Cbcr) : mmioRd32(dispcc, kDispCcDp0Pix0Cbcr);
+    const uint32_t linkDiv = mmioRd32(dispcc, hw.linkRcg + 0x18u);
+    const uint32_t cLink = branchOn(dispcc, hw.linkCbcr);
+    const uint32_t cIntf = mmioRd32(dispcc, hw.intfCbcr);
+    const uint32_t cPix = pixRcgOk ? branchOn(dispcc, hw.pixelCbcr) : mmioRd32(dispcc, hw.pixelCbcr);
 
     LinkTrainResult lt{};
     if (linkRcgOk && (cLink & kClkOffBit) == 0u) lt = dpLinkTrain(dio, pio, r, lanes, caps);
@@ -2170,14 +2750,15 @@ static inline int ctrlDp0LinkTrainLocked(Dp0State *st, const PanPortInfo &p0, ui
              lt.tps, lt.v, lt.p, lt.status[0], lt.status[1], lt.status[2], lt.status[3], lt.status[4], lt.status[5],
              lt.readyFail, pb.cReady, pb.cmn, pb.status, linkRcgOk ? 1 : 0, pixRcgOk ? 1 : 0, m, n, linkDiv,
              cLink, cIntf, cPix, ml, cfg, pwrRc, caps[0], caps[1], caps[2], caps[3], caps[14]);
-    return (lt.rc == 0) ? 0 : EIO;
+    return st->linkTrained ? 0 : EIO;
 }
 
 /* ctrl=7: DP0 video stream with the P0 test pattern generator (no DPU).
  * ctrl=8: stop it. Requires a successful ctrl=4/5/6 in this boot (link up,
  * pixel clock running: P0 registers must not be touched without it). */
-static inline int ctrlDp0TpgLocked(Dp0State *st, bool enable)
+static inline int ctrlDp0TpgLocked(Dp0State *st, bool enable, bool desktop, unsigned hz)
 {
+    st->desktopPrepared = st->streamReady = false;
     if (!st->linkTrained) {
         snprintf(st->status, sizeof(st->status), "ctrl=tpg err=need_link (run ctrl=4 or 5 first, needs pixel clk)");
         return EINVAL;
@@ -2187,16 +2768,30 @@ static inline int ctrlDp0TpgLocked(Dp0State *st, bool enable)
         snprintf(st->status, sizeof(st->status), "ctrl=tpg err=no_mode");
         return EINVAL;
     }
+    uint32_t pixelNumerator = st->pixM, pixelDenominator = st->pixN;
+    if (hz) {
+        VideoMode high{};
+        DpRate rate{};
+        if (!desktop || st->linkMbps != 5400u || st->linkLanes != 4u || st->edidLen < 128u ||
+            !(hz == 144u ? cta144Mode(st->edid, st->edidLen, vm, high) : fastMirrorMode(st->edid, vm, high)) ||
+            !dpRateFor(st->linkMbps, rate) ||
+            !rcgComputeMn(rate.vcoDivKhz, high.pclkKhz, pixelNumerator, pixelDenominator)) {
+            snprintf(st->status, sizeof(st->status), "desktop err=no_%uhz_link_or_timing", hz);
+            return EINVAL;
+        }
+        vm = high;
+    }
     volatile uint8_t *dispcc = nullptr, *dp0 = nullptr;
     IOMemoryMap *mDisp = mapPhys(kDispCcPhysBase, kDispCcPhysSize, &dispcc);
-    IOMemoryMap *mDp0 = mapPhys(kDp0PhysBase, kDp0PhysSize, &dp0);
+    const DpHardware &hw = st->hardware();
+    IOMemoryMap *mDp0 = mapPhys(hw.dpBase, kDpPhysSize, &dp0);
     if (!mDisp || !mDp0) {
         if (mDp0) mDp0->release();
         if (mDisp) mDisp->release();
         return ENOMEM;
     }
-    const uint32_t cPix = mmioRd32(dispcc, kDispCcDp0Pix0Cbcr);
-    const uint32_t cLink = mmioRd32(dispcc, kDispCcDp0LinkCbcr);
+    const uint32_t cPix = mmioRd32(dispcc, hw.pixelCbcr);
+    const uint32_t cLink = mmioRd32(dispcc, hw.linkCbcr);
     mDisp->release();
     if ((cPix & kClkOffBit) || (cLink & kClkOffBit)) {
         mDp0->release();
@@ -2217,7 +2812,7 @@ static inline int ctrlDp0TpgLocked(Dp0State *st, bool enable)
 
     const MsaRegs msa = dpMsaRegs(vm);
     uint32_t mvid = 0, nvid = 0;
-    dpMvidNvid(st->linkMbps, st->pixM, st->pixN, mvid, nvid);
+    dpMvidNvid(st->linkMbps, pixelNumerator, pixelDenominator, mvid, nvid);
     TuParams tu{};
     const bool tuOk = dpComputeTu(vm.pclkKhz, 24u, st->linkLanes, st->linkMbps, tu);
     const TpgRegs tp = dpTpgRegs(vm);
@@ -2243,6 +2838,17 @@ static inline int ctrlDp0TpgLocked(Dp0State *st, bool enable)
     mmioWr32(dp0, kDpValidBoundary, tu.regValid);
     mmioWr32(dp0, kDpTu, tu.regTu);
     mmioWr32(dp0, kDpValidBoundary2, tu.regValid2);
+
+    if (desktop) {
+        mmioWr32(dp0, P + kDpP0BistEnable, 0u);
+        mmioWr32(dp0, P + kDpP0TpgMainControl, 0u);
+        mDp0->release();
+        st->desktopPrepared = true;
+        st->mode = vm;
+        snprintf(st->status, sizeof(st->status), "desktop prepared %ux%u pclk=%u mvid=%u nvid=%u", vm.hdisplay, vm.vdisplay,
+                 vm.pclkKhz, mvid, nvid);
+        return 0;
+    }
 
     /* P0 timing engine + TPG (single pixel per clock: wide bus off) */
     mmioWr32(dp0, P + kDpP0IntfConfig, mmioRd32(dp0, P + kDpP0IntfConfig) & ~0x10u);
@@ -2299,26 +2905,32 @@ static inline int ctrlDp0TpgLocked(Dp0State *st, bool enable)
 /* 5.43 helpers for the DPU source (called from X1EGopDisplay with st->lock held) */
 static inline int dp0PrepDpuSourceLocked(Dp0State *st, char *err, size_t cap, uint32_t opts = 0u)
 {
-    if (!st->linkTrained || !st->streamReady) {
-        snprintf(err, cap, "err=need_stream (run ctrl=2,3,4,7 first)");
+    if (!st->linkTrained || !(st->streamReady || st->desktopPrepared)) {
+        snprintf(err, cap, "err=need_stream (run ctrl=2,3,4,16 first)");
+        return EINVAL;
+    }
+    if (st->mode.pclkKhz > 300000u && !(opts & kMirOptWideBus)) {
+        snprintf(err, cap, "err=need_wide_bus");
         return EINVAL;
     }
     volatile uint8_t *dispcc = nullptr, *dp0 = nullptr;
     IOMemoryMap *mDisp = mapPhys(kDispCcPhysBase, kDispCcPhysSize, &dispcc);
     if (!mDisp) return ENOMEM;
-    const uint32_t cPix = mmioRd32(dispcc, kDispCcDp0Pix0Cbcr);
-    const uint32_t cLink = mmioRd32(dispcc, kDispCcDp0LinkCbcr);
+    const DpHardware &hw = st->hardware();
+    const uint32_t cPix = mmioRd32(dispcc, hw.pixelCbcr);
+    const uint32_t cLink = mmioRd32(dispcc, hw.linkCbcr);
     mDisp->release();
     if ((cPix & kClkOffBit) || (cLink & kClkOffBit)) {
         snprintf(err, cap, "err=clk_off pix=0x%x link=0x%x", cPix, cLink);
         return EIO;
     }
-    IOMemoryMap *mDp0 = mapPhys(kDp0PhysBase, kDp0PhysSize, &dp0);
+    IOMemoryMap *mDp0 = mapPhys(hw.dpBase, kDpPhysSize, &dp0);
     if (!mDp0) return ENOMEM;
-    /* Stop the P0 test pattern; the DP0 stream keeps running (STATE_CTRL = SEND_VIDEO) */
+    if (opts & kMirOptRetrigger) mmioWr32(dp0, kDpStateCtrl, 0u);
     mmioWr32(dp0, kDpP0Off + kDpP0TimingEngineEn, 0u);
     mmioWr32(dp0, kDpP0Off + kDpP0BistEnable, 0u);
     mmioWr32(dp0, kDpP0Off + kDpP0TpgMainControl, 0u);
+    mmioWr32(dp0, kDpP0Off + 0x7cu, 0u);
     const bool wide = (opts & kMirOptWideBus) != 0u;
     uint32_t icfg = mmioRd32(dp0, kDpP0Off + kDpP0IntfConfig);
     icfg = wide ? (icfg | 0x10u) : (icfg & ~0x10u);
@@ -2329,6 +2941,7 @@ static inline int dp0PrepDpuSourceLocked(Dp0State *st, char *err, size_t cap, ui
     mmioWr32(dp0, kDpMainlinkCtrl, ml);
     mDp0->release();
     /* Pixel clock: half rate with the wide bus (MSA keeps the original rate, as msm does) */
+    bool clockReady = false;
     DpRate r{};
     if (dpRateFor(st->linkMbps, r)) {
         const uint32_t pclk = wide ? st->mode.pclkKhz / 2u : st->mode.pclkKhz;
@@ -2339,24 +2952,24 @@ static inline int dp0PrepDpuSourceLocked(Dp0State *st, char *err, size_t cap, ui
             uint32_t d = n;
             if (d < m) d = m;
             if (d > 2u * nMinusM) d = 2u * nMinusM;
-            mmioWr32(dispcc, kDispCcDp0Pix0Rcg + 0x8u, m & 0xFFFFu);
-            mmioWr32(dispcc, kDispCcDp0Pix0Rcg + 0xCu, (~nMinusM) & 0xFFFFu);
-            mmioWr32(dispcc, kDispCcDp0Pix0Rcg + 0x10u, (~d) & 0xFFFFu);
-            mmioWr32(dispcc, kDispCcDp0Pix0Rcg + 4u, (2u << 8) | ((m != n) ? (2u << 12) : 0u));
-            const bool ok = rcgUpdate(dispcc, kDispCcDp0Pix0Rcg);
-            snprintf(err, cap, "pix(m=%u n=%u ok=%d wide=%d)", m, n, ok ? 1 : 0, wide ? 1 : 0);
+            mmioWr32(dispcc, hw.pixelRcg + 0x8u, m & 0xFFFFu);
+            mmioWr32(dispcc, hw.pixelRcg + 0xCu, (~nMinusM) & 0xFFFFu);
+            mmioWr32(dispcc, hw.pixelRcg + 0x10u, (~d) & 0xFFFFu);
+            mmioWr32(dispcc, hw.pixelRcg + 4u, hw.pixelConfig(m != n));
+            clockReady = rcgUpdate(dispcc, hw.pixelRcg) && waitClkOn(dispcc, hw.pixelCbcr, 1000u);
+            snprintf(err, cap, "pix(m=%u n=%u ok=%d wide=%d)", m, n, clockReady ? 1 : 0, wide ? 1 : 0);
         }
         if (mD) mD->release();
     }
-    return 0;
+    return clockReady ? 0 : EIO;
 }
 
 /* DP0 registers for the 5.43 dump: AHB interrupts, link block, P0, sink status and symbol error counts */
-static inline size_t dp0RegsString(char *out, size_t cap)
+static inline size_t dp0RegsString(char *out, size_t cap, const DpHardware &hw)
 {
     volatile uint8_t *dp0 = nullptr;
-    IOMemoryMap *m = mapPhys(kDp0PhysBase, kDp0PhysSize, &dp0);
-    if (!m) return static_cast<size_t>(snprintf(out, cap, "dp0: nomap\n"));
+    IOMemoryMap *m = mapPhys(hw.dpBase, kDpPhysSize, &dp0);
+    if (!m) return static_cast<size_t>(snprintf(out, cap, "dp: nomap\n"));
     size_t n = 0;
     auto add = [&](const char *name, uint32_t from, uint32_t to) {
         if (n + 24 >= cap) return;
@@ -2382,30 +2995,31 @@ static inline size_t dp0RegsString(char *out, size_t cap)
     return n;
 }
 
-static inline void dp0WriteStateCtrl(uint32_t v)
+static inline void dp0WriteStateCtrl(const DpHardware &hw, uint32_t v)
 {
     volatile uint8_t *dp0 = nullptr;
-    IOMemoryMap *m = mapPhys(kDp0PhysBase, kDp0PhysSize, &dp0);
+    IOMemoryMap *m = mapPhys(hw.dpBase, kDpPhysSize, &dp0);
     if (!m) return;
     mmioWr32(dp0, kDpStateCtrl, v);
     m->release();
 }
 
 /* DP0 link/stream health: MAINLINK_READY, STATE_CTRL, DPCD 0x202..0x204 */
-static inline size_t dp0HealthString(char *out, size_t cap)
+static inline bool dp0HealthString(char *out, size_t cap, uint8_t lanes, const DpHardware &hw)
 {
     volatile uint8_t *dp0 = nullptr;
-    IOMemoryMap *m = mapPhys(kDp0PhysBase, kDp0PhysSize, &dp0);
-    if (!m) return static_cast<size_t>(snprintf(out, cap, "dp0=nomap"));
+    IOMemoryMap *m = mapPhys(hw.dpBase, kDpPhysSize, &dp0);
+    if (!m) return false;
     KernMmioCtx dc{dp0};
     MmioOps dio{&dc, kernRd32, kernWr32, kernDelayUs};
-    uint8_t ls[3] = {};
+    uint8_t ls[6] = {};
     const int rc = dpAuxTransfer(dio, kAuxNativeRd, 0x202u, ls, 3u, false);
     const uint32_t rdy = mmioRd32(dp0, kDpMainlinkReady), stc = mmioRd32(dp0, kDpStateCtrl);
     const uint32_t p0te = mmioRd32(dp0, kDpP0Off + kDpP0TimingEngineEn);
     m->release();
-    return static_cast<size_t>(snprintf(out, cap, "dp(rdy=0x%x st=0x%x p0te=%u ls(%d)=%02x.%02x.%02x)", rdy, stc, p0te,
-                                        rc, ls[0], ls[1], ls[2]));
+    snprintf(out, cap, "dp(rdy=0x%x st=0x%x p0te=%u ls(%d)=%02x.%02x.%02x)", rdy, stc, p0te,
+             rc, ls[0], ls[1], ls[2]);
+    return !rc && (rdy & 1u) && stc == kDpStateSendVideo && !p0te && dpLaneEqOk(ls, lanes);
 }
 
 static inline void getEdidHex(char *out, size_t cap)
@@ -2425,16 +3039,30 @@ static inline void getEdidHex(char *out, size_t cap)
     if (st->lock) IOLockUnlock(st->lock);
 }
 
-static inline int runCtrl(int cmd, const PanPortInfo &p0)
+static inline int runCtrl(int cmd, const DpConnectors &connectors)
 {
     Dp0State *st = dp0State();
     if (!st) return ENOMEM;
     if (st->lock) IOLockLock(st->lock);
 
     int rc = 0;
-    if (cmd == 10) {
+    const uint32_t candidate = connectors.candidate();
+    const uint32_t generation = connectors.changes();
+    if (cmd == 2 && candidate < kPortCount && !st->pipeActive && !st->retimerSaved && !st->route.saved) {
+        st->portIndex = candidate;
+        st->generation = generation;
+    }
+    const auto p0 = connectors.info(st->portIndex);
+    const bool requiresDp = (cmd >= 2 && cmd <= 7) || (cmd >= 16 && cmd <= 18);
+    if (requiresDp && (candidate != st->portIndex || generation != st->generation || !desktopPort(p0))) {
+        snprintf(st->status, sizeof(st->status), "ctrl=%d err=port_changed port=%u", cmd, st->portIndex);
+        rc = ENODEV;
+    } else if (st->pipeActive && cmd != 20 && cmd != 10 && cmd != 11 && cmd != 12) {
+        snprintf(st->status, sizeof(st->status), "ctrl=%d err=mirror_active", cmd);
+        rc = EBUSY;
+    } else if (cmd == 10) {
         rc = ctrlGccOnlyLocked(st, p0);
-    } else if (cmd == 11) {
+    } else if (cmd == 11 && st->portIndex == 0) {
         rc = ctrlGpio10OnlyLocked(st);
     } else if (cmd == 12) {
         rc = ctrlDispCcOnlyLocked(st);
@@ -2442,12 +3070,14 @@ static inline int runCtrl(int cmd, const PanPortInfo &p0)
         rc = ctrlDiagLocked(st, p0);
     } else if (cmd == 2) {
         rc = ctrlPs8830Impl(st, p0, false);
+    } else if (cmd == 19) {
+        rc = releasePortLocked(st, p0);
     } else if (cmd == 20) {
         rc = ctrlPs8830Impl(st, p0, true);
     } else if (cmd == 3) {
         rc = ctrlDp0AuxEdidLocked(st, p0);
-    } else if (cmd == 7 || cmd == 8) {
-        rc = ctrlDp0TpgLocked(st, cmd == 7);
+    } else if (cmd == 7 || cmd == 8 || (cmd >= 16 && cmd <= 18)) {
+        rc = ctrlDp0TpgLocked(st, cmd != 8, cmd >= 16, cmd == 18 ? 144u : cmd == 17 ? 120u : 0u);
     } else if (cmd == 4 || cmd == 5 || cmd == 6) {
         rc = ctrlDp0LinkTrainLocked(st, p0, cmd == 4 ? 5400u : (cmd == 5 ? 2700u : 1620u));
     } else {
@@ -2457,7 +3087,7 @@ static inline int runCtrl(int cmd, const PanPortInfo &p0)
 
     st->lastCtrl = cmd;
     st->lastRc = rc;
-    IOLog("X1EDp0: %s (rc=%d)\n", st->status, rc);
+    IOLog("X1EDp%u: %s (rc=%d)\n", st->portIndex, st->status, rc);
     if (st->lock) IOLockUnlock(st->lock);
     return rc;
 }

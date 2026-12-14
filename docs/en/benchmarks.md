@@ -4,7 +4,7 @@
 
 This page records current performance, what the major optimizations gained, and the **standard test method**. Every PR must be measured this way and include before/after numbers (see [CONTRIBUTING.en.md](../../CONTRIBUTING.en.md)).
 
-## Current results (2026-12-12, macOS 27.3 26C60)
+## Best results to date (as of 2026-12-14, macOS 27.3 26C60)
 
 Test machine: Lenovo Yoga Slim 7x 83ED, X1E-78-100, 32 GB LPDDR5X-8448, on AC power, 90 Hz.
 
@@ -14,10 +14,10 @@ Test machine: Lenovo Yoga Slim 7x 83ED, X1E-78-100, 32 GB LPDDR5X-8448, on AC po
 | --- | ---: | ---: | ---: |
 | CPU single-core | **2,219** | 2,119 | — |
 | CPU multi-core | **16,025** | 14,967 | 12,404 |
-| GPU Metal | **13,226** | — | — |
-| GPU OpenCL | **10,212** | 15,910 | — |
+| GPU Metal | **20,619** | — | — |
+| GPU OpenCL | **15,427** | 15,910 | — |
 
-Windows has no direct counterpart to the Metal test. Measured against the same GPU's median Geekbench GPU score on Win11 (15,905), the Metal score is about 83% of it.
+The CPU scores are from 2026-12-12; the GPU scores are from NativeAdrenoMetalV2 `v59` on 2026-12-14 (one run each, 0 validation failures). In the same `v59` session, after hours of load, the CPU scored 2,163 / 15,619; treat that as the hot-machine reference. OpenCL reaches 97.0% of Qualcomm's own Win11 driver on the same machine. Windows has no direct counterpart to the Metal test; against the same GPU's median Geekbench GPU score on Win11 (15,905), Metal is about 1.3×.
 
 ### Microbenchmarks and smoothness
 
@@ -40,6 +40,8 @@ Windows has no direct counterpart to the Metal test. Measured against the same G
 | Fixed GMU LPDDR5x-8448 bandwidth vote | GPU BW 49.72 GB/s | 81.31 GB/s | +63.5% |
 | CPUCP SCMI MEMLAT lifts the memory-bandwidth wall | CPU BW 48.4 GB/s | 115.2 GB/s | +138% |
 | Same change, GPU side | GPU BW 81.31 GB/s | 97.05 GB/s | +19% |
+| NativeAdrenoMetalV2 compiler and runtime (`v31`–`v59`: structured control flow, native 8-bit loads/stores, loop strength reduction, UBO division specialization, large slab pools, read-only texture loop unrolling) | Metal 13,226 | 20,619 | +55.9% |
+| Same (OpenCL) | OpenCL 10,212 | 15,427 | +51.1% |
 | Display submit path and CoreAnimation pacing | Dropped frames dragging during Maps cold launch | 70% fewer dropped frames | — |
 
 ## Test method

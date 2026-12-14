@@ -14,6 +14,7 @@
 #include <libkern/c++/OSString.h>
 #include <libkern/c++/OSSymbol.h>
 #include "X1EAdspSurvey.h"
+#include "X1EUcsi.h"
 #include "QcomGlink.h"
 
 namespace x1e_batt {
@@ -98,20 +99,6 @@ struct TypecPortSnap {
     uint32_t events;
 };
 
-struct UcsiConnSnap {
-    bool     valid;
-    uint8_t  msgIn[16];
-    uint16_t statusChange;
-    uint8_t  powerOp;
-    bool     connected;
-    uint8_t  partnerFlags;
-    uint8_t  partnerType;
-    uint32_t rdo;
-    bool     altValid;
-    uint16_t altSvid[2];
-    uint32_t altMid[2];
-};
-
 struct TypecPanSnap {
     uint32_t rxTotal;
     uint32_t lastOpcode;
@@ -119,29 +106,14 @@ struct TypecPanSnap {
     uint32_t acksSent;
     bool     enableSent;
     uint32_t pendingAckMask;
+    uint64_t panReplyDeadline;
+    uint64_t panRefreshDeadline;
+    uint64_t panRestartDeadline;
     TypecPortSnap ports[3];
     PanRawLog log[8];
     uint32_t logHead;
     uint32_t logCount;
-    bool     ucsiReadSent;
-    bool     ucsiValid;
-    bool     ucsiWriteAck;
-    bool     ucsiNeedRead;
-    uint32_t ucsiReadSeq;
-    uint32_t ucsiCmdSeq;
-    uint32_t ucsiStep;
-    uint32_t ucsiWaitTicks;
-    uint32_t ucsiSubIdx;
-    uint16_t ucsiVersion;
-    uint32_t ucsiCci;
-    uint32_t ucsiBytes;
-    uint32_t ucsiRxLen;
-    uint32_t ucsiNotifies;
-    uint8_t  ucsiBuf[48];
-    uint8_t  ucsiNumConn;
-    uint32_t ucsiCapAttr;
-    uint16_t ucsiPdVer;
-    UcsiConnSnap ucsiConn[3];
+    UcsiSession ucsi;
 };
 
 struct __attribute__((packed)) PmicGlinkHdr {

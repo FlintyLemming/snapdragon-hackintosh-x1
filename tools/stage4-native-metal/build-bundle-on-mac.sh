@@ -9,7 +9,7 @@ OUT_LOCAL="$ROOT/build/stage4-native-metal"
 MAC_HOST="${MAC_HOST:-mac-builder}"  # SSH alias of an Apple Silicon Mac (Xcode, Rust nightly, Homebrew llvm@22 + bison)
 mkdir -p "$OUT_LOCAL"
 
-scp -q "$ROOT/tools/stage4-native-metal/"{rust-pac-rewrite.py,prepare-air-sources.py,prepare-pm4-sources.py,prepare-frontend.py,X1EAirDigest.hpp} "$MAC_HOST":~/x1e-native-metal/
+scp -q "$ROOT/tools/stage4-native-metal/"{rust-pac-rewrite.py,prepare-air-sources.py,prepare-pm4-sources.py,prepare-frontend.py,X1EAirDigest.hpp,X1ENpuOffload.hpp} "$MAC_HOST":~/x1e-native-metal/
 ssh "$MAC_HOST" "SKIP_RUST=${SKIP_RUST:-0} RUST_OPT_LEVEL=${RUST_OPT_LEVEL:-3} bash -s" <<'REMOTE_EOF'
 set -eu
 export PATH="$HOME/x1e-native-metal/venv/bin:/opt/homebrew/opt/bison/bin:/opt/homebrew/bin:$HOME/.cargo/bin:$PATH"
@@ -40,6 +40,7 @@ echo "==> [1/5] Compiling air-to-nir (arm64e, NM_AIR_HAS_MESA=1, X1-85 enabled).
 python3 "$WORK/prepare-air-sources.py" "$SRC/cpp/air-to-nir/src" "$OBJ/air"
 python3 "$WORK/prepare-frontend.py" "$SRC/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm" "$OBJ/NativeAdrenoMetalV2.mm"
 cp "$WORK/X1EAirDigest.hpp" "$OBJ/air/"
+cp "$WORK/X1ENpuOffload.hpp" "$OBJ/"
 compile_pids=()
 AIR_FLAGS=(
   "${COMMON_FLAGS[@]}"

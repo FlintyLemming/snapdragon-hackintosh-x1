@@ -31,6 +31,10 @@ constexpr unsigned kGoodixFingers = 10, kGoodixFingerBytes = 6;   // tip byte (b
 constexpr unsigned kGoodixMinBytes = 1 + kGoodixFingers * kGoodixFingerBytes;   // 61; scan time and contact count follow
 constexpr int32_t kGoodixMaxX = 29440, kGoodixMaxY = 18400;
 constexpr int32_t kPhysW = 3144, kPhysH = 1972;   // 0.1 mm, the Goodix descriptor's own physical extents (314.4 x 197.2 mm)
+struct Axes {
+  uint16_t maxX, maxY, width, height;
+};
+constexpr Axes kGoodixAxes{kGoodixMaxX, kGoodixMaxY, kPhysW, kPhysH};
 
 // --- The descriptor this driver publishes instead (written from HID 1.11 and the Usage Tables, after PianoTouch's).
 constexpr unsigned kSlots = 10, kSlotBytes = 6;
@@ -47,7 +51,7 @@ struct Descriptor {
   unsigned length;
 };
 
-constexpr Descriptor makeDescriptor()
+constexpr Descriptor makeDescriptor(Axes axes = kGoodixAxes)
 {
   Descriptor d = {};
   unsigned n = 0;
@@ -74,8 +78,8 @@ constexpr Descriptor makeDescriptor()
     item(0x04, kPageGenericDesktop, 1);
     item(0x64, 0x11, 1); item(0x54, 0x0e, 1);                         //     Unit (cm), Unit Exponent (-2): 0.1 mm
     item(0x74, 16, 1); item(0x94, 1, 1);
-    item(0x24, kGoodixMaxX, 2); item(0x44, kPhysW, 2); item(0x08, kUsageX, 1); item(0x80, 0x02, 1);
-    item(0x24, kGoodixMaxY, 2); item(0x44, kPhysH, 2); item(0x08, kUsageY, 1); item(0x80, 0x02, 1);
+    item(0x24, axes.maxX, 2); item(0x44, axes.width, 2); item(0x08, kUsageX, 1); item(0x80, 0x02, 1);
+    item(0x24, axes.maxY, 2); item(0x44, axes.height, 2); item(0x08, kUsageY, 1); item(0x80, 0x02, 1);
     d.bytes[n++] = 0xc0;                                              //   End Collection
   }
   // Feature: Contact Count Maximum (report ID 2, as the Goodix device's own feature report 2).
@@ -164,11 +168,10 @@ inline bool anyTouching(const Router &r)
   return false;
 }
 
-// One Goodix input report in, zero or one report out. Returns false for a report that is not a Goodix finger frame (nothing out).
-inline bool update(Router &r, const uint8_t *in, uint32_t len, Out &o)
+inline bool updateSlots(Router &r, const uint8_t *slots, unsigned count, const Axes &axes, Out &o)
 {
   o = Out{};
-  if (!in || len < kGoodixMinBytes || in[0] != kGoodixReportId) {
+  if (!slots || count > kGoodixFingers) {
     ++r.badFrames;
     return false;
   }
@@ -177,14 +180,14 @@ inline bool update(Router &r, const uint8_t *in, uint32_t len, Out &o)
   // The contacts with their tip down in this frame (a Goodix contact ID appears at most once; a repeat is ignored).
   struct C { uint8_t id; uint16_t x, y; } c[kGoodixFingers];
   unsigned n = 0;
-  for (unsigned f = 0; f < kGoodixFingers; ++f) {
-    const uint8_t *p = in + 1 + f * kGoodixFingerBytes;
+  for (unsigned f = 0; f < count; ++f) {
+    const uint8_t *p = slots + f * kGoodixFingerBytes;
     if (!(p[0] & 0x01)) continue;
     bool dup = false;
     for (unsigned i = 0; i < n; ++i) dup = dup || c[i].id == p[1];
     if (dup) continue;
-    c[n++] = C{p[1], clampAxis(uint32_t(p[2]) | uint32_t(p[3]) << 8, kGoodixMaxX),
-               clampAxis(uint32_t(p[4]) | uint32_t(p[5]) << 8, kGoodixMaxY)};
+    c[n++] = C{p[1], clampAxis(uint32_t(p[2]) | uint32_t(p[3]) << 8, axes.maxX),
+               clampAxis(uint32_t(p[4]) | uint32_t(p[5]) << 8, axes.maxY)};
   }
   Slot out[kSlots] = {};
   bool send = false;
@@ -229,6 +232,16 @@ inline bool update(Router &r, const uint8_t *in, uint32_t len, Out &o)
   if (touching > r.maxFingers) r.maxFingers = touching;
   if (send) emit(r, o, out);
   return true;
+}
+
+inline bool update(Router &router, const uint8_t *input, uint32_t length, Out &output)
+{
+  if (!input || length < kGoodixMinBytes || input[0] != kGoodixReportId) {
+    output = Out{};
+    ++router.badFrames;
+    return false;
+  }
+  return updateSlots(router, input + 1, kGoodixFingers, kGoodixAxes, output);
 }
 
 }  // namespace x1etouch

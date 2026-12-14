@@ -410,6 +410,7 @@ static bool lookupRails(QcomRpmhResource *lcx, QcomRpmhResource *lmx, uint32_t *
 static int voteRails(const QcomRscLayout &layout, const QcomRpmhResource &lcx, const QcomRpmhResource &lmx,
                      uint32_t lcxLvl, uint32_t lmxLvl)
 {
+    X1ERpmhLockGuard rpmhGuard;
     constexpr unsigned kTcs = 1u; // Active TCS 1 (TCS 0/1/2 are active on X1E80100)
     const uint32_t irqBit = 1u << kTcs;
     const uint32_t addrs[2] = { lcx.address, lmx.address };

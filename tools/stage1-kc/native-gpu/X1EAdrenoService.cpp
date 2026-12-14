@@ -59,6 +59,7 @@ static uint64_t gPerfStatusPageMaps  = 0;
 static uint64_t gLiveAllocBytes = 0;
 static volatile uint64_t gContig2mLiveBytes = 0;
 static constexpr uint64_t kContig2mCapBytes = 1024ULL * 1024ULL * 1024ULL;
+static volatile int32_t gX1EGpuContig2mAlloc = 0; // Route 2: default off to prevent synchronous 2M scan stalls
 
 // F0-1 (2026-12-04): scanout write watch, counters only. The display reports the first physical page of the buffer it
 // flipped to (`newPa`) and, until that flip latches, of the buffer still on screen (`oldPa`). Every manifest write whose
@@ -236,6 +237,10 @@ static void maybeLogGpuPerf()
               static_cast<unsigned long long>(dcvs.failedVotes));
         x1eAdrenoServiceRefreshTelemetry();
     }
+    X1EGpuTlbStats tlbs{};
+    x1eGpuGetTlbStats(&tlbs);
+    if (tlbs.pendingCount > 0u)
+        x1eGpuFlushPendingTlb();
     char sb[256];
     ScanWatch s{};
     scanWatchFormat(sb, sizeof(sb), &s);
@@ -252,6 +257,8 @@ struct ClientBo {
     bool readOnly = false;   // imported from memory the caller cannot write (file mappings, PROT_READ): pinned and GPU-mapped read-only
     bool mapped = false;
     bool contig2m = false;
+    bool pendingFree = false;
+    uint32_t pinCount = 0;
     uint64_t handle = 0;
     uint64_t bytes = 0;
     uint64_t allocBytes = 0;
@@ -276,6 +283,48 @@ struct ClientBo {
         return cachedWritePa;
     }
 };
+
+struct DetachedBo {
+    IOMemoryDescriptor *md = nullptr;
+    uint64_t iova = 0;
+    uint64_t bytes = 0;
+    uint64_t allocBytes = 0;
+    bool mapped = false;
+    bool imported = false;
+    bool readOnly = false;
+    bool contig2m = false;
+};
+
+static void finalizeDetachedBo(const DetachedBo &d)
+{
+    if (!d.imported && d.bytes) {
+        uint64_t cur = __atomic_load_n(&gLiveAllocBytes, __ATOMIC_RELAXED);
+        while (cur > 0) {
+            uint64_t next = (cur > d.bytes) ? (cur - d.bytes) : 0ULL;
+            if (__atomic_compare_exchange_n(&gLiveAllocBytes, &cur, next, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+                break;
+        }
+    }
+    if (d.contig2m && d.allocBytes) {
+        uint64_t curC = __atomic_load_n(&gContig2mLiveBytes, __ATOMIC_RELAXED);
+        while (curC > 0) {
+            uint64_t nextC = (curC > d.allocBytes) ? (curC - d.allocBytes) : 0ULL;
+            if (__atomic_compare_exchange_n(&gContig2mLiveBytes, &curC, nextC, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+                break;
+        }
+    }
+    if (d.mapped && d.md) {
+        x1eGpuUnmapClientPagesDeferred(d.iova, d.bytes, d.md, d.readOnly);
+        return;
+    }
+    if (d.mapped) {
+        x1eGpuUnmapClientPages(d.iova, d.bytes);
+    }
+    if (d.md) {
+        d.md->complete(d.readOnly ? kIODirectionOut : kIODirectionInOut);
+        d.md->release();
+    }
+}
 
 } // namespace
 
@@ -348,7 +397,7 @@ private:
     ClientBo *allocBoSlotLocked();
     ClientBo *findBoLocked(uint64_t handle);
     ClientBo *findBoByTokenLocked(uint32_t token);
-    void releaseBoLocked(ClientBo *bo);
+    void detachBoSlotLocked(ClientBo *bo, DetachedBo &out);
     void cleanupAllBos();
     IOReturn dispatchAbiMethod(uint32_t selector, IOExternalMethodArguments *args);
 };
@@ -534,43 +583,25 @@ bool NativeAdrenoUserClient::start(IOService *provider)
     return IOUserClient::start(provider);
 }
 
-void NativeAdrenoUserClient::releaseBoLocked(ClientBo *bo)
+void NativeAdrenoUserClient::detachBoSlotLocked(ClientBo *bo, DetachedBo &out)
 {
+    out = DetachedBo{};
     if (!bo || !bo->inUse) return;
+    out.md         = bo->md;
+    out.iova       = bo->iova;
+    out.bytes      = bo->bytes;
+    out.allocBytes = bo->allocBytes;
+    out.mapped     = bo->mapped;
+    out.imported   = bo->imported;
+    out.readOnly   = bo->readOnly;
+    out.contig2m   = bo->contig2m;
     if (bo->mapped) {
-        x1eGpuUnmapClientPages(bo->iova, bo->bytes);
         bo->mapped = false;
         accountUnmapLocked(bo);
     }
-    if (!bo->imported && bo->bytes) {
-        uint64_t cur = __atomic_load_n(&gLiveAllocBytes, __ATOMIC_RELAXED);
-        while (cur > 0) {
-            uint64_t next = (cur > bo->bytes) ? (cur - bo->bytes) : 0ULL;
-            if (__atomic_compare_exchange_n(&gLiveAllocBytes, &cur, next, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
-                break;
-        }
-    }
-    if (bo->contig2m && bo->allocBytes) {
-        uint64_t curC = __atomic_load_n(&gContig2mLiveBytes, __ATOMIC_RELAXED);
-        while (curC > 0) {
-            uint64_t nextC = (curC > bo->allocBytes) ? (curC - bo->allocBytes) : 0ULL;
-            if (__atomic_compare_exchange_n(&gContig2mLiveBytes, &curC, nextC, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
-                break;
-        }
-        bo->contig2m = false;
-    }
-    if (bo->md) {
-        bo->md->complete(bo->readOnly ? kIODirectionOut : kIODirectionInOut);
-        bo->md->release();
-        bo->md = nullptr;
-    }
     if (fHandleIndex && bo->handle)
         fHandleIndex->remove(bo->handle);
-    bo->inUse = false;
-    bo->handle = 0;
-    bo->bytes = 0;
-    bo->allocBytes = 0;
-    bo->cpuToken = 0;
+    memset(bo, 0, sizeof(*bo));
     fFreeSlotHint = static_cast<uint32_t>(bo - fBos);
 }
 
@@ -589,8 +620,20 @@ ClientBo *NativeAdrenoUserClient::allocBoSlotLocked()
 void NativeAdrenoUserClient::publishVa(bool force)
 {
     if (!fLock) return;
-    IOLockLock(fLock);
     uint64_t now = mach_absolute_time();
+    if (!force) {
+        const uint64_t lastAbs = __atomic_load_n(&fVaPublishAbs, __ATOMIC_RELAXED);
+        if (lastAbs != 0ULL && now >= lastAbs) {
+            uint64_t sinceNsFast = 0ULL;
+            absolutetime_to_nanoseconds(now - lastAbs, &sinceNsFast);
+            const uint64_t peak = __atomic_load_n(&fMappedPeak, __ATOMIC_RELAXED);
+            const uint64_t pubPeak = __atomic_load_n(&fVaPublishedPeak, __ATOMIC_RELAXED);
+            if (sinceNsFast < 10000000000ULL && peak < pubPeak + (32ULL << 20))
+                return;
+        }
+    }
+    IOLockLock(fLock);
+    now = mach_absolute_time();
     uint64_t sinceNs = 0;
     absolutetime_to_nanoseconds(now - fVaPublishAbs, &sinceNs);
     // Cheap path: only when forced (map-fail), peak grew by >= 32 MiB, or at most once every 10 s.
@@ -598,8 +641,8 @@ void NativeAdrenoUserClient::publishVa(bool force)
     uint64_t v[8] = {fMappedBytes >> 20, fMappedPeak >> 20, fMappedBos, fMapFails, fVaSize >> 20, fVaStart >> 30,
                      fPeakImported >> 20, fVaDumps};
     if (due) {
-        fVaPublishAbs = now;
-        fVaPublishedPeak = fMappedPeak;
+        __atomic_store_n(&fVaPublishAbs, now, __ATOMIC_RELAXED);
+        __atomic_store_n(&fVaPublishedPeak, fMappedPeak, __ATOMIC_RELAXED);
     }
     IOLockUnlock(fLock);
     if (!due) return;
@@ -683,11 +726,34 @@ void NativeAdrenoUserClient::cleanupAllBos()
 {
     if (!fLock || !fBos) return;
     const uint64_t cid = fClientId;
-    IOLockLock(fLock);
-    for (uint32_t i = 0; i < kMaxClientBos; i++) {
-        if (fBos[i].inUse) releaseBoLocked(&fBos[i]);
+    for (;;) {
+        DetachedBo batch[64];
+        uint32_t n = 0u;
+        bool hasPinned = false;
+        IOLockLock(fLock);
+        for (uint32_t i = 0; i < kMaxClientBos; i++) {
+            if (!fBos[i].inUse) continue;
+            if (fBos[i].pinCount > 0u) {
+                fBos[i].pendingFree = true;
+                hasPinned = true;
+                continue;
+            }
+            if (n < 64u) {
+                detachBoSlotLocked(&fBos[i], batch[n++]);
+            }
+            if (n == 64u)
+                break;
+        }
+        IOLockUnlock(fLock);
+        for (uint32_t k = 0u; k < n; k++)
+            finalizeDetachedBo(batch[k]);
+        if (n == 0u) {
+            if (!hasPinned)
+                break;
+            IOSleep(1);
+        }
     }
-    IOLockUnlock(fLock);
+    x1eGpuFlushPendingTlb();
     unbindScanoutUbwcByClient(cid);
 }
 
@@ -727,12 +793,12 @@ ClientBo *NativeAdrenoUserClient::findBoLocked(uint64_t handle)
     if (!handle) return nullptr;
     if (fHandleIndex) {
         const uint32_t idx = fHandleIndex->find(handle);
-        if (idx < kMaxClientBos && fBos[idx].inUse && fBos[idx].handle == handle)
+        if (idx < kMaxClientBos && fBos[idx].inUse && !fBos[idx].pendingFree && fBos[idx].handle == handle)
             return &fBos[idx];
         return nullptr;
     }
     for (uint32_t i = 0; i < kMaxClientBos; i++) {
-        if (fBos[i].inUse && fBos[i].handle == handle)
+        if (fBos[i].inUse && !fBos[i].pendingFree && fBos[i].handle == handle)
             return &fBos[i];
     }
     return nullptr;
@@ -893,10 +959,10 @@ IOReturn NativeAdrenoUserClient::dispatchAbiMethod(uint32_t selector, IOExternal
                 return kIOReturnNoMemory;
             }
         } else {
-            // M1/Wave2: For 2..64 MiB owned allocations when enabled, opportunistically try 2 MiB physically
-            // contiguous allocation (under a 1024 MiB cap) so CB0 can promote to 2 MiB L2 Block descriptors;
-            // on any failure fall back transparently to standard pageable VM memory.
-            if (x1eGpuGet2mPages() && allocBytes >= 0x200000ULL && allocBytes <= 0x4000000ULL) {
+            // Route 2: Only try synchronous 2 MiB contiguous allocation when explicitly enabled via
+            // x1e-gpu-contig2m-alloc=1; default 0 avoids 132ms+ contiguous page-scan stalls under fragmentation.
+            if (__atomic_load_n(&gX1EGpuContig2mAlloc, __ATOMIC_RELAXED) != 0 &&
+                x1eGpuGet2mPages() && allocBytes >= 0x200000ULL && allocBytes <= 0x4000000ULL) {
                 bool reserved = false;
                 uint64_t curC = __atomic_load_n(&gContig2mLiveBytes, __ATOMIC_RELAXED);
                 while (curC + allocBytes <= kContig2mCapBytes) {
@@ -1059,11 +1125,24 @@ IOReturn NativeAdrenoUserClient::dispatchAbiMethod(uint32_t selector, IOExternal
             IOLockUnlock(fLock);
             return kIOReturnNotFound;
         }
+        const uint32_t slotIdx = static_cast<uint32_t>(bo - fBos);
+        bo->pinCount++;
+        IOMemoryDescriptor *md = bo->md;
+        const uint64_t bytes = bo->bytes;
+        const bool readOnly = bo->readOnly;
+        uint64_t oldIova = 0ULL;
+        uint64_t oldBytes = 0ULL;
         if (bo->mapped) {
-            x1eGpuUnmapClientPages(bo->iova, bo->bytes);
+            oldIova = bo->iova;
+            oldBytes = bo->bytes;
             bo->mapped = false;
             accountUnmapLocked(bo);
         }
+        IOLockUnlock(fLock);
+
+        if (oldBytes)
+            x1eGpuUnmapClientPages(oldIova, oldBytes);
+
         uint64_t t0 = mach_absolute_time();
         // X1E80100 Adreno X1-85 passed bidirectional hardware IO-coherency test:
         // map ALL owned and imported BOs (including writable WindowServer IOSurfaces)
@@ -1071,30 +1150,69 @@ IOReturn NativeAdrenoUserClient::dispatchAbiMethod(uint32_t selector, IOExternal
         // stale cache-line ghosting when X1EGopDisplay reads IOSurface via kIOMapCopybackCache.
         bool mapWb = true;
         uint32_t mapSh = 3u;
-        IOReturn ret = x1eGpuMapClientPages(in->iova, bo->md, bo->bytes, mapWb, mapSh, bo->readOnly);
+        IOReturn ret = x1eGpuMapClientPages(in->iova, md, bytes, mapWb, mapSh, readOnly);
         uint64_t dtNs = 0;
         absolutetime_to_nanoseconds(mach_absolute_time() - t0, &dtNs);
         __atomic_fetch_add(&gPerfMaps, 1, __ATOMIC_RELAXED);
         __atomic_fetch_add(&gPerfMapNs, dtNs, __ATOMIC_RELAXED);
-        if (ret == kIOReturnSuccess) {
-            bo->mapped = true;
-            bo->iova   = in->iova;
-            out->iova  = in->iova;
+
+        bool undoNewMap = false;
+        bool didDetach = false;
+        bool freedMidMap = false;
+        DetachedBo detached{};
+
+        IOLockLock(fLock);
+        ClientBo *pinnedBo = &fBos[slotIdx];
+        if (pinnedBo->pinCount > 0u)
+            pinnedBo->pinCount--;
+        if (pinnedBo->pendingFree) {
+            freedMidMap = true;
+            if (ret == kIOReturnSuccess)
+                undoNewMap = true;
+            if (pinnedBo->pinCount == 0u) {
+                detachBoSlotLocked(pinnedBo, detached);
+                didDetach = true;
+            }
+        } else if (ret == kIOReturnSuccess) {
+            if (pinnedBo->mapped) {
+                // Defensive cleanup if another thread raced BoMap on the same handle
+                oldIova = pinnedBo->iova;
+                oldBytes = pinnedBo->bytes;
+                pinnedBo->mapped = false;
+                accountUnmapLocked(pinnedBo);
+            } else {
+                oldBytes = 0ULL;
+            }
+            pinnedBo->mapped = true;
+            pinnedBo->iova   = in->iova;
+            out->iova        = in->iova;
             args->structureOutputSize = sizeof(*out);
-            fMappedBytes += bo->bytes;
+            fMappedBytes += pinnedBo->bytes;
             fMappedBos++;
-            if (bo->imported) fMappedImported += bo->bytes;
+            if (pinnedBo->imported) fMappedImported += pinnedBo->bytes;
             if (fMappedBytes > fMappedPeak) {
-                fMappedPeak = fMappedBytes;
+                __atomic_store_n(&fMappedPeak, fMappedBytes, __ATOMIC_RELAXED);
                 fPeakImported = fMappedImported;
             }
             if (fMappedBytes >= fVaSize - fVaSize / 4)
                 dumpVaLocked("75%");
         } else {
+            oldBytes = 0ULL;
             fMapFails++;
             dumpVaLocked("map-fail");
         }
         IOLockUnlock(fLock);
+
+        if (undoNewMap)
+            x1eGpuUnmapClientPages(in->iova, bytes);
+        if (!freedMidMap && oldBytes)
+            x1eGpuUnmapClientPages(oldIova, oldBytes);
+        if (didDetach)
+            finalizeDetachedBo(detached);
+        if (freedMidMap) {
+            publishVa(false);
+            return kIOReturnNotFound;
+        }
         publishVa(ret != kIOReturnSuccess);
         return ret;
     }
@@ -1104,12 +1222,27 @@ IOReturn NativeAdrenoUserClient::dispatchAbiMethod(uint32_t selector, IOExternal
             return kIOReturnBadArgument;
         const auto *in = static_cast<const NativeAdrenoAbiBoFree *>(args->structureInput);
         unbindScanoutUbwcByHandle(fClientId, in->handle);
+        bool found = false;
+        bool didDetach = false;
+        DetachedBo detached{};
         IOLockLock(fLock);
         ClientBo *bo = findBoLocked(in->handle);
-        if (bo) releaseBoLocked(bo);
+        if (bo) {
+            found = true;
+            if (fHandleIndex && bo->handle)
+                fHandleIndex->remove(bo->handle);
+            bo->handle = 0;
+            bo->pendingFree = true;
+            if (bo->pinCount == 0u) {
+                detachBoSlotLocked(bo, detached);
+                didDetach = true;
+            }
+        }
         IOLockUnlock(fLock);
+        if (didDetach)
+            finalizeDetachedBo(detached);
         publishVa(false);
-        return bo ? kIOReturnSuccess : kIOReturnNotFound;
+        return found ? kIOReturnSuccess : kIOReturnNotFound;
     }
 
     case NativeAdrenoMethodBoCpuMap: {
@@ -1224,27 +1357,28 @@ IOReturn NativeAdrenoUserClient::dispatchAbiMethod(uint32_t selector, IOExternal
             iovas[i]  = submitBufs[i].iova;
             dwords[i] = static_cast<uint32_t>(submitBufs[i].bytes >> 2);
         }
-        int32_t fg = -1, bg = -1;
-        IOLockLock(fLock);
-        for (uint32_t index = 0; index < accessCount; ++index) {
-            const auto &access = accesses[index];
-            if (!(access.pages_and_flags & NativeAdrenoAccessWrite))
-                continue;
-            ClientBo *bo = findBoLocked(access.handle);
-            if (!bo) {
-                writesComplete = false;
-                continue;
+        if (accessCount > 0u) {
+            IOLockLock(fLock);
+            for (uint32_t index = 0; index < accessCount; ++index) {
+                const auto &access = accesses[index];
+                if (!(access.pages_and_flags & NativeAdrenoAccessWrite))
+                    continue;
+                ClientBo *bo = findBoLocked(access.handle);
+                if (!bo) {
+                    writesComplete = false;
+                    continue;
+                }
+                ++bo->surfaceGen;
+                const uint64_t page = bo->writePage(static_cast<uint64_t>(access.offset_pages) << 12);
+                if (page && writeCount < NativeAdrenoAbiMaxManifestFlexAccesses)
+                    writePas[writeCount++] = page;
+                else
+                    writesComplete = false;
             }
-            ++bo->surfaceGen;
-            const uint64_t page = bo->writePage(static_cast<uint64_t>(access.offset_pages) << 12);
-            if (page && writeCount < NativeAdrenoAbiMaxManifestFlexAccesses)
-                writePas[writeCount++] = page;
-            else
-                writesComplete = false;
+            IOLockUnlock(fLock);
         }
-        fg = fPriorityFg;
-        bg = fPriorityBg;
-        IOLockUnlock(fLock);
+        const int32_t fg = __atomic_load_n(&fPriorityFg, __ATOMIC_RELAXED);
+        const int32_t bg = __atomic_load_n(&fPriorityBg, __ATOMIC_RELAXED);
         const int32_t role = fTask ? static_cast<int32_t>(task_get_gpu_role(fTask)) : 0;
         int32_t effPriority = x1e_gpu::resolveEffectivePriority(fg, bg, role);
         if (x1eGpuGetPreemptMode() >= 3u) {
@@ -1390,10 +1524,8 @@ IOReturn NativeAdrenoUserClient::dispatchAbiMethod(uint32_t selector, IOExternal
         const auto *in = static_cast<const NativeAdrenoAbiPriority *>(args->structureInput);
         if (in->foreground > 5u || in->background > 5u || in->foreground == 3u)
             return kIOReturnBadArgument;
-        IOLockLock(fLock);
-        fPriorityFg = static_cast<int32_t>(in->foreground);
-        fPriorityBg = static_cast<int32_t>(in->background);
-        IOLockUnlock(fLock);
+        __atomic_store_n(&fPriorityFg, static_cast<int32_t>(in->foreground), __ATOMIC_RELAXED);
+        __atomic_store_n(&fPriorityBg, static_cast<int32_t>(in->background), __ATOMIC_RELAXED);
         if (__atomic_fetch_add(&gPriorityLogs, 1u, __ATOMIC_RELAXED) < 16u) {
             const int32_t role = fTask ? static_cast<int32_t>(task_get_gpu_role(fTask)) : 0;
             IOLog("[x1e-gpu] SetPriority client=%llu fg=%u bg=%u role=%d\n",
@@ -1430,6 +1562,8 @@ IOReturn NativeAdrenoUserClient::dispatchAbiMethod(uint32_t selector, IOExternal
         uint64_t firstPa = 0ULL;
         bool boMapped = false;
         uint64_t boIova = 0ULL;
+        uint32_t slotIdx = 0u;
+        bool pinned = false;
         IOLockLock(fLock);
         ClientBo *bo = findBoLocked(in->bo_handle);
         if (bo && !bo->imported && !bo->readOnly && bo->md) {
@@ -1442,6 +1576,9 @@ IOReturn NativeAdrenoUserClient::dispatchAbiMethod(uint32_t selector, IOExternal
                 if (firstPa && (firstPa & 0xFFFULL) == 0ULL) {
                     md = bo->md;
                     md->retain();
+                    slotIdx = static_cast<uint32_t>(bo - fBos);
+                    bo->pinCount++;
+                    pinned = true;
                 }
             }
         }
@@ -1449,12 +1586,36 @@ IOReturn NativeAdrenoUserClient::dispatchAbiMethod(uint32_t selector, IOExternal
         if (!md)
             return kIOReturnBadArgument;
         cleanInvalidateMd(md, boBytes);
+        IOReturn remapRc = kIOReturnSuccess;
         if (boMapped && boIova) {
-            const IOReturn remapRc = x1eGpuRemapClientPagesNonCoherent(boIova, md, boBytes);
-            if (remapRc != kIOReturnSuccess) {
-                md->release();
-                return remapRc;
+            remapRc = x1eGpuRemapClientPagesNonCoherent(boIova, md, boBytes);
+        }
+        bool freedMid = false;
+        bool didDetach = false;
+        DetachedBo detached{};
+        if (pinned) {
+            IOLockLock(fLock);
+            ClientBo *pinnedBo = &fBos[slotIdx];
+            if (pinnedBo->pinCount > 0u)
+                pinnedBo->pinCount--;
+            if (pinnedBo->pendingFree) {
+                freedMid = true;
+                if (pinnedBo->pinCount == 0u) {
+                    detachBoSlotLocked(pinnedBo, detached);
+                    didDetach = true;
+                }
             }
+            IOLockUnlock(fLock);
+        }
+        if (didDetach)
+            finalizeDetachedBo(detached);
+        if (freedMid) {
+            md->release();
+            return kIOReturnNotFound;
+        }
+        if (remapRc != kIOReturnSuccess) {
+            md->release();
+            return remapRc;
         }
         IOLog("[x1e-gpu] G4e bind sid=%u handle=%llu iova=%#llx pa0=%#llx bytes=%llu mapped=%u (NC remapped)\n",
               in->iosurface_id, static_cast<unsigned long long>(in->bo_handle),
@@ -1499,11 +1660,25 @@ static int x1eGpuDcvsSysctl(struct sysctl_oid *oidp, void *arg1, int arg2, struc
     return 0;
 }
 
+static int x1eGpuOppSysctl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req)
+{
+    (void)arg2;
+    int value = static_cast<int>(__atomic_load_n(static_cast<volatile int32_t *>(arg1), __ATOMIC_RELAXED));
+    int error = sysctl_handle_int(oidp, &value, 0, req);
+    if (error || !req->newptr)
+        return error;
+    const int maxOpp = static_cast<int>(x1eGmuGetMaxAllowedOpp());
+    if (value < 0 || value > maxOpp)
+        return EINVAL;
+    __atomic_store_n(static_cast<volatile int32_t *>(arg1), static_cast<int32_t>(value), __ATOMIC_RELEASE);
+    return 0;
+}
+
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, x1e_gpu_opp_lock,
                   CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED,
-                  const_cast<int32_t *>(&gX1EGpuOppLock), (0 << 16) | 11,
-                  x1eGpuDcvsSysctl, "I",
-                  "X1E P-2: lock GPU OPP (0=auto DCVS, 1..11=fixed OPP)");
+                  const_cast<int32_t *>(&gX1EGpuOppLock), 0,
+                  x1eGpuOppSysctl, "I",
+                  "X1E P-2: lock GPU OPP (0=auto DCVS, 1..effMaxOpp=fixed OPP)");
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, x1e_gpu_dcvs_target,
                   CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED,
                   const_cast<int32_t *>(&gX1EGpuDcvsTarget), (10 << 16) | 90,
@@ -1511,19 +1686,19 @@ SYSCTL_OID_MANUAL(_debug, OID_AUTO, x1e_gpu_dcvs_target,
                   "X1E P-2: GPU DCVS target utilization percent (10..90)");
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, x1e_gpu_dcvs_swap_opp,
                   CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED,
-                  const_cast<int32_t *>(&gX1EGpuDcvsSwapOpp), (0 << 16) | 11,
-                  x1eGpuDcvsSysctl, "I",
-                  "X1E P-2: minimum GPU OPP during active swaps (0=off, 1..11)");
+                  const_cast<int32_t *>(&gX1EGpuDcvsSwapOpp), 0,
+                  x1eGpuOppSysctl, "I",
+                  "X1E P-2: minimum GPU OPP during active swaps (0=off, 1..effMaxOpp)");
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, x1e_gpu_anim_opp,
                   CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED,
-                  const_cast<int32_t *>(&gX1EGpuAnimOpp), (0 << 16) | 11,
-                  x1eGpuDcvsSysctl, "I",
-                  "X1E 5.36: minimum GPU OPP during sustained >=25fps animations (0=off, 1..11)");
+                  const_cast<int32_t *>(&gX1EGpuAnimOpp), 0,
+                  x1eGpuOppSysctl, "I",
+                  "X1E 5.36: minimum GPU OPP during sustained >=25fps animations (0=off, 1..effMaxOpp)");
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, x1e_gpu_compute_boost,
                   CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED,
-                  const_cast<int32_t *>(&gX1EGpuComputeBoost), (0 << 16) | 11,
-                  x1eGpuDcvsSysctl, "I",
-                  "X1E B4: compute DCVS floor OPP on compute submits (0=off, 1..11)");
+                  const_cast<int32_t *>(&gX1EGpuComputeBoost), 0,
+                  x1eGpuOppSysctl, "I",
+                  "X1E B4: compute DCVS floor OPP on compute submits (0=off, 1..effMaxOpp)");
 
 static int x1eGpuPreemptModeSysctl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req)
 {
@@ -1707,9 +1882,89 @@ SYSCTL_OID_MANUAL(_debug, OID_AUTO, x1e_gpu_slumber_stats,
                   x1eGpuSlumberStatsSysctl, "A",
                   "X1E G-2a: GMU Slumber statistics and live GX power state");
 
+static int x1eGpuTlbBatchSysctl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req)
+{
+    (void)arg1;
+    (void)arg2;
+    int value = x1eGpuGetTlbBatch() ? 1 : 0;
+    int error = sysctl_handle_int(oidp, &value, 0, req);
+    if (error || !req->newptr)
+        return error;
+    if (value != 0 && value != 1)
+        return EINVAL;
+    x1eGpuSetTlbBatch(value != 0);
+    x1eAdrenoServiceRefreshTelemetry();
+    return 0;
+}
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, x1e_gpu_tlb_batch,
+                  CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED,
+                  nullptr, 0,
+                  x1eGpuTlbBatchSysctl, "I",
+                  "X1E Route 2: bounded deferred CB0 TLB invalidation batching (0=off, 1=on)");
+
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, x1e_gpu_contig2m_alloc,
+                  CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED,
+                  const_cast<int32_t *>(&gX1EGpuContig2mAlloc), (0 << 16) | 1,
+                  x1eGpuDcvsSysctl, "I",
+                  "X1E Route 2: synchronous 2 MiB contiguous BO alloc attempt (0=off, 1=on)");
+
+static int x1eGpuOcMaxOppSysctl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req)
+{
+    (void)arg1;
+    (void)arg2;
+    int value = static_cast<int>(__atomic_load_n(&gX1EGpuOcMaxOpp, __ATOMIC_ACQUIRE));
+    int error = sysctl_handle_int(oidp, &value, 0, req);
+    if (error || !req->newptr)
+        return error;
+    const int cmdMax = static_cast<int>(x1eGmuGetCmdDbMaxOpp());
+    if (value != 0 && (value < 11 || value > cmdMax))
+        return EINVAL;
+    __atomic_store_n(&gX1EGpuOcMaxOpp, static_cast<int32_t>(value), __ATOMIC_RELEASE);
+    x1eAdrenoServiceRefreshTelemetry();
+    return 0;
+}
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, x1e_gpu_oc_max_opp,
+                  CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED,
+                  nullptr, 0,
+                  x1eGpuOcMaxOppSysctl, "I",
+                  "X1E Route 2: optional GPU OC ceiling OPP (0=fuse-safe, 11..cmdDbMaxOpp)");
+
+static int x1eGpuFuseInfoSysctl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req)
+{
+    (void)oidp;
+    (void)arg1;
+    (void)arg2;
+    if (req->newptr)
+        return EPERM;
+    X1EGpuFuseInfo fi{};
+    x1eGmuGetFuseInfo(&fi);
+    char buf[256] = {};
+    snprintf(buf, sizeof(buf),
+             "ok=%u raw=%#x bin=%u fuseMax=%u cmdDbMax=%u maxGfxLvl=%u ocMax=%u effMax=%u tmCap=%d votes=[11:%#x 12:%#x 13:%#x]",
+             fi.fuseReadOk ? 1u : 0u,
+             fi.rawWord,
+             fi.speedBin,
+             fi.fuseMaxOpp,
+             fi.cmdDbMaxOpp,
+             fi.maxGfxLevel,
+             fi.ocMaxOpp,
+             fi.effMaxOpp,
+             static_cast<int>(__atomic_load_n(&x1e_gpu_thermal_max_opp, __ATOMIC_RELAXED)),
+             fi.oppVotes[0], fi.oppVotes[1], fi.oppVotes[2]);
+    return SYSCTL_OUT(req, buf, strlen(buf) + 1u);
+}
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, x1e_gpu_fuse_info,
+                  CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_ANYBODY | CTLFLAG_LOCKED,
+                  nullptr, 0,
+                  x1eGpuFuseInfoSysctl, "A",
+                  "X1E Route 2: QFPROM speed-bin fuse, cmd-db max OPP, and thermal/OC ceilings");
+
 void x1eAdrenoServicePublish()
 {
     if (gPublishedService) return;
+    uint32_t contig2mArg = 0u;
+    PE_parse_boot_argn("x1e-gpu-contig2m-alloc", &contig2mArg, sizeof(contig2mArg));
+    __atomic_store_n(&gX1EGpuContig2mAlloc, contig2mArg ? 1 : 0, __ATOMIC_RELEASE);
     auto *svc = new NativeAdrenoGpuPublished;
     if (!svc || !svc->init()) {
         if (svc) svc->release();
@@ -1738,6 +1993,10 @@ void x1eAdrenoServicePublish()
         sysctl_register_oid(&sysctl__debug_x1e_llcc_probe);
         sysctl_register_oid(&sysctl__debug_x1e_gpu_slumber);
         sysctl_register_oid(&sysctl__debug_x1e_gpu_slumber_stats);
+        sysctl_register_oid(&sysctl__debug_x1e_gpu_tlb_batch);
+        sysctl_register_oid(&sysctl__debug_x1e_gpu_contig2m_alloc);
+        sysctl_register_oid(&sysctl__debug_x1e_gpu_oc_max_opp);
+        sysctl_register_oid(&sysctl__debug_x1e_gpu_fuse_info);
         gGpuSysctlsRegistered = true;
     }
     x1eAdrenoServiceRefreshTelemetry();
@@ -1784,15 +2043,33 @@ void x1eAdrenoServiceRefreshTelemetry()
     svc->setProperty("X1EGpuPtL2Blocks", ptL2Blocks, 64);
     X1EGpuTlbStats tlbs{};
     x1eGpuGetTlbStats(&tlbs);
-    char tb[160];
-    snprintf(tb, sizeof(tb), "va=%u vaCalls=%llu vaPages=%llu all=%llu syncPolls=%llu maxPoll=%llu",
+    char tb[256];
+    snprintf(tb, sizeof(tb),
+             "va=%u vaCalls=%llu vaPages=%llu all=%llu syncPolls=%llu maxPoll=%llu batch=%u bFlush=%llu bDrain=%llu bOvl=%llu pend=%u(%lluM)",
              tlbs.tlbVaEnabled ? 1u : 0u,
              static_cast<unsigned long long>(tlbs.tlbVaCalls),
              static_cast<unsigned long long>(tlbs.tlbVaPages),
              static_cast<unsigned long long>(tlbs.tlbAllCount),
              static_cast<unsigned long long>(tlbs.tlbSyncPolls),
-             static_cast<unsigned long long>(tlbs.tlbSyncMaxPolls));
+             static_cast<unsigned long long>(tlbs.tlbSyncMaxPolls),
+             tlbs.tlbBatchEnabled ? 1u : 0u,
+             static_cast<unsigned long long>(tlbs.batchFlushes),
+             static_cast<unsigned long long>(tlbs.batchDrained),
+             static_cast<unsigned long long>(tlbs.batchOverlapFlushes),
+             tlbs.pendingCount,
+             static_cast<unsigned long long>(tlbs.pendingBytes >> 20));
     svc->setProperty("X1EGpuTlb", tb);
+
+    X1EGpuFuseInfo fi{};
+    x1eGmuGetFuseInfo(&fi);
+    char fb[224];
+    snprintf(fb, sizeof(fb),
+             "ok=%u raw=%#x bin=%u fuseMax=%u cmdDbMax=%u ocMax=%u effMax=%u tmCap=%d contig2m=%d",
+             fi.fuseReadOk ? 1u : 0u, fi.rawWord, fi.speedBin,
+             fi.fuseMaxOpp, fi.cmdDbMaxOpp, fi.ocMaxOpp, fi.effMaxOpp,
+             static_cast<int>(__atomic_load_n(&x1e_gpu_thermal_max_opp, __ATOMIC_RELAXED)),
+             __atomic_load_n(&gX1EGpuContig2mAlloc, __ATOMIC_RELAXED));
+    svc->setProperty("X1EGpuFuse", fb);
     svc->setProperty("X1EGpuContig2mMiB",
                      __atomic_load_n(&gContig2mLiveBytes, __ATOMIC_RELAXED) >> 20, 64);
     if (X1EPlatformShared *shared = x1ePlatformShared())

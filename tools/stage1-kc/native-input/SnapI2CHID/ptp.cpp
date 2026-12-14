@@ -142,35 +142,81 @@ SnapI2CHIDMultitouch *SnapI2CHIDBus::publishMultitouch()
     return mt;
 }
 
-/* M1-M7, work loop (noteProgress, RUNNING): what sits above the multitouch device, every 32 polls
- * (about 0.25 s) until a frames consumer is there and for the first minute, then every 125. The
- * pointer hands the touchpad over exactly while a consumer is attached; an empty frame (at most 10,
- * one a second) makes Apple's driver build its multitouch device before the first touch. */
 void SnapI2CHIDBus::noteMultitouch()
 {
-    const struct i2c_hid_stats *s = &fDev->stats;
-    uint32_t bits;
-    if (!fMT || s->polls < fMTNextCheck)
+    if (!fMT)
         return;
-    bits = fMT->stack();
-    fMTNextCheck = s->polls + ((bits & SnapI2CHIDMultitouch::kStackConsumer) && s->polls > 7500u ? 125u : 32u);
+    const uint64_t nowUs = ioNowUs(this);
+    if (nowUs < fMTSchedule.nextCheckUs)
+        return;
+    const uint32_t bits = fMT->stack();
+    const bool consumer = bits & SnapI2CHIDMultitouch::kStackConsumer;
+    const bool kick = fMTSchedule.observe(nowUs, bits & SnapI2CHIDMultitouch::kStackAppleDriver,
+                                         bits & SnapI2CHIDMultitouch::kStackDevice, consumer, fMT->needsTick());
     if (bits != fMTStack) {
         IOLog(LOG_PREFIX "addr 0x%02x: multitouch stack: interface %s, %s, multitouch device %s, frames consumer %s "
               "(poll %u)\n", fCfg.address, bits & SnapI2CHIDMultitouch::kStackInterface ? "yes" : "no",
               bits & SnapI2CHIDMultitouch::kStackAppleDriver ? "Apple multitouch driver"
               : bits & SnapI2CHIDMultitouch::kStackOtherDriver ? "another driver (no handover)" : "no driver",
               bits & SnapI2CHIDMultitouch::kStackDevice ? "yes" : "no",
-              bits & SnapI2CHIDMultitouch::kStackConsumer ? "yes" : "no", s->polls);
+              consumer ? "yes" : "no", fDev->stats.polls);
         fMTStack = bits;
     }
     if (fPointer)
-        fPointer->handover((bits & SnapI2CHIDMultitouch::kStackConsumer) != 0);
-    if ((bits & SnapI2CHIDMultitouch::kStackAppleDriver) && !(bits & SnapI2CHIDMultitouch::kStackDevice) &&
-        fMTKicks < 10u && (!fMTKicks || s->polls - fMTLastKick >= 125u)) {
+        fPointer->handover(consumer);
+    if (kick) {
         fMT->kick();
-        fMTKicks++;
-        fMTLastKick = s->polls;
         IOLog(LOG_PREFIX "addr 0x%02x: multitouch: empty frame %u, for the driver to build its device\n", fCfg.address,
-              fMTKicks);
+              fMTSchedule.kicks);
     }
 }
+
+#if X1E_TRACKPAD_TEST
+void SnapI2CHIDBus::cancelTrackpadTest()
+{
+    if (!fSwipe.startedUs)
+        return;
+    if (fMT)
+        fMT->reset();
+    if (fPointer)
+        fPointer->resetTouch();
+    fSwipe = {};
+    __atomic_store_n(&gTrackpadTestState, kTrackpadAborted, __ATOMIC_RELEASE);
+}
+
+void SnapI2CHIDBus::advanceTrackpadTest()
+{
+    if (fCfg.address != 0x2c || !fPointer || !fMT)
+        return;
+    uint64_t state = __atomic_load_n(&gTrackpadTestState, __ATOMIC_ACQUIRE);
+    if (!(state & kTrackpadPending) && !fSwipe.startedUs)
+        return;
+    const uint64_t nowUs = ioNowUs(this);
+    const bool ready = fPtpArmed && fPointer->fHandover && !fPointer->fSuppressed &&
+                       fDev->state == I2C_HID_S_RUNNING && !fStopping;
+    if (state & kTrackpadPending) {
+        const bool allowed = nowUs - (state & ~kTrackpadPending) < 1000000u && ready &&
+                             fDev->desc.vendor_id == 0x0488 && fDev->desc.product_id == 0x1054 &&
+                             X1ETrackpadSwipe::compatible(fPtp) && !fMT->needsTick() &&
+                             !fPointer->needsTick() && !fPointer->fEngine.pending_want &&
+                             (fMT->stack() & SnapI2CHIDMultitouch::kStackConsumer);
+        if (!__atomic_compare_exchange_n(&gTrackpadTestState, &state, allowed ? kTrackpadRunning : kTrackpadAborted,
+                                         false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) || !allowed)
+            return;
+        fSwipe.startedUs = nowUs;
+        fSwipe.failures = fMT->fFailures;
+    }
+    if (!ready || nowUs - fSwipe.startedUs > 1000000u || fMT->fFailures != fSwipe.failures) {
+        cancelTrackpadTest();
+    } else if (fSwipe.index > X1ETrackpadSwipe::kLift) {
+        if (!fMT->needsTick()) {
+            fSwipe = {};
+            __atomic_store_n(&gTrackpadTestState, kTrackpadDone, __ATOMIC_RELEASE);
+        }
+    } else if (nowUs >= fSwipe.nextFrameUs) {
+        fSwipe.issue(fPtp, nowUs, [&](const uint8_t *packet, uint32_t bytes) {
+            fPointer->handleReport(packet, bytes);
+        });
+    }
+}
+#endif

@@ -69,6 +69,9 @@ int SnapI2CHIDBus::attention(void *ctx)
 void SnapI2CHIDBus::deliver(void *ctx, const uint8_t *report, uint32_t len)
 {
     SnapI2CHIDBus *self = static_cast<SnapI2CHIDBus *>(ctx);
+#if X1E_TRACKPAD_TEST
+    self->cancelTrackpadTest();
+#endif
     if (self->fDev && self->fDev->state == I2C_HID_S_RUNNING)
         x1eNoteUserInteraction();
     if (self->fKeyboard)
@@ -292,6 +295,9 @@ void SnapI2CHIDBus::unregisterSleepHooks()
 IOReturn SnapI2CHIDBus::gatedPreSleep(OSObject *owner, void *, void *, void *, void *)
 {
     auto *self = static_cast<SnapI2CHIDBus *>(owner);
+#if X1E_TRACKPAD_TEST
+    self->cancelTrackpadTest();
+#endif
     __atomic_store_n(&self->fSystemSuspended, true, __ATOMIC_RELEASE);
     if (self->fTimer)
         self->fTimer->cancelTimeout();
@@ -492,6 +498,17 @@ void SnapI2CHIDBus::publishIrqTelemetry(bool force)
              (unsigned long long)fStepBuckets[3],
              (unsigned long long)fStepBuckets[4]);
     setProperty("X1EHidStepUs", stepBuf);
+    if (fPointer && fPtpArmed) {
+        const auto &stats = fPointer->fEngine.stats;
+        snprintf(buf, sizeof(buf),
+                 "stack=0x%x native=%u ptp=%u two=%u three=%u fourPlus=%u releases=%u "
+                 "hybridLost=%u bad=%u sent=%u failed=%u fallbackMoves=%u fallbackScrolls=%u",
+                 fMT ? fMTStack : 0u, unsigned(fPointer->fHandover && !fPointer->fSuppressed),
+                 stats.frames, fPointer->fTwoFrames, fPointer->fThreeFrames, fPointer->fFourFrames,
+                 fPointer->fReleases, stats.hybrid_dropped, stats.bad_length,
+                 fMT ? fMT->fSent : 0u, fMT ? fMT->fFailures : 0u, fPointer->fMoves, fPointer->fScrolls);
+        setProperty("X1ETrackpad", buf);
+    }
 }
 
 void SnapI2CHIDBus::step(bool fromIrq)
@@ -570,6 +587,9 @@ void SnapI2CHIDBus::step(bool fromIrq)
         fPointer->tick();                   /* tap release, the lift window, momentum */
     if (fMT)
         fMT->tick();                        /* lifted contacts' last stages, the empty frame (M8) */
+#if X1E_TRACKPAD_TEST
+    advanceTrackpadTest();
+#endif
     if (fDev->state == I2C_HID_S_READY && !fHID) {
         /* IOHIDDevice::start may call back into this driver; run it outside
          * the work loop, then resume polling through gatedRun. The callout

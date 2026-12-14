@@ -36,14 +36,14 @@ Snapdragon Hackintosh 讓 macOS 27 **直接在驍龍 X Elite 筆電上執行**�
 
 核心以 Apple 開源的 xnu-12377 加上本專案的修補程式編譯。CPU、GPU、顯示、NVMe、USB、輸入、Wi-Fi、藍牙、音訊、電池、影片編解碼皆由本專案撰寫的 kext 驅動，並與 macOS 27.3 內建的 kext 一起連結成 Kernel Collection。
 
-## 跑分（Geekbench 7，同一台 Yoga Slim 7x 32 GB）
+## 跑分（Geekbench 7 歷史最高，同一台 Yoga Slim 7x 32 GB）
 
 | 項目 | macOS 27.3（本專案） | Windows 11（同機） | 對比 |
 | --- | ---: | ---: | ---: |
 | CPU 單核 | **2,219** | 2,119 | +4.7% |
 | CPU 多核 | **16,025** | 14,967 | +7.1% |
-| GPU Metal | **13,226** | — | 約為同機 Win11 GPU 分數的 83% |
-| GPU OpenCL | **10,212** | 15,910 | 64% |
+| GPU Metal | **20,619** | — | 約為同機 Win11 GPU 分數的 1.3 倍 |
+| GPU OpenCL | **15,427** | 15,910 | 97.0% |
 
 流暢度：在 Safari 起始頁拖曳帶毛玻璃效果的視窗，平均 **90.02 FPS**，1% low 87.58 FPS，0% 的影格超過 16 ms。同時啟動地圖與照片時拖曳視窗平均 **86.35 FPS**。GPU 顯示記憶體頻寬 **97 GB/s**，CPU 記憶體頻寬 **115 GB/s**（與 Win11 持平）。測試方法與逐版最佳化見[跑分與最佳化](docs/zh-TW/benchmarks.md)。
 
@@ -63,7 +63,8 @@ Snapdragon Hackintosh 讓 macOS 27 **直接在驍龍 X Elite 筆電上執行**�
 | 揚聲器 / 麥克風 | ✅ | 四揚聲器外放，內建麥克風錄音 |
 | 電池 | ✅ | 電量、充電狀態、循環次數 |
 | 4K 影片硬體加速 | ✅ | H.264 / HEVC 硬體編解碼，VP9 / AV1 硬體解碼 |
-| 外接顯示器（USB-C DP） | 🔧 | 已能讀取 EDID 並完成鏈路訓練，畫面輸出除錯中 |
+| 外接顯示器（USB-C DP） | ✅ | 3 個 USB-C 埠都能輸出，最高 2560×1600 144 Hz；鏡像或延伸桌面，60 / 120 / 144 Hz 切換，10 檔 HiDPI |
+| 一線通觸控顯示器 | ✅ | 一條 USB-C 線同時傳輸畫面、觸控與 USB，觸控綁定外接螢幕，最多 10 指（實測 CYS 2560×1600 觸控螢幕） |
 | Thunderbolt / USB4 通道 | 🔧 | 除錯中 |
 | 睡眠與喚醒 | ⏳ | 待驗證 |
 | iPhone 鏡像輸出 / 並行 / 接力 | ⏳ | 待驗證 |
@@ -91,10 +92,10 @@ Snapdragon Hackintosh 讓 macOS 27 **直接在驍龍 X Elite 筆電上執行**�
 | --- | --- |
 | [patches/xnu-x1e/](patches/xnu-x1e/) | xnu-12377 核心修補程式（SMP、主控台、PSCI、記憶體配置、macOS 27 適配、睡眠等） |
 | [patches/efi/](patches/efi/) | DarwinBoot 修補程式（30 GiB 記憶體視窗、EBS 診斷） |
-| [patches/drivers/](patches/drivers/) | 上游驅動程式修補（16 CPU、RTC 時鐘、Ath12k AWDL） |
+| [patches/drivers/](patches/drivers/) | 上游驅動程式修補（16 CPU、RTC 時鐘、Ath12kWifi 完整改動） |
 | [tools/stage1-kc/](tools/stage1-kc/) | **原生 kext 原始碼**與 Kernel Collection 建置腳本 |
 | [tools/stage1-kernel/](tools/stage1-kernel/) | XNU 核心建置、Apple 裝置樹（ADT）產生 |
-| [tools/stage4-native-metal/](tools/stage4-native-metal/) | Adreno X1-85 原生 Metal 外掛的修補與建置腳本 |
+| [tools/stage4-native-metal/](tools/stage4-native-metal/) | Adreno X1-85 原生 Metal 外掛（`v59`）的完整修補與建置腳本 |
 | [tools/stage5-wifi/](tools/stage5-wifi/)、[tools/stage5-bt/](tools/stage5-bt/) | Wi-Fi / 藍牙使用者空間元件 |
 | [tools/perf-suite/](tools/perf-suite/)、[tools/frame-pacing/](tools/frame-pacing/) | 跑分與流暢度測試套件（提交 PR 時必須使用） |
 | [config/](config/) | 開機選單範本、本機設定範本 |

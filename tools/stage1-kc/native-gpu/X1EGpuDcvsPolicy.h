@@ -10,9 +10,10 @@
 
 namespace x1e_dcvs {
 
-static constexpr uint32_t kMinSafeOpp = 1u;
-static constexpr uint32_t kMaxSafeOpp = 11u;
-static constexpr uint32_t kNumOpps    = 14u;
+static constexpr uint32_t kMinSafeOpp  = 1u;
+static constexpr uint32_t kMaxSafeOpp  = 11u;
+static constexpr uint32_t kMaxTableOpp = 13u;
+static constexpr uint32_t kNumOpps     = 14u;
 
 struct X1EDcvsParams {
     uint32_t minOpp;
@@ -60,11 +61,20 @@ static inline uint32_t clampOpp(uint32_t opp, uint32_t lo, uint32_t hi)
     return opp;
 }
 
+static inline uint32_t tableMaxOpp(uint32_t oppCount)
+{
+    if (oppCount <= kMinSafeOpp)
+        return kMinSafeOpp;
+    const uint32_t last = oppCount - 1u;
+    return (last < kMaxTableOpp) ? last : kMaxTableOpp;
+}
+
 static inline uint32_t oppForMHz(const uint32_t *mhzTable, uint32_t count,
                                  uint64_t mhz, uint32_t minOpp, uint32_t maxOpp)
 {
-    uint32_t lo = clampOpp(minOpp, kMinSafeOpp, kMaxSafeOpp);
-    uint32_t hi = clampOpp(maxOpp, lo, kMaxSafeOpp);
+    const uint32_t tMax = tableMaxOpp(count);
+    uint32_t lo = clampOpp(minOpp, kMinSafeOpp, tMax);
+    uint32_t hi = clampOpp(maxOpp, lo, tMax);
     if (hi >= count) hi = count - 1u;
     for (uint32_t i = lo; i <= hi; i++) {
         if (static_cast<uint64_t>(mhzTable[i]) >= mhz)
@@ -78,11 +88,12 @@ static inline X1EDcvsDecision x1eDcvsStep(const uint32_t *mhzTable, uint32_t opp
                                           X1EDcvsState &st, const X1EDcvsSample &s)
 {
     X1EDcvsDecision out = { st.curOpp, false, false, false };
-    if (!s.dtNs || !mhzTable || oppCount <= kMaxSafeOpp)
+    if (!s.dtNs || !mhzTable || oppCount <= kMinSafeOpp)
         return out;
 
-    const uint32_t minOpp = clampOpp(rawParams.minOpp, kMinSafeOpp, kMaxSafeOpp);
-    const uint32_t maxOpp = clampOpp(rawParams.maxOpp, minOpp, kMaxSafeOpp);
+    const uint32_t tMax = tableMaxOpp(oppCount);
+    const uint32_t minOpp = clampOpp(rawParams.minOpp, kMinSafeOpp, tMax);
+    const uint32_t maxOpp = clampOpp(rawParams.maxOpp, minOpp, tMax);
     const uint32_t wakeOpp = clampOpp(rawParams.wakeOpp, minOpp, maxOpp);
     uint32_t targetPct = rawParams.targetPct;
     if (targetPct < 10u) targetPct = 10u;

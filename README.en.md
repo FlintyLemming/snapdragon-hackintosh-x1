@@ -36,14 +36,14 @@ Stock Insyde UEFI → UniXNU boot menu → DarwinBoot → XNU (EL1, Gunyah at EL
 
 The kernel is Apple's open-source xnu-12377 plus this project's patches. The CPU, GPU, display, NVMe, USB, input, Wi-Fi, Bluetooth, audio, battery and video codecs are driven by kexts written for this project. They are linked into a Kernel Collection together with the kexts that ship with macOS 27.3.
 
-## Benchmarks (Geekbench 7, same Yoga Slim 7x 32 GB)
+## Benchmarks (Geekbench 7 best results, same Yoga Slim 7x 32 GB)
 
 | Test | macOS 27.3 (this project) | Windows 11 (same machine) | Ratio |
 | --- | ---: | ---: | ---: |
 | CPU single-core | **2,219** | 2,119 | +4.7% |
 | CPU multi-core | **16,025** | 14,967 | +7.1% |
-| GPU Metal | **13,226** | — | ≈ 83% of the Win11 GPU score |
-| GPU OpenCL | **10,212** | 15,910 | 64% |
+| GPU Metal | **20,619** | — | ≈ 1.3× the Win11 GPU score |
+| GPU OpenCL | **15,427** | 15,910 | 97.0% |
 
 Smoothness: dragging a frosted-glass window over the Safari start page averages **90.02 FPS**, with a 1% low of 87.58 FPS and 0% of frames over 16 ms. With Maps and Photos launching at the same time, the drag still averages **86.35 FPS**. GPU memory bandwidth is **97 GB/s** and CPU memory bandwidth is **115 GB/s** (on par with Win11). See [Benchmarks](docs/en/benchmarks.md) for the method and the optimization history.
 
@@ -63,7 +63,8 @@ Smoothness: dragging a frosted-glass window over the Safari start page averages 
 | Speakers / microphone | ✅ | Four speakers, built-in mic recording |
 | Battery | ✅ | Charge level, charging state, cycle count |
 | 4K video hardware acceleration | ✅ | H.264 / HEVC encode and decode, VP9 / AV1 decode |
-| External display (USB-C DP) | 🔧 | EDID read and link training work; picture output in progress |
+| External display (USB-C DP) | ✅ | All 3 USB-C ports, up to 2560×1600 144 Hz; mirror or extend, 60 / 120 / 144 Hz switching, 10 HiDPI scales |
+| Single-cable touch monitor | ✅ | One USB-C cable carries picture, touch and USB; touch mapped to the external display, up to 10 fingers (tested with a CYS 2560×1600 touch monitor) |
 | Thunderbolt / USB4 tunneling | 🔧 | In progress |
 | Sleep and wake | ⏳ | Not yet verified |
 | iPhone Mirroring / Sidecar / Handoff | ⏳ | Not yet verified |
@@ -91,10 +92,10 @@ The full walkthrough is in the **[install guide](docs/en/install.md)**. In short
 | --- | --- |
 | [patches/xnu-x1e/](patches/xnu-x1e/) | xnu-12377 kernel patches (SMP, console, PSCI, memory layout, macOS 27 compatibility, sleep, …) |
 | [patches/efi/](patches/efi/) | DarwinBoot patches (30 GiB memory window, EBS diagnostics) |
-| [patches/drivers/](patches/drivers/) | Upstream driver patches (16 CPUs, RTC clock, Ath12k AWDL) |
+| [patches/drivers/](patches/drivers/) | Upstream driver patches (16 CPUs, RTC clock, the full Ath12kWifi changes) |
 | [tools/stage1-kc/](tools/stage1-kc/) | **Native kext sources** and the Kernel Collection build |
 | [tools/stage1-kernel/](tools/stage1-kernel/) | XNU kernel build and Apple Device Tree (ADT) generator |
-| [tools/stage4-native-metal/](tools/stage4-native-metal/) | Patches and build scripts for the native Adreno X1-85 Metal plugin |
+| [tools/stage4-native-metal/](tools/stage4-native-metal/) | Full patches and build scripts for the native Adreno X1-85 Metal plugin (`v59`) |
 | [tools/stage5-wifi/](tools/stage5-wifi/), [tools/stage5-bt/](tools/stage5-bt/) | Wi-Fi / Bluetooth userland components |
 | [tools/perf-suite/](tools/perf-suite/), [tools/frame-pacing/](tools/frame-pacing/) | Benchmark and smoothness suites (required for PRs) |
 | [config/](config/) | Boot menu template and per-machine config template |

@@ -408,6 +408,81 @@ static void x1e_complete_after_retire(NMV2DeviceState *st, dispatch_semaphore_t 
         int32_t finalRc = commitRc;
         BOOL allRetired = allSubmittedFencesRetired;
 """)
+    mtlb_marker = """    if (st != NM_AIR_OK || !funcs || count == 0) {
+        if (funcs) nm_air_metallib_free_functions(funcs);
+        if (error) {
+            *error = nm_make_error(NM_V2_ERR_UNSUPPORTED,
+                                   [NSString stringWithFormat:@"nm_air_metallib_list_functions failed (status=%d)", (int)st]);
+        }
+        return nil;
+    }
+    NMV2Library *lib = [[NMV2Library alloc] init];
+    lib->_device = (id<MTLDevice>)self;
+    lib->_metallibData = compactData;
+    lib->_functions = [[NSMutableDictionary alloc] initWithCapacity:count];
+    for (uint32_t i = 0; i < count; ++i) {
+        NSString *fnName = [NSString stringWithUTF8String:funcs[i].name];
+        if (!fnName || fnName.length == 0) continue;
+        NMV2Function *fn = [[NMV2Function alloc] init];
+        fn->_device = (id<MTLDevice>)self;
+        fn->_name = fnName;
+        fn->_metallibData = lib->_metallibData;
+        switch (funcs[i].stage) {
+            case NM_AIR_STAGE_VERTEX:   fn->_functionType = MTLFunctionTypeVertex; break;
+            case NM_AIR_STAGE_FRAGMENT: fn->_functionType = MTLFunctionTypeFragment; break;
+            case NM_AIR_STAGE_COMPUTE:  fn->_functionType = MTLFunctionTypeKernel; break;
+            default:                    fn->_functionType = MTLFunctionTypeVisible; break;
+        }
+        memcpy(fn->_bitCodeHash, funcs[i].sha256, 32);
+        lib->_functions[fnName] = fn;
+    }
+    nm_air_metallib_free_functions(funcs);
+    if (lib->_functions.count == 0) {
+        if (error) *error = nm_make_error(NM_V2_ERR_UNSUPPORTED, @"metallib contained zero valid functions");
+        return nil;
+    }
+    return lib;"""
+    text = replace_once(text, mtlb_marker, """    if (st != NM_AIR_OK || (count > 0 && !funcs)) {
+        if (funcs) nm_air_metallib_free_functions(funcs);
+        if (error) {
+            *error = nm_make_error(NM_V2_ERR_UNSUPPORTED,
+                                   [NSString stringWithFormat:@"nm_air_metallib_list_functions failed (status=%d)", (int)st]);
+        }
+        return nil;
+    }
+    NMV2Library *lib = [[NMV2Library alloc] init];
+    lib->_device = (id<MTLDevice>)self;
+    lib->_metallibData = compactData;
+    lib->_functions = [[NSMutableDictionary alloc] initWithCapacity:count];
+    for (uint32_t i = 0; i < count; ++i) {
+        NSString *fnName = [NSString stringWithUTF8String:funcs[i].name];
+        if (!fnName || fnName.length == 0) continue;
+        NMV2Function *fn = [[NMV2Function alloc] init];
+        fn->_device = (id<MTLDevice>)self;
+        fn->_name = fnName;
+        fn->_metallibData = lib->_metallibData;
+        switch (funcs[i].stage) {
+            case NM_AIR_STAGE_VERTEX:   fn->_functionType = MTLFunctionTypeVertex; break;
+            case NM_AIR_STAGE_FRAGMENT: fn->_functionType = MTLFunctionTypeFragment; break;
+            case NM_AIR_STAGE_COMPUTE:  fn->_functionType = MTLFunctionTypeKernel; break;
+            default:                    fn->_functionType = MTLFunctionTypeVisible; break;
+        }
+        memcpy(fn->_bitCodeHash, funcs[i].sha256, 32);
+        lib->_functions[fnName] = fn;
+    }
+    if (funcs) nm_air_metallib_free_functions(funcs);
+    return lib;""")
+    dev_marker = "@implementation NativeAdrenoMetalDevice\n\n- (instancetype)initWithAcceleratorPort:(io_service_t)port {"
+    text = replace_once(text, dev_marker, """#include "X1ENpuOffload.hpp"
+static bool nm_v2_x1e_cmdbuf_clean(id cmdBuf) {
+    if (!cmdBuf || ![cmdBuf isKindOfClass:[NMV2CommandBuffer class]]) return false;
+    return !((NMV2CommandBuffer *)cmdBuf)->_hasGpuCommands;
+}
+
+@implementation NativeAdrenoMetalDevice
+
+- (instancetype)initWithAcceleratorPort:(io_service_t)port {
+    x1e_metal_npu::x1e_npu_offload_install_once(nm_v2_x1e_cmdbuf_clean);""")
     output.write_text(text)
 
 

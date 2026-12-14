@@ -59,6 +59,7 @@ IOReturn armcpu_spi_attach(uint32_t intid, bool edge, void (*handler)(void *), v
 }
 
 #include "X1ETlmmHidIrq.h"
+#include "X1ETrackpad.h"
 
 #define LOG_PREFIX "SnapI2CHID: "
 
@@ -177,12 +178,43 @@ SYSCTL_OID_MANUAL(_debug, OID_AUTO, x1e_clickpad,
                   CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
                   nullptr, 0, x1eClickpadSysctl, "I", "Physical click route (0=MT, 1=pointer)");
 
+#if X1E_TRACKPAD_TEST
+static uint64_t gTrackpadTestState = 0;
+static constexpr uint64_t kTrackpadPending = 1ull << 63;
+static constexpr uint64_t kTrackpadRunning = 2, kTrackpadDone = 3, kTrackpadAborted = 4;
+
+static int x1eTrackpadTestSysctl(struct sysctl_oid *oidp, void *, int, struct sysctl_req *req)
+{
+    uint64_t state = __atomic_load_n(&gTrackpadTestState, __ATOMIC_ACQUIRE);
+    int value = state & kTrackpadPending ? 1 : state == kTrackpadAborted ? -1 : int(state);
+    const int error = sysctl_handle_int(oidp, &value, 0, req);
+    if (error || !req->newptr)
+        return error;
+    if (value != 1)
+        return EINVAL;
+    uint64_t now;
+    clock_get_uptime(&now);
+    const uint64_t nowUs = uptimeUs(now);
+    if (state == kTrackpadRunning || ((state & kTrackpadPending) && nowUs - (state & ~kTrackpadPending) < 1000000u))
+        return EBUSY;
+    return __atomic_compare_exchange_n(&gTrackpadTestState, &state, nowUs | kTrackpadPending, false,
+                                       __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) ? 0 : EBUSY;
+}
+
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, x1e_trackpad_test,
+                  CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+                  nullptr, 0, x1eTrackpadTestSysctl, "I", "Lab only: one four-finger upward swipe");
+#endif
+
 static void x1eRegisterHidIrqSysctl(thread_call_param_t, thread_call_param_t)
 {
     if (gHidIrqSysctlRegistered)
         return;
     sysctl_register_oid(&sysctl__debug_x1e_hid_irq);
     sysctl_register_oid(&sysctl__debug_x1e_clickpad);
+#if X1E_TRACKPAD_TEST
+    sysctl_register_oid(&sysctl__debug_x1e_trackpad_test);
+#endif
     gHidIrqSysctlRegistered = true;
     IOLog(LOG_PREFIX "G6-1 sysctl debug.x1e_hid_irq registered\n");
 }
@@ -493,7 +525,13 @@ private:
     /* The armed touchpad's Apple multitouch device (hid-mt2.c), set on the work loop by gatedRun,
      * and what the registry above it showed last (SnapI2CHIDMultitouch::kStack*). */
     SnapI2CHIDMultitouch *fMT = nullptr;
-    uint32_t fMTStack = ~0u, fMTNextCheck = 0, fMTKicks = 0, fMTLastKick = 0;
+    uint32_t fMTStack = ~0u;
+    X1ETrackpadSchedule fMTSchedule;
+#if X1E_TRACKPAD_TEST
+    void advanceTrackpadTest();
+    void cancelTrackpadTest();
+    X1ETrackpadSwipe fSwipe;
+#endif
     bool fStopping = false;
     volatile bool fSystemSuspended = false;
     int fSleepSlot = -1;
@@ -566,6 +604,7 @@ private:
  * hands the touchpad over only while a frames consumer is attached (M1, M6, M7). */
 class SnapI2CHIDMultitouch : public IOHIDDevice {
     OSDeclareDefaultStructors(SnapI2CHIDMultitouch)
+    friend class SnapI2CHIDBus;
 
 public:
     enum { kStackInterface = 1, kStackAppleDriver = 2, kStackOtherDriver = 4, kStackDevice = 8, kStackConsumer = 16 };
@@ -678,6 +717,7 @@ private:
  * bus like the keyboard service; counts only in the log. */
 class SnapI2CHIDPointer : public IOHIDEventService {
     OSDeclareDefaultStructors(SnapI2CHIDPointer)
+    friend class SnapI2CHIDBus;
 
 public:
     bool initWithBus(SnapI2CHIDBus *bus, const struct hid_pointer_layout *layout,
@@ -734,6 +774,8 @@ private:
     uint32_t fLoggedFrames = 0;                  /* the first frames' contacts, logged (D2) */
     uint32_t fYieldedReports = 0, fYieldedPtp = 0, fNextYieldLog = 1;
     uint32_t fHandedOver = 0;                    /* engine events not dispatched while handed over */
+    uint32_t fTwoFrames = 0, fThreeFrames = 0, fFourFrames = 0, fReleases = 0;
+    bool fTouching = false;
     bool fSuppressed = false, fHandover = false;
     X1EClickpad fClickpad;
 };
@@ -803,6 +845,9 @@ kern_return_t x1e_i2c_hid_start(kmod_info_t *, void *)
 kern_return_t x1e_i2c_hid_stop(kmod_info_t *, void *)
 {
     if (gHidIrqSysctlRegistered) {
+#if X1E_TRACKPAD_TEST
+        sysctl_unregister_oid(&sysctl__debug_x1e_trackpad_test);
+#endif
         sysctl_unregister_oid(&sysctl__debug_x1e_clickpad);
         sysctl_unregister_oid(&sysctl__debug_x1e_hid_irq);
         gHidIrqSysctlRegistered = false;

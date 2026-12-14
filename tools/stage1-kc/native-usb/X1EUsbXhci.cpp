@@ -15,7 +15,16 @@
 //      overrides (desired power = 3, split 32-bit read64, hi-before-lo write64
 //      for DWC3's write-64-hi-lo-quirk).
 
-#include "OriginalUsbXhciABI.h"
+#include <IOKit/usb/IOUSBHostDevice.h>
+#include <IOKit/hid/IOHIDDevice.h>
+#include <IOKit/hid/IOHIDInterface.h>
+#include <kern/clock.h>
+#if X1E_USB_TOUCH_TEST
+#include <sys/sysctl.h>
+#endif
+#include "X1EUsbTouch.h"
+#include "X1EUsbXhciABI.h"
+#include "../native-display/X1EPlatformShared.h"
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
@@ -746,10 +755,434 @@ void X1EUsbXhciNub::pollLoop()
 // ---------------------------------------------------------------------------
 // X1EUsbXhci: minimal AppleUSBXHCI subclass (3 virtual overrides)
 // ---------------------------------------------------------------------------
+static uint32_t usbProperty(IOService *object, const char *key)
+{
+    OSObject *value = object->copyProperty(key);
+    OSNumber *number = OSDynamicCast(OSNumber, value);
+    const uint32_t result = number ? number->unsigned32BitValue() : 0u;
+    OSSafeReleaseNULL(value);
+    return result;
+}
+
+static bool displayHub(IOService *service)
+{
+    return usbProperty(service, "idVendor") == 0x1a86u && usbProperty(service, "idProduct") == 0x8091u;
+}
+
+static constexpr char kExternalTouchUUID[] = "44726F69-6456-4D00-0000-000001010125";
+
+static bool displayTouchPublished(void *, void *, IOService *service, IONotifier *)
+{
+    auto *shared = x1ePlatformShared();
+    if (!shared || !__atomic_load_n(&shared->displayTouchMode, __ATOMIC_ACQUIRE)) return true;
+    if (displayHub(service)) {
+        const uint32_t location = usbProperty(service, "locationID");
+        const uint32_t bus = location >> 24;
+        if ((location & 0xffffffu) == 0x100000u && bus >= 1 && bus <= 3)
+            __atomic_fetch_or(&shared->displayHubSeen, 1u << (bus - 1u), __ATOMIC_RELEASE);
+        return true;
+    }
+    bool touch = false;
+    for (IOService *node = service; node; node = node->getProvider()) {
+        if (usbProperty(node, "idVendor") == 0x32d7u && usbProperty(node, "idProduct") == 0x10u)
+            touch = true;
+        if (!touch || !displayHub(node)) continue;
+        const uint32_t page = usbProperty(service, "PrimaryUsagePage");
+        const uint32_t usage = usbProperty(service, "PrimaryUsage");
+        if (page == 13u && usage == 4u) {
+            service->setProperty("displayUUID", kExternalTouchUUID);
+            service->setProperty("DisplayIntegrated", kOSBooleanTrue);
+            service->setProperty("DigitizerCollectionDispatch", kOSBooleanTrue);
+        }
+        IOLog("X1EUsbTouch: %s page=%u usage=%u bound=%u\n", service->getName(), page, usage,
+              page == 13u && usage == 4u ? 1u : 0u);
+        break;
+    }
+    return true;
+}
+
+class X1EUsbTouchDevice : public IOUSBHostDevice {
+    OSDeclareDefaultStructors(X1EUsbTouchDevice)
+
+public:
+    static IOUSBHostDevice *create(AppleUSBXHCI *controller, unsigned int speed, unsigned short address)
+    {
+        auto *device = OSTypeAlloc(X1EUsbTouchDevice);
+        if (device && !device->initWithController(reinterpret_cast<AppleUSBHostController *>(controller), speed, address))
+            OSSafeReleaseNULL(device);
+        return device;
+    }
+
+    IOReturn setConfiguration(uint8_t value, bool matchInterfaces) override
+    {
+        const IOReturn status = IOUSBHostDevice::setConfiguration(value, matchInterfaces);
+        const auto *shared = x1ePlatformShared();
+        if (!status && value == 1 && shared && __atomic_load_n(&shared->displayTouchMode, __ATOMIC_ACQUIRE) &&
+            usbProperty(this, "idVendor") == 0x32d7u && usbProperty(this, "idProduct") == 0x10u &&
+            isMonitorPort()) {
+            const bool ready = enableMultitouch();
+            setProperty("X1EUsbTouchMultitouch", ready);
+            IOLog("X1EUsbTouch: mode 2 confirmed=%u\n", unsigned(ready));
+        }
+        return status;
+    }
+
+    bool enableMultitouch()
+    {
+        uint8_t contacts[2] = {}, mode[3] = {};
+        if (!feature(false, 0x11, contacts, 2) || contacts[1] != 10 ||
+            !feature(false, 0x13, mode, 3)) return false;
+        if (mode[1] == 2) return true;
+        if (mode[1] != 0) return false;
+        const uint8_t identifier = mode[2];
+        mode[1] = 2;
+        if (!feature(true, 0x13, mode, 3)) return false;
+        bzero(mode, sizeof(mode));
+        return feature(false, 0x13, mode, 3) && mode[1] == 2 && mode[2] == identifier;
+    }
+
+    bool feature(bool write, uint8_t report, uint8_t *data, uint16_t length)
+    {
+        StandardUSB::DeviceRequest request{uint8_t(write ? 0x21 : 0xa1), uint8_t(write ? 9 : 1),
+                                           uint16_t(0x300u | report), 0, length};
+        uint32_t actual = 0;
+        const auto result = IOUSBHostDevice::deviceRequest(this, request, data, actual, 500);
+        if (!result && (write || (actual == length && data[0] == report))) return true;
+        IOLog("X1EUsbTouch: feature=%x write=%u status=%x bytes=%u\n", report, unsigned(write), result, actual);
+        return false;
+    }
+
+    IOReturn deviceRequest(IOService *client, StandardUSB::DeviceRequest &request, void *buffer,
+                           uint32_t &transferred, uint32_t timeout) override
+    {
+        auto *shared = x1ePlatformShared();
+        const int mode = shared ? __atomic_load_n(&shared->displayTouchMode, __ATOMIC_ACQUIRE) : 0;
+        if (mode && client == this && buffer && request.bmRequestType == 0x80 &&
+            request.bRequest == 6 && request.wValue == 0x100 && !request.wIndex &&
+            request.wLength == 8 && isMonitorPort()) {
+            for (IOService *node = getProvider(); node; node = node->getProvider()) {
+                if (!displayHub(node)) continue;
+                auto *hub = OSDynamicCast(IOUSBHostDevice, node);
+                if (hub) resumePort(hub);
+                break;
+            }
+        }
+        return IOUSBHostDevice::deviceRequest(client, request, buffer, transferred, timeout);
+    }
+
+    static void resumePort(IOUSBHostDevice *hub)
+    {
+        StandardUSB::DeviceRequest state{0xa3, 0, 0, 3, 4};
+        uint8_t data[4] = {};
+        uint32_t actual = 0;
+        IOReturn result = hub->deviceRequest(hub, state, data, actual, 500);
+        if (result || actual != 4 || (data[0] & 0x1fu) != 7u || !(data[1] & 1u)) return;
+        StandardUSB::DeviceRequest resume{0x23, 1, 2, 3, 0};
+        result = hub->deviceRequest(hub, resume, static_cast<void *>(nullptr), actual, 500);
+        if (result) {
+            IOLog("X1EUsbTouch: resume failed %x\n", result);
+            return;
+        }
+        IOSleep(25);
+        for (unsigned attempt = 0; attempt < 5; ++attempt) {
+            result = hub->deviceRequest(hub, state, data, actual, 200);
+            if (result || actual != 4 || !(data[0] & 4u)) break;
+            IOSleep(10);
+        }
+        IOLog("X1EUsbTouch: port3 resume 07.01 -> %02x.%02x change=%02x status=%x\n",
+              data[0], data[1], data[2], result);
+    }
+
+    bool isMonitorPort() const
+    {
+        IOService *port = getProvider();
+        if (!port || (usbProperty(port, "locationID") & 0xffffffu) != 0x130000u) return false;
+        for (IOService *node = port->getProvider(); node; node = node->getProvider())
+            if (displayHub(node)) return true;
+        return false;
+    }
+};
+
+static_assert(sizeof(IOUSBHostDevice) == 336u, "USB host device layout");
+OSDefineMetaClassAndStructors(X1EUsbTouchDevice, IOUSBHostDevice)
+
+class X1EUsbTouchNative : public IOHIDDevice {
+    OSDeclareDefaultStructors(X1EUsbTouchNative)
+
+public:
+    IOService *probe(IOService *provider, SInt32 *score) override
+    {
+        const auto *shared = x1ePlatformShared();
+        if (!shared || __atomic_load_n(&shared->displayTouchMode, __ATOMIC_ACQUIRE) != 2 ||
+            !OSDynamicCast(IOHIDInterface, provider) ||
+            usbProperty(provider, "VendorID") != 0x32d7 || usbProperty(provider, "ProductID") != 0x10 ||
+            usbProperty(provider, "PrimaryUsagePage") != 13 || usbProperty(provider, "PrimaryUsage") != 4 ||
+            usbProperty(provider, "MaxInputReportSize") != x1eusbTouch::kInputBytes)
+            return nullptr;
+
+        IOService *source = provider->getProvider();
+        if (!source || OSDynamicCast(X1EUsbTouchNative, source)) return nullptr;
+        OSObject *value = source->copyProperty(kIOHIDReportDescriptorKey);
+        auto *descriptor = OSDynamicCast(OSData, value);
+        const bool known = descriptor && x1eusbTouch::knownDescriptor(
+            static_cast<const uint8_t *>(descriptor->getBytesNoCopy()), descriptor->getLength());
+        OSSafeReleaseNULL(value);
+        if (!known) {
+            IOLog("X1EUsbTouch: unknown HID descriptor, passing through\n");
+            return nullptr;
+        }
+        for (IOService *node = source->getProvider(); node; node = node->getProvider()) {
+            auto *device = OSDynamicCast(X1EUsbTouchDevice, node);
+            if (!device) continue;
+            if (!device->isMonitorPort()) return nullptr;
+            for (unsigned attempt = 0; attempt < 30 && !device->isInactive() &&
+                 !device->getProperty("X1EUsbTouchMultitouch"); ++attempt)
+                IOSleep(1);
+            if (device->isInactive() || device->getProperty("X1EUsbTouchMultitouch") != kOSBooleanTrue) {
+                IOLog("X1EUsbTouch: mode not confirmed, passing through\n");
+                return nullptr;
+            }
+            fLocation = usbProperty(device, "locationID");
+            return IOHIDDevice::probe(provider, score);
+        }
+        return nullptr;
+    }
+
+    bool start(IOService *provider) override
+    {
+        auto *source = OSDynamicCast(IOHIDInterface, provider);
+        if (!source) return false;
+        fInputLock = IOLockAlloc();
+        if (!fInputLock) return false;
+        fReport = IOBufferMemoryDescriptor::withCapacity(x1etouch::kReportBytes, kIODirectionOutIn);
+        if (!fReport || !source->open(this, 0, input, this)) {
+            IOLog("X1EUsbTouch: native input open failed, passing through\n");
+            return false;
+        }
+        fSource = source;
+        setProperty("displayUUID", kExternalTouchUUID);
+        setProperty("DisplayIntegrated", kOSBooleanTrue);
+        setProperty("DigitizerCollectionDispatch", kOSBooleanTrue);
+        setProperty("HIDDefaultBehavior", "");
+        if (!IOHIDDevice::start(provider)) {
+            closeSource();
+            IOLog("X1EUsbTouch: native HID start failed, passing through\n");
+            return false;
+        }
+        __atomic_store_n(&fReady, true, __ATOMIC_RELEASE);
+        IOLog("X1EUsbTouch: native slots ready location=%08x uuid=%s\n", fLocation, kExternalTouchUUID);
+        return true;
+    }
+
+    bool willTerminate(IOService *provider, IOOptionBits options) override
+    {
+        closeSource();
+        return IOHIDDevice::willTerminate(provider, options);
+    }
+
+    void handleStop(IOService *provider) override
+    {
+        closeSource();
+        IOHIDDevice::handleStop(provider);
+    }
+
+    void free() override
+    {
+        OSSafeReleaseNULL(fReport);
+        if (fInputLock) IOLockFree(fInputLock);
+        IOHIDDevice::free();
+    }
+
+    IOReturn newReportDescriptor(IOMemoryDescriptor **descriptor) const override
+    {
+        const auto &native = x1eusbTouch::kDescriptor;
+        *descriptor = IOBufferMemoryDescriptor::withBytes(native.bytes, native.length, kIODirectionOutIn);
+        return *descriptor ? kIOReturnSuccess : kIOReturnNoMemory;
+    }
+
+    OSString *newTransportString() const override { return OSString::withCString("USB"); }
+    OSString *newProductString() const override { return OSString::withCString("ACDC Touch Input Device (native touch)"); }
+    OSNumber *newVendorIDNumber() const override { return OSNumber::withNumber(0x32d7u, 32); }
+    OSNumber *newProductIDNumber() const override { return OSNumber::withNumber(0x10u, 32); }
+    OSNumber *newLocationIDNumber() const override { return OSNumber::withNumber(fLocation, 32); }
+    OSNumber *newReportIntervalNumber() const override { return OSNumber::withNumber(1000u, 32); }
+
+    IOReturn getReport(IOMemoryDescriptor *report, IOHIDReportType type, IOOptionBits options) override
+    {
+        if (!report || type != kIOHIDReportTypeFeature || (options & 0xffu) != 2u) return kIOReturnUnsupported;
+        const uint8_t maximum[] = {2, x1etouch::kSlots};
+        if (report->getLength() < sizeof(maximum)) return kIOReturnOverrun;
+        return report->writeBytes(0, maximum, sizeof(maximum)) == sizeof(maximum) ? kIOReturnSuccess : kIOReturnIOError;
+    }
+
+#if X1E_USB_TOUCH_TEST
+    int labTap(int position)
+    {
+        static constexpr uint16_t points[][2] = {{61, 766}, {640, 400}, {1242, 520}};
+        if (position < 1 || position > 3) return EINVAL;
+        const uint16_t horizontal = points[position - 1][0] * 32767u / 1280u;
+        const uint16_t vertical = points[position - 1][1] * 32767u / 800u;
+        uint8_t bytes[x1eusbTouch::kInputBytes] = {x1eusbTouch::kInputId, 1, 0, uint8_t(horizontal),
+            uint8_t(horizontal >> 8), uint8_t(vertical), uint8_t(vertical >> 8)};
+        bytes[1 + x1eusbTouch::kCountOffset] = 1;
+        IOLockLock(fInputLock);
+        if (!__atomic_load_n(&fReady, __ATOMIC_ACQUIRE) || isInactive() || fLabActive ||
+            x1etouch::anyTouching(fRouter)) {
+            IOLockUnlock(fInputLock);
+            return EBUSY;
+        }
+        fLabActive = true;
+        AbsoluteTime now;
+        clock_get_uptime(&now);
+        bool success = route(bytes, sizeof(bytes), now);
+        IOLockUnlock(fInputLock);
+        IOSleep(45);
+        IOLockLock(fInputLock);
+        if (!fLabActive || !__atomic_load_n(&fReady, __ATOMIC_ACQUIRE)) {
+            IOLockUnlock(fInputLock);
+            return ECANCELED;
+        }
+        bytes[1] = 0;
+        clock_get_uptime(&now);
+        success = route(bytes, sizeof(bytes), now) && success;
+        fLabActive = false;
+        IOLockUnlock(fInputLock);
+        return success ? 0 : EIO;
+    }
+#endif
+
+private:
+    IOHIDInterface *fSource = nullptr;
+    IOBufferMemoryDescriptor *fReport = nullptr;
+    IOLock *fInputLock = nullptr;
+    uint32_t fLocation = 0;
+    bool fReady = false;
+#if X1E_USB_TOUCH_TEST
+    bool fLabActive = false;
+#endif
+    x1etouch::Router fRouter{};
+
+    void closeSource()
+    {
+        __atomic_store_n(&fReady, false, __ATOMIC_RELEASE);
+        IOHIDInterface *source = __atomic_exchange_n(&fSource, nullptr, __ATOMIC_ACQ_REL);
+        if (!source) return;
+        source->close(this);
+        IOLockLock(fInputLock);
+        if (x1etouch::anyTouching(fRouter)) {
+            x1etouch::Out output;
+            x1etouch::cancelAll(fRouter, output);
+            AbsoluteTime now;
+            clock_get_uptime(&now);
+            deliver(output, now);
+        }
+        IOLockUnlock(fInputLock);
+    }
+
+    static void input(OSObject *, AbsoluteTime timestamp, IOMemoryDescriptor *report, IOHIDReportType type,
+                      UInt32 reportId, void *context)
+    {
+        auto *device = static_cast<X1EUsbTouchNative *>(context);
+        if (type != kIOHIDReportTypeInput || reportId != x1eusbTouch::kInputId ||
+            !__atomic_load_n(&device->fReady, __ATOMIC_ACQUIRE)) return;
+        uint8_t bytes[x1eusbTouch::kInputBytes];
+        const auto length = report ? report->getLength() : 0;
+        const bool complete = length && length <= sizeof(bytes) && report->readBytes(0, bytes, length) == length;
+        IOLockLock(device->fInputLock);
+        if (__atomic_load_n(&device->fReady, __ATOMIC_ACQUIRE)) {
+#if X1E_USB_TOUCH_TEST
+            if (device->fLabActive) {
+                device->fLabActive = false;
+                x1etouch::Out cancel;
+                x1etouch::cancelAll(device->fRouter, cancel);
+                device->deliver(cancel, timestamp);
+            }
+#endif
+            device->route(bytes, complete ? unsigned(length) : 0, timestamp);
+        }
+        IOLockUnlock(device->fInputLock);
+    }
+
+    bool route(const uint8_t *bytes, unsigned length, AbsoluteTime timestamp)
+    {
+        const unsigned previous = fRouter.downs;
+        x1etouch::Out output;
+        const bool valid = x1eusbTouch::route(fRouter, bytes, length, x1eusbTouch::kInputId, output);
+        const bool sent = deliver(output, timestamp);
+        if (previous != fRouter.downs && (fRouter.downs <= 8 || !(fRouter.downs & 63)))
+            IOLog("X1EUsbTouch: native downs=%u ups=%u peak=%u bad=%u full=%u\n", fRouter.downs, fRouter.ups,
+                  fRouter.maxFingers, fRouter.badFrames, fRouter.full);
+        return valid && sent;
+    }
+
+    bool deliver(const x1etouch::Out &output, AbsoluteTime timestamp)
+    {
+        bool success = output.count != 0;
+        for (unsigned index = 0; index < output.count; ++index) {
+            bcopy(output.report[index], fReport->getBytesNoCopy(), x1etouch::kReportBytes);
+            fReport->setLength(x1etouch::kReportBytes);
+            if (handleReportWithTime(timestamp, fReport, kIOHIDReportTypeInput, 0) != kIOReturnSuccess)
+                success = false;
+        }
+        return success;
+    }
+};
+OSDefineMetaClassAndStructors(X1EUsbTouchNative, IOHIDDevice)
+
+#if X1E_USB_TOUCH_TEST
+static bool gUsbTouchTestRegistered = false;
+
+static int x1eUsbTouchTestSysctl(struct sysctl_oid *oidp, void *, int, struct sysctl_req *req)
+{
+    int position = 0;
+    const int error = sysctl_handle_int(oidp, &position, 0, req);
+    if (error || !req->newptr) return error;
+    auto *match = IOService::serviceMatching("X1EUsbTouchNative");
+    if (!match) return ENOMEM;
+    IOService *service = IOService::copyMatchingService(match);
+    match->release();
+    auto *device = OSDynamicCast(X1EUsbTouchNative, service);
+    const int result = device ? device->labTap(position) : ENODEV;
+    OSSafeReleaseNULL(service);
+    return result;
+}
+
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, x1e_usb_touch_test, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+                  nullptr, 0, x1eUsbTouchTestSysctl, "I", "Lab only: fixed external display tap (1-3)");
+#endif
+
 class X1EUsbXhci : public AppleUSBXHCI {
     OSDeclareDefaultStructors(X1EUsbXhci)
 
 public:
+    IOUSBHostDevice *opaque299_226219(unsigned int speed, unsigned short address, unsigned int flags) override
+    {
+        const auto *shared = x1ePlatformShared();
+        const int mode = shared ? __atomic_load_n(&shared->displayTouchMode, __ATOMIC_ACQUIRE) : 0;
+        if (speed == 1 && mode && hasDisplayHub()) {
+            if (auto *device = X1EUsbTouchDevice::create(this, speed, address)) return device;
+        }
+        return AppleUSBXHCI::opaque299_226219(speed, address, flags);
+    }
+
+    bool hasDisplayHub()
+    {
+        OSIterator *children = getChildIterator(gIOServicePlane);
+        if (!children) return false;
+        bool found = false;
+        while (auto *port = OSDynamicCast(IOService, children->getNextObject())) {
+            OSIterator *devices = port->getChildIterator(gIOServicePlane);
+            if (!devices) continue;
+            while (auto *device = OSDynamicCast(IOService, devices->getNextObject())) {
+                if (displayHub(device)) { found = true; break; }
+            }
+            devices->release();
+            if (found) break;
+        }
+        children->release();
+        return found;
+    }
+
     // Slot 292: desired power state = 3 (on)
     uint32_t XHCI_DESIRED_POWER() override { return 3; }
 
@@ -836,6 +1269,12 @@ void X1EUsbManager::diagThreadEntry(void *arg, wait_result_t)
     const char *tags[3] = { "t+8s", "t+25s", "t+60s" };
     for (int i = 0; i < 3; i++) {
         IOSleep(delaysSec[i] * 1000u);
+#if X1E_USB_TOUCH_TEST
+        if (!gUsbTouchTestRegistered) {
+            sysctl_register_oid(&sysctl__debug_x1e_usb_touch_test);
+            gUsbTouchTestRegistered = true;
+        }
+#endif
         self->logUsbDiagnostics(tags[i]);
     }
     self->release();
@@ -991,6 +1430,18 @@ bool X1EUsbManager::start(IOService *provider)
         return false;
 
     uint32_t enableHost = 1;
+    uint32_t touchMode = 0;
+    PE_parse_boot_argn("x1e-ets", &touchMode, sizeof(touchMode));
+    if (auto *shared = x1ePlatformSharedInit()) {
+        __atomic_store_n(&shared->displayTouchMode, touchMode <= 2u ? int(touchMode) : 0, __ATOMIC_RELEASE);
+        const char *classes[] = {"IOUSBHostDevice", "IOHIDDevice", "IOHIDEventService"};
+        for (const char *name : classes) {
+            if (auto *match = IOService::serviceMatching(name)) {
+                IOService::addMatchingNotification(gIOFirstPublishNotification, match, displayTouchPublished, this, nullptr);
+                match->release();
+            }
+        }
+    }
     uint32_t enableSmmu = 1;
     PE_parse_boot_argn("x1e-usb-host", &enableHost, sizeof(enableHost));
     PE_parse_boot_argn("x1e-usb-smmu", &enableSmmu, sizeof(enableSmmu));
@@ -1157,6 +1608,10 @@ kern_return_t x1e_usb_xhci_start(kmod_info_t *, void *)
 
 kern_return_t x1e_usb_xhci_stop(kmod_info_t *, void *)
 {
+#if X1E_USB_TOUCH_TEST
+    if (gUsbTouchTestRegistered)
+        sysctl_unregister_oid(&sysctl__debug_x1e_usb_touch_test);
+#endif
     return KERN_SUCCESS;
 }
 }

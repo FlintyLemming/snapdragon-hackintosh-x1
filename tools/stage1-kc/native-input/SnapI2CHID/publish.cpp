@@ -258,7 +258,10 @@ IOReturn SnapI2CHIDBus::gatedStop(OSObject *owner, void *, void *, void *, void 
     self->fKeyboard = nullptr;
     self->fPointer = nullptr;
     self->fTouchscreen = nullptr;
-    self->fMTNextCheck = ~0u;               /* M20: no registry walks or kicks while stopping */
+#if X1E_TRACKPAD_TEST
+    self->cancelTrackpadTest();
+#endif
+    self->fMTSchedule.nextCheckUs = ~0ull;
     self->fIrqActive = false;
     if (self->fIrqSlot >= 0) {
         X1EHidIrqManager::instance().unregisterPin(self->fIrqSlot);

@@ -473,6 +473,8 @@ compile_obj(net_src, net_obj)
 
 # stage 3.2: GENI I2C HID keyboard + Precision Touchpad / Apple Multitouch driver (MIT, adapted from SnapI2CHID)
 hid_flags = ["-I", str(hid_dir), "-I", str(hid_dir / "include"), "-Wno-sign-compare", "-Wno-missing-field-initializers"]
+if os.environ.get("X1E_TRACKPAD_TEST") == "1":
+    hid_flags.append("-DX1E_TRACKPAD_TEST=1")
 hid_objs = []
 hid_cpp_obj = hid_out / "SnapI2CHID.o"
 compile_obj(hid_dir / "SnapI2CHID.cpp", hid_cpp_obj, extra_flags=hid_flags + ["-DSNAP_I2C_HID_LATENCY=1"])
@@ -509,7 +511,17 @@ for cname in ("geni-i2c", "hid-rdesc", "i2c-hid", "hid-keyboard", "hid-pointer",
 
 # stage 3.3: Qualcomm X1E80100 DWC3 xHCI host controller bridge (AppleUSBXHCI 3-slot subclass + polled-IRQ nub)
 usb_obj = usb_out / "X1EUsbXhci.o"
-compile_obj(usb_src, usb_obj, extra_flags=["-I", str(usb_out)])
+usb_abi = (usb_out / "OriginalUsbXhciABI.h").read_text()
+device_slot = "virtual void opaque299_340410();"
+if usb_abi.count(device_slot) != 1:
+    raise SystemExit("Unrecognized AppleUSBXHCI device ABI")
+usb_abi = usb_abi.replace(device_slot,
+    "virtual IOUSBHostDevice *opaque299_226219(unsigned int, unsigned short, unsigned int);")
+(usb_out / "X1EUsbXhciABI.h").write_text(usb_abi)
+usb_flags = ["-I", str(usb_out), "-Wno-deprecated-declarations"]
+if os.environ.get("X1E_USB_TOUCH_TEST") == "1":
+    usb_flags.append("-DX1E_USB_TOUCH_TEST=1")
+compile_obj(usb_src, usb_obj, extra_flags=usb_flags)
 # Remap synthetic opaque<slot>_* and inherited IOService override symbols in X1EUsbXhci.o directly to real AppleUSBXHCI/AppleUSBHostController symbols
 abi_path = usb_src.parents[3] / "refs/lenzhang_UniXNU-xiaomipad8pro/data/usb-xhci/abi-26C5035r-mac17j.json"
 abi_data = json.loads(abi_path.read_text())
@@ -546,6 +558,7 @@ print(f"  remapped {len(redefs)} AppleUSBXHCI/AppleUSBHostController vtable symb
     "stop": "_x1e_usb_xhci_stop",
     "libraries": {
         "com.apple.driver.usb.AppleUSBXHCI": "1.2",
+        "com.apple.iokit.IOHIDFamily": "2.0.0",
         "com.apple.kpi.bsd": "18.0.0",
         "com.apple.kpi.iokit": "18.0.0",
         "com.apple.kpi.libkern": "18.0.0",
@@ -567,6 +580,19 @@ print(f"  remapped {len(redefs)} AppleUSBXHCI/AppleUSBHostController vtable symb
             "IOProviderClass": "X1EUsbXhciNub",
             "IOProbeScore": 1000
         },
+        "X1EUsbTouchNative": {
+            "CFBundleIdentifier": "com.x1e.driver.UsbXhci",
+            "IOClass": "X1EUsbTouchNative",
+            "IOProviderClass": "IOHIDInterface",
+            "IOPropertyMatch": {
+                "VendorID": 0x32d7,
+                "ProductID": 0x10,
+                "PrimaryUsagePage": 13,
+                "PrimaryUsage": 4,
+                "MaxInputReportSize": 64
+            },
+            "IOProbeScore": 100000
+        },
         "X1EGenericUSBHID": {
             "CFBundleIdentifier": "com.apple.driver.usb.IOUSBHostHIDDevice",
             "IOClass": "IOUSBHostHIDDevice",
@@ -575,13 +601,25 @@ print(f"  remapped {len(redefs)} AppleUSBXHCI/AppleUSBHostController vtable symb
             "IOProbeScore": 10000
         }
     },
-    "vtable": {
+    "vtable": [{
         "class": "X1EUsbXhci",
         "base": "AppleUSBXHCI",
         "base_kext": "com.apple.driver.usb.AppleUSBXHCI",
         "slots": 427,
         "ignore_slots": [16]
-    }
+    }, {
+        "class": "X1EUsbTouchDevice",
+        "base": "IOUSBHostDevice",
+        "base_kext": "com.apple.iokit.IOUSBHostFamily",
+        "slots": 420,
+        "ignore_slots": [16]
+    }, {
+        "class": "X1EUsbTouchNative",
+        "base": "IOHIDDevice",
+        "base_kext": "com.apple.iokit.IOHIDFamily",
+        "slots": 334,
+        "ignore_slots": [16]
+    }]
 }, indent=2) + "\n")
 
 # stage 4.1-4.3: Adreno X1-85 hardware probe & GMU/CP/SQE/ZAP bring-up
@@ -759,6 +797,7 @@ compile_obj(bt_dir / "X1EBluetooth.cpp", bt_cpp_obj, extra_flags=[f"-I{bt_dir}"]
         }
     }
 }, indent=2) + "\n")
+
 PY
 
 echo "==> [5/5] Assembling MH_FILESET Kernel Collection build/efi/kc-x1e.macho..."

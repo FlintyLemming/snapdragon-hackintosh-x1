@@ -44,6 +44,12 @@ struct X1EPlatformShared {
     volatile uint32_t wifiBtCoex2gActive;
     volatile uint32_t reservedCoex;
     void (*volatile wifiBtCoexNotifyFn)(uint32_t active);
+    volatile int displayTouchMode;
+    volatile uint32_t displayHubSeen;
+
+    // Stage N (CDSP NPU): DDR bandwidth floor & shared RSC/RPMh serialization
+    volatile uint32_t cdspActiveCount;
+    IOLock *rpmhLock;
 };
 
 static inline X1EPlatformShared *x1ePlatformShared()
@@ -88,6 +94,12 @@ static inline X1EPlatformShared *x1ePlatformSharedInit()
         return nullptr;
     p->scmLock = IOLockAlloc();
     if (!p->scmLock) {
+        IOFree(p, sizeof(X1EPlatformShared));
+        return nullptr;
+    }
+    p->rpmhLock = IOLockAlloc();
+    if (!p->rpmhLock) {
+        IOLockFree(p->scmLock);
         IOFree(p, sizeof(X1EPlatformShared));
         return nullptr;
     }
@@ -167,4 +179,27 @@ struct X1EScmLockGuard {
 
     X1EScmLockGuard(const X1EScmLockGuard &) = delete;
     X1EScmLockGuard &operator=(const X1EScmLockGuard &) = delete;
+};
+
+struct X1ERpmhLockGuard {
+    X1EPlatformShared *shared = nullptr;
+    IOLock *locked = nullptr;
+
+    explicit X1ERpmhLockGuard(uint32_t waitMs = 300u)
+    {
+        shared = x1ePlatformSharedWait(waitMs);
+        if (shared && shared->rpmhLock) {
+            IOLockLock(shared->rpmhLock);
+            locked = shared->rpmhLock;
+        }
+    }
+
+    ~X1ERpmhLockGuard()
+    {
+        if (locked)
+            IOLockUnlock(locked);
+    }
+
+    X1ERpmhLockGuard(const X1ERpmhLockGuard &) = delete;
+    X1ERpmhLockGuard &operator=(const X1ERpmhLockGuard &) = delete;
 };

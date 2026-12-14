@@ -22,6 +22,9 @@ IOReturn x1eGpuMapClientPages(uint64_t iova, IOMemoryDescriptor *md, uint64_t by
                               bool writeback, uint32_t shareability, bool readOnly = false);
 IOReturn x1eGpuRemapClientPagesNonCoherent(uint64_t iova, IOMemoryDescriptor *md, uint64_t bytes);
 void     x1eGpuUnmapClientPages(uint64_t iova, uint64_t bytes);
+void     x1eGpuUnmapClientPagesDeferred(uint64_t iova, uint64_t bytes,
+                                        IOMemoryDescriptor *md, bool readOnly);
+void     x1eGpuFlushPendingTlb();
 IOReturn x1eGpuSubmitIbs(const uint64_t *iovas, const uint32_t *dwords,
                          uint32_t count, uint64_t *outFence,
                          uint64_t queueId = 0ULL, int32_t effPriority = -1,
@@ -89,15 +92,23 @@ bool     x1eGpuGet2mPages();
 void     x1eGpuSet2mPages(bool enable);
 struct X1EGpuTlbStats {
     bool     tlbVaEnabled;
+    bool     tlbBatchEnabled;
     uint64_t tlbAllCount;
     uint64_t tlbVaCalls;
     uint64_t tlbVaPages;
     uint64_t tlbSyncPolls;
     uint64_t tlbSyncMaxPolls;
+    uint64_t batchFlushes;
+    uint64_t batchDrained;
+    uint64_t batchOverlapFlushes;
+    uint32_t pendingCount;
+    uint64_t pendingBytes;
 };
 void     x1eGpuGetTlbStats(X1EGpuTlbStats *out);
 bool     x1eGpuGetTlbVa();
 void     x1eGpuSetTlbVa(bool enable);
+bool     x1eGpuGetTlbBatch();
+void     x1eGpuSetTlbBatch(bool enable);
 bool     x1eGpuGetLlcc();
 void     x1eGpuSetLlcc(bool enable);
 void     x1eGpuReadScacheRegs(uint32_t *outCntl0, uint32_t *outCntl1);

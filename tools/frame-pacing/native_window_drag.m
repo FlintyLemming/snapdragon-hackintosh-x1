@@ -49,6 +49,7 @@ static const char *syncModeName(DragSyncMode mode) {
 @property (nonatomic, assign) BOOL updateLabel;
 @property (nonatomic, assign) double hz;
 @property (nonatomic, assign) double linkHz;
+@property (nonatomic, strong) NSScreen *targetScreen;
 @property (nonatomic, assign) double seconds;
 @property (nonatomic, assign) uint64_t startNs;
 @property (nonatomic, assign) uint64_t frames;
@@ -103,7 +104,7 @@ static CVReturn cvDisplayLinkCallback(CVDisplayLinkRef displayLink,
     atomic_init(&_callbacks, 0ULL);
     atomic_init(&_droppedCb, 0ULL);
 
-    NSScreen *screen = [NSScreen mainScreen];
+    NSScreen *screen = self.targetScreen ?: [NSScreen mainScreen];
     NSRect vf = screen ? screen.visibleFrame : NSMakeRect(0, 0, 1472, 920);
     CGFloat w = 640.0, h = 480.0;
     if (vf.size.width < w + 80.0) w = vf.size.width * 0.5;
@@ -267,6 +268,7 @@ static CVReturn cvDisplayLinkCallback(CVDisplayLinkRef displayLink,
 int main(int argc, const char *argv[]) {
     DragSyncMode syncMode = SyncModeCVDisplayLink;
     BOOL updateLabel = YES;
+    BOOL external = NO;
     double hz = 90.0;
     double seconds = 20.0;
     for (int i = 1; i < argc; i++) {
@@ -283,6 +285,8 @@ int main(int argc, const char *argv[]) {
                 fprintf(stderr, "unknown --sync mode: %s\n", m);
                 return 2;
             }
+        } else if (strcmp(argv[i], "--external") == 0) {
+            external = YES;
         } else if (strcmp(argv[i], "--no-label-update") == 0) {
             updateLabel = NO;
         }
@@ -291,6 +295,18 @@ int main(int argc, const char *argv[]) {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
         DragBenchController *ctrl = [[DragBenchController alloc] init];
+        if (external) {
+            for (NSScreen *screen in NSScreen.screens) {
+                CGDirectDisplayID display = [screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
+                if (CGDisplayIsBuiltin(display) || CGDisplayIsInMirrorSet(display) ||
+                    !CGDisplayIsActive(display)) continue;
+                ctrl.targetScreen = screen;
+                printf("external id=%u name=%s bounds=%s\n", display, screen.localizedName.UTF8String,
+                       NSStringFromRect(screen.frame).UTF8String);
+                break;
+            }
+            if (!ctrl.targetScreen) return 3;
+        }
         [ctrl startWithSyncMode:syncMode hz:hz seconds:seconds updateLabel:updateLabel];
         [NSApp run];
     }
