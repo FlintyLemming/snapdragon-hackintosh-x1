@@ -49,7 +49,24 @@
    *Address = 0;
    Map = NULL;
    Capacity = 0;
-@@ -575,6 +580,29 @@
+@@ -572,9 +577,46 @@
+     if (RunBytes > BestBytes) { BestBytes = RunBytes; BestStart = Descriptor->PhysicalStart; }
+     Candidate = ALIGN_VALUE (Descriptor->PhysicalStart, BLOCK_SIZE) + (Kernel->Base & (BLOCK_SIZE - 1));
+     if ((Candidate < Descriptor->PhysicalStart) || (End < Candidate) || (End - Candidate < WindowSize)) { continue; }
++    // XNU 0035 adopts memory below gPhysBase. Leave 256 MiB for DXE and
++    // retain the kernel's in-block offset when aligning the window down.
++    if ((WindowSize == DARWIN_WINDOW_FLOOR) && (RunBytes >= WindowSize + 0x20000000ULL)) {
++      UINT64 Bias = Kernel->Base & (BLOCK_SIZE - 1);
++      UINT64 Limit = End - 0x10000000ULL - WindowSize;
++      UINT64 High = ((Limit - Bias) & ~((UINT64)BLOCK_SIZE - 1)) + Bias;
++      if (High > Candidate) {
++        Status = gBS->AllocatePages (AllocateAddress, EfiLoaderCode, EFI_SIZE_TO_PAGES (WindowSize), &High);
++        if (!EFI_ERROR (Status)) {
++          *Address = High;
++          break;
++        }
++      }
++    }
      Status = gBS->AllocatePages (AllocateAddress, EfiLoaderCode, EFI_SIZE_TO_PAGES (WindowSize), &Candidate);
      if (!EFI_ERROR (Status)) { *Address = Candidate; break; }
    }
@@ -79,7 +96,7 @@
    if (EFI_ERROR (Status)) {
      CHAR16 Line[96];
      UINTN  Row = 1;
-@@ -958,7 +986,7 @@
+@@ -958,7 +1000,7 @@
    if (EFI_ERROR (Status)) { goto Fail; }
    RamdiskBytes = ALIGN_VALUE (KeepPacked ? Request->RamdiskSize : RamdiskExpandedSize, EFI_PAGE_SIZE);
    if (ExcludedOffset == MAX_UINTN) {
