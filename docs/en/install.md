@@ -109,7 +109,7 @@ Follow DroidVM's `REPO-LAYOUT.md` for these two steps:
 | Build environment | `scripts/setup-env.py toolchain`, `x12377`, `sources` | `toolchains/`, `out/x12377/`, `out/k27/xnu` |
 | Apple kernelcache | `scripts/product.py inputs` with DroidVM's own `configs/macos-27.2-26B123.json` | `out/kc/kc27.bin` |
 
-- **The Apple kexts in the KC come from the 27.2 (26B123) `kernelcache.release.vma2`**, not from 27.3. DroidVM has no 27.3 product config; every release the maintainer published is the combination "27.2 kexts + 27.3 (26C60) system disk" (measured). 27.3 only appears in the system disk and the trust cache (4.2 and step 6).
+- The default `legacy` build pairs 27.2 (26B123) vma2 drivers with the 27.3 system disk. The experimental `26C60` profile uses matching 27.3 drivers. `26C60-control` uses the 27.2 drivers for comparison.
 - DroidVM has no license, so this project does not ship any of its code or patches. The maintainer's local changes to it are host tweaks only: the distribution's LLVM path, no Darling / AppleClang, and `-Wno-unused-but-set-global` for newer clang. Which Apple kexts the KC keeps (`tools/stage1-kc/kc-keep-x1e.txt`) and the `__BOOTDATA` segment layout are handled by `build-kc-x1e.sh` itself, so DroidVM's `kc-keep.txt` and `kc27-layout.py` need no changes.
 
 ### 4.2 System disk (made on an Apple Silicon Mac)
@@ -223,6 +223,22 @@ tools/build-trustcache.py --ipsw UniversalMac_27.3_26C60_Restore.ipsw
 
 > The build scripts refuse to run while a hosted `xnu.ko` is loaded, so a heavy build can't freeze the host.
 
+### 6.1 Optional 26C60 kernel and drivers
+
+After preparing dependencies and the source tree, substitute the following for the default KC build. For an existing tree, back up local edits and recreate it with `FORCE=1 tools/stage1-kernel/prepare-tree.sh` to apply 0040–0042. Extract `kernelcache.release.vma2` from your 27.3 IPSW, decompress the LZFSE payload inside IM4P and save it as `build/26C60/kc-26C60-vma2.bin`. The build checks its SHA-256. For camera support, first export `X1E_CAMERA_LINUX` pointing to a local Linux v7.3.8 source root. The build reads two hardware register specifications and generates tables in the build directory.
+
+```bash
+profile=26C60
+tools/build-trustcache.py --ipsw UniversalMac_27.3_26C60_Restore.ipsw --out "build/xnu-x1e/$profile/efi/kc-x1e.macho.trustcache"
+X1E_KC_PROFILE="$profile" tools/stage1-kc/build-kc-x1e.sh
+```
+
+For the control, set `profile` to `26C60-control` and repeat both commands with the input from step 4.1. Each profile writes to `build/xnu-x1e/<profile>/efi/`. Back up as in step 2 and use `sudo tools/deploy-esp.sh --kc-profile 26C60` in step 7 to select the experimental build. To roll back, boot Linux and use the default command with a prepared `legacy` build. The first hardware boot had an unexpected reset. See [measurements](benchmarks.md).
+
+- **Battery**. For charge limits, place `tools/macos/x1e-smc-boot.sh` in `/usr/local/libexec/` and `com.x1e.smc-enable.plist` in `/Library/LaunchDaemons/`, both owned by `root:wheel`. After reboot check `system_profiler SPPowerDataType`. For optional battery history and CPU monitoring, `x1e-powerlog.sh` supports `status`, `enable`, `disable` and `guard 300 60`.
+- **Camera**. Append `x1e-camera=3` to the chosen boot entry. Run `bash tools/stage5-camera/build-macos.sh` for local preview and `bash tools/stage5-camera/cmio/build.sh` for the extension and installer. System camera access requires signing and approval in System Settings. Hardware measurements used a development signing environment. Activation under default settings remains unverified.
+- **NPU experiments**. Both 26C60 profiles include the CDSP driver. Run `bash tools/cdsp-npu/build.sh` on Linux with Hexagon LLVM and on an arm64 Mac for the respective components in `build/cdsp-npu/`. Runtime requires local CDSP firmware, the DSP module, the RPC library and a signed `x1e-aned`. `ane_system/install-aned.sh` switches system services and `rollback-aned.sh` reverts the switch.
+
 ## 7. Deploy and boot
 
 ```bash
@@ -254,6 +270,9 @@ The first boot prints a lot of verbose logging; that's expected. To boot macOS a
 | **Audio HAL / video acceleration** | On a Mac, run `tools/stage1-kc/native-audio/hal/build-hal-on-mac.sh` and `tools/stage1-kc/native-video/daemon/build-daemon-on-mac.sh` |
 
 ## 9. Recovery and troubleshooting
+
+- **Photos quits on launch ([community measurement #5](https://github.com/sqlsec/Snapdragon-Hackintosh/issues/5))**. For `unsupported extended range format`, temporarily switch the internal display from Color LCD to sRGB IEC61966-2.1, launch Photos and decline window restoration. This affects wide gamut in other apps. Select the previous profile to undo it. `tools/stage4-native-metal/probes/layer_formats.m` compares P3 and setter results for formats 80, 552 and 554.
+- **Other boards ([porting discussion #7](https://github.com/sqlsec/Snapdragon-Hackintosh/issues/7))**. Run `python3 tools/board-info.py` on Linux for board, CPU topology, NVMe controller and panel modes. The current ADT assumes the 12 cores, three clusters and DRAM layout of the 83ED. X1P-42-100 needs porting work.
 
 - **macOS hangs or the screen stays black**: hold the power button to switch off. The next power-on follows your normal BootOrder back to Windows or Linux.
 - **Read the kernel log from the last boot**: the macOS drivers write their log into a 512 KiB ring at the end of the iSC partition. From Linux:

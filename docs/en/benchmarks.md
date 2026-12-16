@@ -14,10 +14,21 @@ Test machine: Lenovo Yoga Slim 7x 83ED, X1E-78-100, 32 GB LPDDR5X-8448, on AC po
 | --- | ---: | ---: | ---: |
 | CPU single-core | **2,219** | 2,119 | — |
 | CPU multi-core | **16,025** | 14,967 | 12,404 |
-| GPU Metal | **20,619** | — | — |
-| GPU OpenCL | **15,427** | 15,910 | — |
+| GPU Metal | **20,999** | — | — |
+| GPU OpenCL | **15,984** | 15,910 | — |
 
-The CPU scores are from 2026-12-12; the GPU scores are from NativeAdrenoMetalV2 `v59` on 2026-12-14 (one run each, 0 validation failures). In the same `v59` session, after hours of load, the CPU scored 2,163 / 15,619; treat that as the hot-machine reference. OpenCL reaches 97.0% of Qualcomm's own Win11 driver on the same machine. Windows has no direct counterpart to the Metal test; against the same GPU's median Geekbench GPU score on Win11 (15,905), Metal is about 1.3×.
+CPU results were measured on December 12. GPU scores are individual best runs from December 14. Metal used 5.52f. OpenCL used 5.52j with batching off and the camera briefly active, scoring about 0.5% above Windows on the same laptop.
+
+<a id="dec16"></a>
+
+### Hardware results from December 16
+
+These measurements come from several builds on the 32 GB Yoga Slim 7x 83ED.
+
+- **Compatibility kernel**. Build 5.57 used XNU 12377.121.6 with Darwin 27.3.0 compatibility and 26C60 drivers. One reset after the first boot remains unexplained. The same build reached the desktop on retry, all 94 loaded entries matched the KC and 21/21 pixel checks passed. On 5.59 both Live Text samples matched the then current reference in six runs each.
+- **Battery**. After a cold boot on 5.55d, health read Normal, maximum capacity was visible and `powerd` restored the 80% stop and 75% resume thresholds. With PowerLog enabled and SMC polling disabled, `PerfPowerServices` averaged 0.013% CPU over 301 seconds and battery records appeared. The 24-hour chart and repeated lid sleep cycles await verification.
+- **Camera**. A real scene yielded 294 frames in 10 seconds. The CMIO extension delivered frames to Photo Booth and FaceTime. In two shutter cycles in Photo Booth on 5.52k the sensor powered down, the light went off and the stream went black. Reopening restored capture. Call quality and image quality await verification.
+- **Hexagon**. The `cr_td` detection stage took 53.7 ms. After AIR metadata caching, warm median Live Text times on two images were 837 / 818 ms. Moving `cj_v3` W450 and W1000 to the NPU brought these to 832 / 816 ms. Both outputs differed from the reference and still had recognition errors. The Live Text times cover the entire mixed pipeline.
 
 ### Microbenchmarks and smoothness
 

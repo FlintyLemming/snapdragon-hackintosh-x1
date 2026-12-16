@@ -34,7 +34,7 @@ Snapdragon Hackintosh runs macOS 27 **directly on a Snapdragon X Elite laptop**,
 Stock Insyde UEFI → UniXNU boot menu → DarwinBoot → XNU (EL1, Gunyah at EL2) + native drivers
 ```
 
-The kernel is Apple's open-source xnu-12377 plus this project's patches. The CPU, GPU, display, NVMe, USB, input, Wi-Fi, Bluetooth, audio, battery and video codecs are driven by kexts written for this project. They are linked into a Kernel Collection together with the kexts that ship with macOS 27.3.
+The kernel is based on Apple's open-source XNU 12377.121.6. The default `legacy` build pairs 27.2 (26B123) vma2 drivers with the 27.3 system disk. The experimental `26C60` profile uses matching 27.3 drivers. `26C60-control` uses the 27.2 drivers for comparison. [Hardware results from December 16](docs/en/benchmarks.md#dec16)
 
 ## Benchmarks (Geekbench 7 best results, same Yoga Slim 7x 32 GB)
 
@@ -42,8 +42,8 @@ The kernel is Apple's open-source xnu-12377 plus this project's patches. The CPU
 | --- | ---: | ---: | ---: |
 | CPU single-core | **2,219** | 2,119 | +4.7% |
 | CPU multi-core | **16,025** | 14,967 | +7.1% |
-| GPU Metal | **20,619** | — | ≈ 1.3× the Win11 GPU score |
-| GPU OpenCL | **15,427** | 15,910 | 97.0% |
+| GPU Metal | **20,999** | — | ≈ 1.3× the Win11 GPU score |
+| GPU OpenCL | **15,984** | 15,910 | 100.5% |
 
 Smoothness: dragging a frosted-glass window over the Safari start page averages **90.02 FPS**, with a 1% low of 87.58 FPS and 0% of frames over 16 ms. With Maps and Photos launching at the same time, the drag still averages **86.35 FPS**. GPU memory bandwidth is **97 GB/s** and CPU memory bandwidth is **115 GB/s** (on par with Win11). See [Benchmarks](docs/en/benchmarks.md) for the method and the optimization history.
 
@@ -61,7 +61,9 @@ Smoothness: dragging a frosted-glass window over the Safari start page averages 
 | Bluetooth | ✅ | Headphones, mice and other peripherals |
 | AirDrop | ✅ | Fast two-way transfers with Macs |
 | Speakers / microphone | ✅ | Four speakers, built-in mic recording |
-| Battery | ✅ | Charge level, charging state, cycle count |
+| Battery | ✅ | Charge, cycles, health, maximum capacity and PowerLog records. The 80% charge limit returned after a cold boot |
+| OV02C10 front camera | ✅ | Optional driver and CMIO extension. Photo Booth and FaceTime received frames. The shutter controls sensor power |
+| Hexagon NPU | 🔧 | Live Text detection and some Chinese recognition. Mixed execution, with some characters still misread |
 | 4K video hardware acceleration | ✅ | H.264 / HEVC encode and decode, VP9 / AV1 decode |
 | External display (USB-C DP) | ✅ | All 3 USB-C ports, up to 2560×1600 144 Hz; mirror or extend, 60 / 120 / 144 Hz switching, 10 HiDPI scales |
 | Single-cable touch monitor | ✅ | One USB-C cable carries picture, touch and USB; touch mapped to the external display, up to 10 fingers (tested with a CYS 2560×1600 touch monitor) |
@@ -91,7 +93,7 @@ The full walkthrough is in the **[install guide](docs/en/install.md)**. In short
 | Path | Contents |
 | --- | --- |
 | [patches/xnu-x1e/](patches/xnu-x1e/) | xnu-12377 kernel patches (SMP, console, PSCI, memory layout, macOS 27 compatibility, sleep, …) |
-| [patches/efi/](patches/efi/) | DarwinBoot patches (30 GiB memory window, EBS diagnostics) |
+| [patches/efi/](patches/efi/) | DarwinBoot patches (8 GiB memory window, EBS diagnostics) |
 | [patches/drivers/](patches/drivers/) | Upstream driver patches (16 CPUs, RTC clock, the full Ath12kWifi changes) |
 | [tools/stage1-kc/](tools/stage1-kc/) | **Native kext sources** and the Kernel Collection build |
 | [tools/stage1-kernel/](tools/stage1-kernel/) | XNU kernel build and Apple Device Tree (ADT) generator |

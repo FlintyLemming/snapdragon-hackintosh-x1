@@ -34,7 +34,7 @@ Snapdragon Hackintosh 让 macOS 27 **直接跑在骁龙 X Elite 笔记本上**�
 原厂 Insyde UEFI → UniXNU 引导菜单 → DarwinBoot → XNU（EL1，Gunyah 在 EL2）+ 原生驱动
 ```
 
-内核用 Apple 开源的 xnu-12377 加上本项目的补丁编译。CPU、GPU、显示、NVMe、USB、输入、Wi-Fi、蓝牙、音频、电池、视频编解码都由本项目编写的 kext 驱动，并与 macOS 27.3 自带的 kext 一起链接成 Kernel Collection。
+内核基于 Apple 开源的 XNU 12377.121.6。默认 `legacy` 使用 27.2（26B123）vma2 驱动搭配 27.3 系统盘。实验配置 `26C60` 使用同版 27.3 驱动，`26C60-control` 用 27.2 驱动做对照。 [12 月 16 日实机进展](docs/zh-CN/benchmarks.md#dec16)
 
 ## 跑分（Geekbench 7 历史最高，同一台 Yoga Slim 7x 32 GB）
 
@@ -42,8 +42,8 @@ Snapdragon Hackintosh 让 macOS 27 **直接跑在骁龙 X Elite 笔记本上**�
 | --- | ---: | ---: | ---: |
 | CPU 单核 | **2,219** | 2,119 | +4.7% |
 | CPU 多核 | **16,025** | 14,967 | +7.1% |
-| GPU Metal | **20,619** | — | 约为同机 Win11 GPU 得分的 1.3 倍 |
-| GPU OpenCL | **15,427** | 15,910 | 97.0% |
+| GPU Metal | **20,999** | — | 约为同机 Win11 GPU 得分的 1.3 倍 |
+| GPU OpenCL | **15,984** | 15,910 | 100.5% |
 
 流畅度：在 Safari 起始页拖动带毛玻璃效果的窗口，平均 **90.02 FPS**，1% low 87.58 FPS，0% 的帧超过 16 ms。同时启动地图和照片时拖窗平均 **86.35 FPS**。GPU 显存带宽 **97 GB/s**，CPU 内存带宽 **115 GB/s**（与 Win11 持平）。测试方法和逐版本优化见[跑分与优化](docs/zh-CN/benchmarks.md)。
 
@@ -61,7 +61,9 @@ Snapdragon Hackintosh 让 macOS 27 **直接跑在骁龙 X Elite 笔记本上**�
 | 蓝牙 | ✅ | 耳机、鼠标等外设 |
 | 隔空投送 | ✅ | 与 Mac 双向高速传输 |
 | 扬声器 / 麦克风 | ✅ | 四扬声器外放，内置麦克风录音 |
-| 电池 | ✅ | 电量、充电状态、循环次数 |
+| 电池 | ✅ | 电量、循环、健康度、最大容量和 PowerLog 记录。冷启动后恢复 80% 充电上限 |
+| OV02C10 前置摄像头 | ✅ | 可选驱动和 CMIO 扩展，Photo Booth 与 FaceTime 取流，物理开关控制传感器供电 |
+| Hexagon NPU | 🔧 | 实况文本检测及部分中文识别，混合执行，仍有错字 |
 | 4K 视频硬件加速 | ✅ | H.264 / HEVC 硬编硬解，VP9 / AV1 硬解 |
 | 外接显示器（USB-C DP） | ✅ | 3 个 USB-C 口都能输出，最高 2560×1600 144 Hz；镜像或扩展桌面，60 / 120 / 144 Hz 切换，10 档 HiDPI |
 | 一线通触控显示器 | ✅ | 一根 USB-C 线同时传画面、触控和 USB，触控绑定外屏，最多 10 指（实测 CYS 2560×1600 触控屏） |
@@ -91,7 +93,7 @@ Snapdragon Hackintosh 让 macOS 27 **直接跑在骁龙 X Elite 笔记本上**�
 | 路径 | 内容 |
 | --- | --- |
 | [patches/xnu-x1e/](patches/xnu-x1e/) | xnu-12377 内核补丁（SMP、控制台、PSCI、内存布局、macOS 27 适配、睡眠等） |
-| [patches/efi/](patches/efi/) | DarwinBoot 补丁（30 GiB 内存窗口、EBS 诊断） |
+| [patches/efi/](patches/efi/) | DarwinBoot 补丁（8 GiB 内存窗口、EBS 诊断） |
 | [patches/drivers/](patches/drivers/) | 上游驱动补丁（16 CPU、RTC 时钟、Ath12kWifi 完整改动） |
 | [tools/stage1-kc/](tools/stage1-kc/) | **原生 kext 源码**与 Kernel Collection 构建脚本 |
 | [tools/stage1-kernel/](tools/stage1-kernel/) | XNU 内核构建、Apple 设备树（ADT）生成 |

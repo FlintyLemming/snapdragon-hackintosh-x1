@@ -109,7 +109,7 @@ git clone https://github.com/Droid-VM/macOS-DroidVM.git ~/Documents/Github/xnuli
 | 构建环境 | `scripts/setup-env.py toolchain`、`x12377`、`sources` | `toolchains/`、`out/x12377/`、`out/k27/xnu` |
 | Apple 内核缓存 | `scripts/product.py inputs`，用 DroidVM 自带的 `configs/macos-27.2-26B123.json` | `out/kc/kc27.bin` |
 
-- **KC 里的 Apple kext 来自 27.2（26B123）的 `kernelcache.release.vma2`**，不是 27.3。DroidVM 没有 27.3 的产品配置；维护者发布的每个版本都是“27.2 kext + 27.3（26C60）系统盘”这个组合（实测）。27.3 只出现在系统盘和信任缓存里（4.2 与第 6 步）。
+- 默认 `legacy` 使用 27.2（26B123）vma2 驱动搭配 27.3 系统盘。实验配置 `26C60` 使用同版 27.3 驱动，`26C60-control` 用 27.2 驱动做对照。
 - DroidVM 仓库没有许可证，本项目不分发它的代码或补丁。维护者机器上对它的本地改动只是宿主环境适配：改用发行版自带 LLVM 的路径、不装 Darling / AppleClang、给较新的 clang 加 `-Wno-unused-but-set-global`。KC 保留哪些 Apple kext（`tools/stage1-kc/kc-keep-x1e.txt`）和 `__BOOTDATA` 段布局由 `build-kc-x1e.sh` 自己处理，不需要改 DroidVM 的 `kc-keep.txt` 或 `kc27-layout.py`。
 
 ### 4.2 系统盘（在 Apple Silicon Mac 上制作）
@@ -211,6 +211,22 @@ tools/build-trustcache.py --ipsw UniversalMac_27.3_26C60_Restore.ipsw
 
 > 构建脚本检测到 hosted `xnu.ko` 正在运行时会拒绝编译，防止把宿主机卡死。
 
+### 6.1 可选的 26C60 内核与驱动
+
+完成依赖和源码树准备后，以下步骤可替换默认 KC 构建。旧源码树需先备份本地改动，再用 `FORCE=1 tools/stage1-kernel/prepare-tree.sh` 重建，确保打入 0040–0042。从自备 27.3 IPSW 解出 `kernelcache.release.vma2`，解开 IM4P 内的 LZFSE 数据，存为 `build/26C60/kc-26C60-vma2.bin`。构建时校验 SHA-256。需要相机时，先把 `X1E_CAMERA_LINUX` 导出为本地 Linux v7.3.8 源码根目录，构建脚本只读取两组硬件寄存器规格，在构建目录生成表。
+
+```bash
+profile=26C60
+tools/build-trustcache.py --ipsw UniversalMac_27.3_26C60_Restore.ipsw --out "build/xnu-x1e/$profile/efi/kc-x1e.macho.trustcache"
+X1E_KC_PROFILE="$profile" tools/stage1-kc/build-kc-x1e.sh
+```
+
+`26C60-control` 对照组使用步骤 4.1 的输入。将 `profile` 改为该值，重新生成配套信任缓存并构建。各组产物分别位于 `build/xnu-x1e/<profile>/efi/`。部署前按步骤 2 备份，在步骤 7 用 `sudo tools/deploy-esp.sh --kc-profile 26C60` 选择实验组。回退时从 Linux 用默认命令部署已备好的 `legacy` 套件。首次上机曾意外复位，详见[实测记录](benchmarks.md)。
+
+- **电池**。充电上限需将 `tools/macos/x1e-smc-boot.sh` 放到 `/usr/local/libexec/`，配套的 `com.x1e.smc-enable.plist` 放到 `/Library/LaunchDaemons/`，两者归 `root:wheel`。重启后检查 `system_profiler SPPowerDataType`。`x1e-powerlog.sh` 提供 `status`、`enable`、`disable`、`guard 300 60`，用于可选的历史记录和 CPU 监测。
+- **摄像头**。在所选启动项追加 `x1e-camera=3`。用 `bash tools/stage5-camera/build-macos.sh` 构建本地预览，`bash tools/stage5-camera/cmio/build.sh` 构建扩展和安装器。系统相机需另行签名并在系统设置中批准。实测用的是开发签名环境，默认设置下的激活待验。
+- **NPU 实验**。两种 26C60 配置都包含 CDSP 驱动。在带 Hexagon 后端的 Linux LLVM 环境和 arm64 Mac 上分别运行 `bash tools/cdsp-npu/build.sh`，产物位于 `build/cdsp-npu/`。运行时另需本机 CDSP 固件、DSP 模块、RPC 库及签名的 `x1e-aned`。`ane_system/install-aned.sh` 会切换系统服务，配套回退脚本为 `rollback-aned.sh`。
+
 ## 7. 部署并启动
 
 ```bash
@@ -242,6 +258,9 @@ sudo tools/deploy-esp.sh
 | **音频 HAL / 视频硬件加速** | 在 Mac 上分别运行 `tools/stage1-kc/native-audio/hal/build-hal-on-mac.sh` 和 `tools/stage1-kc/native-video/daemon/build-daemon-on-mac.sh` |
 
 ## 9. 恢复与排错
+
+- **“照片”启动退出（[社区实测 #5](https://github.com/sqlsec/Snapdragon-Hackintosh/issues/5)）**。若日志出现 `unsupported extended range format`，可将内屏颜色描述文件从 Color LCD 临时切为 sRGB IEC61966-2.1，再打开“照片”，遇到恢复提示选“不重新打开”。这会影响其他应用的广色域显示，选回原描述文件即可撤销。可用 `tools/stage4-native-metal/probes/layer_formats.m` 对比 P3 和 80、552、554 三种格式的设置结果。
+- **其他机型（[移植讨论 #7](https://github.com/sqlsec/Snapdragon-Hackintosh/issues/7)）**。在 Linux 下运行 `python3 tools/board-info.py` 读取板型、CPU 拓扑、NVMe 控制器和内屏模式。当前 ADT 固定为 83ED 的 12 核三簇和 DRAM 布局，X1P-42-100 待适配。
 
 - **macOS 卡住或黑屏**：长按电源键关机，再开机就会按原来的 BootOrder 回到 Windows 或 Linux。
 - **查看上一次启动的内核日志**：macOS 的驱动会把日志写到 iSC 分区尾部的 512 KiB 环形缓冲区。回到 Linux 后执行：
