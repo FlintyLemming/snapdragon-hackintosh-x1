@@ -37,3 +37,6 @@
 0037-x1e-export-per-cpu-load-ticks.patch
 0038-x1e-s2idle-system-sleep.patch
 0039-x1e-necp-signing-id-without-appid.patch
+0040-x1e-ane-user-chip-id.patch
+0041-x1e-26c60-launch-constraints.patch
+0042-x1e-enable-config-volfs.patch

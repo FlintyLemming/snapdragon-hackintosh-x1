@@ -41,6 +41,7 @@
 #include "X1EYogaEC.h"
 #include "X1EAdspSurvey.h"
 #include "X1EBattery.h"
+#include "X1EAppleSmc.h"
 #include "X1EQrtrProbe.h"
 #include "X1ESensors.h"
 #include "X1EAmbientLight.h"
@@ -73,6 +74,7 @@ extern "C" volatile int32_t x1e_gpu_thermal_max_opp;
 #include <IOKit/IOWorkLoop.h>
 #include <IOKit/pwr_mgt/RootDomain.h>
 #include <kern/clock.h>
+#include <kern/task.h>
 #include <mach/thread_policy.h>
 #include <libkern/c++/OSArray.h>
 #include <libkern/c++/OSDictionary.h>
@@ -83,6 +85,8 @@ extern "C" volatile int32_t x1e_gpu_thermal_max_opp;
 #include <sys/errno.h>
 #include <sys/sysctl.h>
 #include <kern/thread_call.h>
+
+extern "C" void proc_selfname(char *, int);
 
 // R1 cursor knobs, live from user space (root): sysctl debug.x1e_cursor_model / debug.x1e_cursor_test; boot-args
 // x1e-cursor-model / x1e-cursor-test set their start values.
@@ -171,14 +175,39 @@ extern "C" task_t kernel_task;
 extern "C" vm_offset_t ml_io_map(vm_offset_t, vm_size_t);   // machine_routines.h declares it to the kernel's own files only
 static inline void linux64_fb_update(const void *) { __builtin_arm_dsb(0xf); }
 
-// macOS 27's offsets. The addresses in these comments are those of the 26.5 collection where each was first found; k27/TODO.md
+// Verified against vma2 AppleParavirtDisplay and IOMobileFramebufferLegacy in 26C60.
+// The swap request's surface array and queue links moved by different amounts.
+#ifdef X1E_IOMFB_26C60
+static constexpr size_t kCurrentSwap = 8192;
+static constexpr size_t kSwapQueueFirst = 8200;
+static constexpr size_t kSwapQueueLast = 8208;
+static constexpr size_t kDisplayWidth = 8624;
+static constexpr size_t kDisplayHeight = 8628;
+static constexpr size_t kOnScreenSwapID = 8636;
+static constexpr size_t kSystemPowerState = 8652;
+static constexpr size_t kAPIPowerState = 8656;
+static constexpr size_t kHardwarePowered = 8660;
+static constexpr size_t kSwapInfoHeld = 9114;
+static constexpr size_t kSwapLayers = 1144;
+static constexpr size_t kSwapDropReasons = 1164;
+static constexpr size_t kSwapInfoA = 1072;
+static constexpr size_t kSwapInfoB = 1136;
+static constexpr size_t kSwapRequestID = 1140;
+static constexpr size_t kSwapMainSurface = 3336;
+static constexpr size_t kSwapNext = 4040;
+static constexpr size_t kSwapPrev = 4048;
+static constexpr size_t kSwapRecordID = 216;
+static constexpr size_t kBrightnessOffsetDelta = 96;
+#else
+// macOS 27.2 offsets. The addresses in these comments are those of the 26.5 collection where each was first found; k27/TODO.md
 // names the same instruction of the same function in 27's.
-// IOMobileFramebufferLegacy (instance 0x1dd8)
+// IOMobileFramebufferLegacy (instance 0x1de0)
 static constexpr size_t kCurrentSwap = 6720;       // the swap being programmed (swap_begin_gated 0x...dba5c, clean_queue_gated)
 static constexpr size_t kSwapQueueFirst = 6728;    // TAILQ head of the pending swaps
 static constexpr size_t kSwapQueueLast = 6736;     // its tqh_last
 static constexpr size_t kDisplayWidth = 7152;      // display_width() / display_height() (set_digital_out_mode block 0x...d6a60)
 static constexpr size_t kDisplayHeight = 7156;
+static constexpr size_t kOnScreenSwapID = 7164;
 static constexpr size_t kSystemPowerState = 7180;  // u32: setPowerState's state (do_power_state_change_action_gated, request type 0)
 static constexpr size_t kAPIPowerState = 7184;     // u32: setAPIPowerState's state (power_state_change_interrupt, request type 1)
 static constexpr size_t kHardwarePowered = 7188;   // u32: the display is powered ("PowerStates-Cntr" in swap_wait_gated's report); with
@@ -186,17 +215,33 @@ static constexpr size_t kHardwarePowered = 7188;   // u32: the display is powere
 static constexpr size_t kSwapInfoHeld = 7634;      // u16: swap info notifications are held (notify_swap_done_gated 0x...d9430)
 // +264, which AppleParavirtDisplay's notify_swap_done_gated reads as the swap info's time (0x...d93f0), is the family's last VBL
 // time (note_vbl_ISR). It is no longer written here: the swap's completion time is fSwapDoneTime.
-// IOMobileFramebuffer (instance 144): set before power management in AppleParavirtDisplay's start_hardware block (0x...d8e90)
-static constexpr size_t kHardwareStarted = 140;
 // IOMFBSwapIORequest
 static constexpr size_t kSwapLayers = 984;         // bit 0: main surface, bit 1: cursor surface (program_hardware_gated 0x...db858)
 static constexpr size_t kSwapDropReasons = 1004;    // programmed when nothing but bit 3 is set, else dropped (swap_begin_gated 0x...dbac0)
 static constexpr size_t kSwapInfoA = 912;         // swap info words 3 and 4 (notify_swap_done_gated 0x...d93f4)
 static constexpr size_t kSwapInfoB = 976;
+static constexpr size_t kSwapRequestID = 980;
 static constexpr size_t kSwapMainSurface = 2944;   // layer i's surface at + 8 * i
-static constexpr unsigned kSwapLayerCount = 4;
 static constexpr size_t kSwapNext = 3384;          // TAILQ entry of the queue
 static constexpr size_t kSwapPrev = 3392;
+static constexpr size_t kSwapRecordID = 152;
+static constexpr size_t kBrightnessOffsetDelta = 0;
+#endif
+// Shared by both displays. Keeping the LUT outside XnuDisplay saves 1 KiB per
+// instance, so the larger 26C60 base still fits the 16 KiB typed allocator.
+struct Xr10Table {
+    uint8_t bytes[1024] = {};
+    constexpr Xr10Table() {
+        for (unsigned value = 385; value < 894; ++value)
+            bytes[value] = static_cast<uint8_t>((value - 384) / 2);
+        for (unsigned value = 894; value < 1024; ++value)
+            bytes[value] = 255;
+    }
+};
+static constexpr Xr10Table kXr10ToByte{};
+
+static constexpr size_t kHardwareStarted = 140;
+static constexpr unsigned kSwapLayerCount = 4;
 // IOMFBNotifyRequest
 static constexpr size_t kNotifyAsyncReference = 24;   // OSAsyncReference64 of the user client (do_swap_info_notify_gated 0x...d9370)
 static constexpr size_t kNotifyMask = 120;            // which swap info words the client wants; bit 31: as 32-bit halves
@@ -590,7 +635,6 @@ private:
     uint8_t *fHalfToByte;     // 'RGhA' surfaces: the 8-bit value of each half float >> 2 (a channel), clamped to [0, 1]
     uint16_t *fRow;           // one 'RGhA' row
     uint32_t *fLine;          // one converted row, written to the scanout at once (it is write-combined)
-    uint8_t fXr10ToByte[1024];   // 'b3a8' surfaces: the 8-bit value of each 10-bit extended-range channel, clamped to [0, 1]
     uint64_t fRowBytes;
     uint8_t *fScanout;
     uint8_t *fShadow = nullptr;
@@ -2520,9 +2564,9 @@ static IOMemoryMap *gX1EBattIpccMap = nullptr;
 static volatile uint8_t *gX1EBattIpccBase = nullptr;
 static QcomGlink gX1EGlink = {};
 static QcomGlinkChannel *gX1EPmicChan = nullptr;
-static uint8_t gX1EPmicRxStorage[4 * 2048] __attribute__((aligned(8)));
+static uint8_t *gX1EPmicRxStorage = nullptr;
 static QcomGlinkChannel *gX1EAudioChan = nullptr;
-static uint8_t gX1EAudioRxStorage[16 * 512] __attribute__((aligned(8)));
+static uint8_t *gX1EAudioRxStorage = nullptr;
 static QcomGlinkChannel *gX1EQrtrChan = nullptr;
 static uint8_t *gX1EQrtrRxStorage = nullptr;
 static x1e_qrtr::State gX1EQrtrState = {};
@@ -2664,12 +2708,155 @@ void x1eAudioGlinkPoll()
 }
 static bool gX1EPmicUp = false;
 static uint32_t gX1EBattPollTicks = 0u;
-static x1e_batt::BattSnapshot gX1EBattSnap = {};
+static x1e_batt::BattSnapshot gX1EBattSnap = {
+    .timeToEmptySec = x1e_batt::kUnknownTime,
+    .timeToFullSec = x1e_batt::kUnknownTime,
+    .desiredStop = 100u,
+    .desiredResume = 95u,
+    .appliedStop = 100u,
+    .appliedResume = 95u,
+};
 static x1e_batt::TypecPanSnap *gX1ETypecPan = nullptr;
 static int32_t gX1ETypecPanEnable = 0;
 static bool gX1EUcsiDeferred = false;
 static AppleSmartBattery *gX1ESmartBattery = nullptr;
+static AppleSmartBatteryPack *gX1ESmartBatteryPack = nullptr;
+static AppleSmartBatteryBank *gX1ESmartBatteryBank = nullptr;
+static int32_t gX1EBattPackEnabled = 1;
+static AppleSMC *gX1EAppleSmc = nullptr;
+static int32_t gX1ESmcEnabled = 0;
+static uint8_t gX1EChlsFlags = 0u;
 static thread_call_t gX1EBattCall = nullptr;
+static uint64_t gX1EBattNextInfo = 0;
+static uint64_t gX1EBattNextStatus = 0;
+static uint64_t gX1EBattNextTime = 0;
+static uint64_t gX1EBattNextLimit = 0;
+static bool gX1EBattNotifSent = false;
+static bool gX1EBattNeedInfo = true;
+static bool gX1EBattNeedStatus = true;
+static bool gX1EBattNeedTime = true;
+static bool gX1EBattNeedLimit = true;
+static volatile int32_t gX1EBattWakeReapply = 0;
+
+struct X1EBattSetEntry {
+    uint32_t sequence;
+    uint32_t value;
+    IOReturn result;
+    char process[32];
+};
+static X1EBattSetEntry gX1EBattSetLog[8] = {};
+static uint32_t gX1EBattSetSequence = 0u;
+
+static void x1eBattScheduleSeconds(uint64_t &deadline, uint32_t seconds)
+{
+    clock_interval_to_deadline(seconds, NSEC_PER_SEC, &deadline);
+}
+
+static void x1eBattInvalidateTelemetryLocked()
+{
+    if (gX1EBattSnap.desiredStop < 55u || gX1EBattSnap.desiredStop > 100u) {
+        gX1EBattSnap.desiredStop = 100u;
+        gX1EBattSnap.desiredResume = 95u;
+        gX1EBattSnap.appliedStop = 100u;
+        gX1EBattSnap.appliedResume = 95u;
+    }
+    gX1EBattSnap.infoValid = false;
+    gX1EBattSnap.statusValid = false;
+    gX1EBattSnap.timeToEmptyValid = false;
+    gX1EBattSnap.timeToFullValid = false;
+    gX1EBattSnap.timeToEmptySec = x1e_batt::kUnknownTime;
+    gX1EBattSnap.timeToFullSec = x1e_batt::kUnknownTime;
+    gX1EBattSnap.appliedStop = 100u;
+    gX1EBattSnap.appliedResume = 95u;
+    gX1EBattSnap.limitHeld = false;
+    gX1EBattNotifSent = false;
+    gX1EBattNeedInfo = true;
+    gX1EBattNeedStatus = true;
+    gX1EBattNeedTime = true;
+    gX1EBattNeedLimit = true;
+    gX1EBattNextInfo = 0;
+    gX1EBattNextStatus = 0;
+    gX1EBattNextTime = 0;
+    gX1EBattNextLimit = 0;
+    gX1EBattSnap.limitPending = true;
+}
+
+static void x1eBattDecodeString(char *destination, size_t destinationSize,
+                                const char *source, size_t sourceSize)
+{
+    if (!destination || destinationSize == 0u) return;
+    destination[0] = '\0';
+    if (!source || sourceSize == 0u) return;
+    size_t length = static_cast<uint8_t>(source[0]);
+    if (length > sourceSize - 1u) length = sourceSize - 1u;
+    if (length > destinationSize - 1u) length = destinationSize - 1u;
+    if (length) memcpy(destination, source + 1u, length);
+    destination[length] = '\0';
+}
+
+static void x1eBattRecordSetLocked(uint32_t value, IOReturn result, const char *process)
+{
+    X1EBattSetEntry &entry = gX1EBattSetLog[gX1EBattSetSequence % 8u];
+    entry.sequence = ++gX1EBattSetSequence;
+    entry.value = value;
+    entry.result = result;
+    strlcpy(entry.process, (process && process[0]) ? process : "unknown", sizeof(entry.process));
+
+    if (!gX1ESmartBattery) return;
+    char buffer[768] = {};
+    size_t used = 0u;
+    const uint32_t count = gX1EBattSetSequence < 8u ? gX1EBattSetSequence : 8u;
+    const uint32_t first = gX1EBattSetSequence - count;
+    for (uint32_t i = 0; i < count && used < sizeof(buffer); ++i) {
+        const X1EBattSetEntry &item = gX1EBattSetLog[(first + i) % 8u];
+        const int written = snprintf(buffer + used, sizeof(buffer) - used, "%s#%u %s=%u rc=0x%x",
+                                     used ? "; " : "", item.sequence, item.process, item.value, item.result);
+        if (written < 0) break;
+        used += static_cast<size_t>(written) < sizeof(buffer) - used
+            ? static_cast<size_t>(written) : sizeof(buffer) - used - 1u;
+    }
+    gX1ESmartBattery->setProperty("X1EBattSetLog", buffer);
+}
+
+static IOReturn x1eBattSetDesiredLimitLocked(uint32_t stop, uint32_t resume)
+{
+    if (stop < 55u || stop > 100u || resume < 50u || resume > 95u || resume >= stop)
+        return kIOReturnBadArgument;
+    gX1EBattSnap.desiredStop = stop;
+    gX1EBattSnap.desiredResume = resume;
+    gX1EBattSnap.limitPending = true;
+    gX1EBattNeedLimit = true;
+    gX1EBattNextLimit = 0;
+    return kIOReturnSuccess;
+}
+
+IOReturn AppleSmartBattery::setProperties(OSObject *properties)
+{
+    OSDictionary *dictionary = OSDynamicCast(OSDictionary, properties);
+    OSNumber *number = dictionary ? OSDynamicCast(OSNumber, dictionary->getObject("ShipChargeLimitData")) : nullptr;
+    if (!dictionary || dictionary->getCount() != 1u || !number)
+        return kIOReturnUnsupported;
+    if (IOUserClient::clientHasPrivilege((void *)current_task(), kIOClientPrivilegeAdministrator) != kIOReturnSuccess)
+        return kIOReturnNotPrivileged;
+
+    const uint32_t value = number->unsigned32BitValue();
+    uint32_t stop = 80u;
+    if (value == 0u) stop = 100u;
+    else if (value >= 50u && value <= 99u) stop = value;
+    const uint32_t resume = stop > 55u ? stop - 5u : 50u;
+    char process[32] = {};
+    proc_selfname(process, sizeof(process));
+
+    if (!gX1EBattLock) gX1EBattLock = IOLockAlloc();
+    if (!gX1EBattLock) return kIOReturnNoMemory;
+    IOLockLock(gX1EBattLock);
+    const IOReturn result = x1eBattSetDesiredLimitLocked(stop, resume);
+    x1eBattRecordSetLocked(value, result, process);
+    IOLockUnlock(gX1EBattLock);
+    IOLog("X1EBattery: setProperties caller=%s ShipChargeLimitData=%u -> %u/%u rc=0x%x\n",
+          process[0] ? process : "unknown", value, stop, resume, result);
+    return result;
+}
 
 static inline x1e_batt::TypecPanSnap *x1eTypecState()
 {
@@ -2696,6 +2883,7 @@ static void x1eGlinkKick(void *)
 static void x1ePmicStateCb(void *, QcomGlinkChannel *, int up)
 {
     gX1EPmicUp = (up != 0);
+    x1eBattInvalidateTelemetryLocked();
     if (auto *pan = __atomic_load_n(&gX1ETypecPan, __ATOMIC_ACQUIRE)) {
         pan->enableSent = false;
         pan->pendingAckMask = 0;
@@ -2706,6 +2894,56 @@ static void x1ePmicStateCb(void *, QcomGlinkChannel *, int up)
             clock_interval_to_deadline(15, NSEC_PER_SEC, &pan->panRestartDeadline);
     }
     IOLog("X1EBattery: PMIC_RTR_ADSP_APPS channel %s\n", gX1EPmicUp ? "UP" : "DOWN");
+}
+
+static void x1eBattPublishServicesLocked()
+{
+    if (!gX1EBattSnap.infoValid || !gX1EBattSnap.statusValid || !gX1EDisplay)
+        return;
+    if (!gX1ESmartBattery) {
+        gX1ESmartBattery = OSTypeAlloc(AppleSmartBattery);
+        if (gX1ESmartBattery) {
+            if (gX1ESmartBattery->init() && gX1ESmartBattery->attach(gX1EDisplay)) {
+                gX1ESmartBattery->registerService();
+                IOLog("X1EBattery: published AppleSmartBattery (IOPMPowerSource)\n");
+            } else {
+                gX1ESmartBattery->release();
+                gX1ESmartBattery = nullptr;
+            }
+        }
+    }
+    if (!gX1ESmartBattery) return;
+
+    gX1ESmartBattery->publishSnapshot(gX1EBattSnap);
+    if (__atomic_load_n(&gX1EBattPackEnabled, __ATOMIC_ACQUIRE) != 0 && !gX1ESmartBatteryPack) {
+        gX1ESmartBatteryPack = OSTypeAlloc(AppleSmartBatteryPack);
+        if (gX1ESmartBatteryPack) {
+            if (gX1ESmartBatteryPack->init() && gX1ESmartBatteryPack->attach(gX1ESmartBattery)) {
+                gX1ESmartBatteryPack->registerService();
+                IOLog("X1EBattery: published AppleSmartBatteryPack ID=0\n");
+            } else {
+                gX1ESmartBatteryPack->release();
+                gX1ESmartBatteryPack = nullptr;
+            }
+        }
+    }
+    if (gX1ESmartBatteryPack) {
+        gX1ESmartBatteryPack->publishSnapshot(gX1EBattSnap);
+        if (!gX1ESmartBatteryBank) {
+            gX1ESmartBatteryBank = OSTypeAlloc(AppleSmartBatteryBank);
+            if (gX1ESmartBatteryBank) {
+                if (gX1ESmartBatteryBank->init() && gX1ESmartBatteryBank->attach(gX1ESmartBatteryPack)) {
+                    gX1ESmartBatteryBank->registerService();
+                    IOLog("X1EBattery: published AppleSmartBatteryBank[0]\n");
+                } else {
+                    gX1ESmartBatteryBank->release();
+                    gX1ESmartBatteryBank = nullptr;
+                }
+            }
+        }
+        if (gX1ESmartBatteryBank)
+            gX1ESmartBatteryBank->publishSnapshot(gX1EBattSnap);
+    }
 }
 
 static void x1ePmicRecvCb(void *, QcomGlinkChannel *, const uint8_t *data, uint32_t len)
@@ -2794,7 +3032,26 @@ static void x1ePmicRecvCb(void *, QcomGlinkChannel *, const uint8_t *data, uint3
     const uint8_t *payload = data + sizeof(hdr);
     uint32_t plen = len - (uint32_t)sizeof(hdr);
 
-    if (hdr.opcode == x1e_batt::kOpBatInfo && plen >= sizeof(x1e_batt::BattInfoPayload)) {
+    bool publish = false;
+    if (hdr.opcode == x1e_batt::kOpReqNotif) {
+        gX1EBattSnap.notificationAckCount++;
+    } else if (hdr.opcode == x1e_batt::kOpNotif && plen == sizeof(uint32_t)) {
+        uint32_t notification = 0u;
+        memcpy(&notification, payload, sizeof(notification));
+        notification &= 0xFFu;
+        gX1EBattSnap.notificationCount++;
+        if (notification == x1e_batt::kNotifBatInfo) {
+            gX1EBattSnap.infoValid = false;
+            gX1EBattNeedInfo = true;
+        }
+        if (notification == x1e_batt::kNotifBatStatus ||
+            notification == x1e_batt::kNotifBatInfo ||
+            notification == x1e_batt::kNotifChargeState) {
+            gX1EBattNeedStatus = true;
+            gX1EBattNeedTime = true;
+        }
+    } else if (hdr.opcode == x1e_batt::kOpBatInfo &&
+               (plen == sizeof(x1e_batt::BattInfoPayload) || plen == sizeof(x1e_batt::BattInfoPayload) + 4u)) {
         x1e_batt::BattInfoPayload info;
         memcpy(&info, payload, sizeof(info));
         gX1EBattSnap.infoValid = true;
@@ -2804,7 +3061,35 @@ static void x1ePmicRecvCb(void *, QcomGlinkChannel *, const uint8_t *data, uint3
         gX1EBattSnap.fullCap = info.last_full_capacity;
         gX1EBattSnap.designMv = info.design_voltage;
         gX1EBattSnap.cycleCount = info.cycle_count;
-    } else if (hdr.opcode == x1e_batt::kOpBatStatus && plen >= sizeof(x1e_batt::BattStatusPayload)) {
+        x1eBattDecodeString(gX1EBattSnap.model, sizeof(gX1EBattSnap.model), info.model_number, sizeof(info.model_number));
+        x1eBattDecodeString(gX1EBattSnap.serialNumber, sizeof(gX1EBattSnap.serialNumber), info.serial_number, sizeof(info.serial_number));
+        x1eBattDecodeString(gX1EBattSnap.batteryType, sizeof(gX1EBattSnap.batteryType), info.battery_type, sizeof(info.battery_type));
+        x1eBattDecodeString(gX1EBattSnap.manufacturer, sizeof(gX1EBattSnap.manufacturer), info.oem_info, sizeof(info.oem_info));
+        x1eBattDecodeString(gX1EBattSnap.uid, sizeof(gX1EBattSnap.uid), info.uid, sizeof(info.uid));
+        memcpy(gX1EBattSnap.chemistry, info.battery_chemistry, sizeof(info.battery_chemistry));
+        gX1EBattSnap.chemistry[sizeof(info.battery_chemistry)] = '\0';
+        gX1EBattSnap.manufactureDay = info.day;
+        gX1EBattSnap.manufactureMonth = info.month;
+        gX1EBattSnap.manufactureYear = info.year;
+        if (info.year >= 1980u && info.year <= 2107u && info.month >= 1u && info.month <= 12u &&
+            info.day >= 1u && info.day <= 31u) {
+            gX1EBattSnap.manufactureDate = static_cast<uint16_t>(((info.year - 1980u) << 9u) |
+                (static_cast<uint16_t>(info.month) << 5u) | info.day);
+        } else {
+            gX1EBattSnap.manufactureDate = 0u;
+        }
+        snprintf(gX1EBattSnap.stableSerial, sizeof(gX1EBattSnap.stableSerial), "%s-%s-%04u%02u%02u",
+                 gX1EBattSnap.model[0] ? gX1EBattSnap.model : "X1E",
+                 gX1EBattSnap.serialNumber[0] ? gX1EBattSnap.serialNumber :
+                    (gX1EBattSnap.uid[0] ? gX1EBattSnap.uid : "BATTERY"),
+                 gX1EBattSnap.manufactureYear, gX1EBattSnap.manufactureMonth, gX1EBattSnap.manufactureDay);
+        gX1EBattNeedInfo = false;
+        x1eBattScheduleSeconds(gX1EBattNextInfo, 60u);
+        publish = true;
+    } else if (hdr.opcode == x1e_batt::kOpBatInfo) {
+        gX1EBattSnap.invalidInfoCount++;
+        IOLog("X1EBattery: rejected BAT_INFO payload length %u (expected 724 or 728)\n", plen);
+    } else if (hdr.opcode == x1e_batt::kOpBatStatus && plen == sizeof(x1e_batt::BattStatusPayload)) {
         x1e_batt::BattStatusPayload st;
         memcpy(&st, payload, sizeof(st));
         gX1EBattSnap.statusValid = true;
@@ -2841,35 +3126,55 @@ static void x1ePmicRecvCb(void *, QcomGlinkChannel *, const uint8_t *data, uint3
         gX1EBattSnap.charging = chg;
         gX1EBattSnap.full = ext && !chg && !disch && (pct >= 98);
         gX1EBattSnap.amperageMa = ma;
-
-        if (!gX1ESmartBattery && gX1EDisplay) {
-            gX1ESmartBattery = OSTypeAlloc(AppleSmartBattery);
-            if (gX1ESmartBattery) {
-                if (gX1ESmartBattery->init() && gX1ESmartBattery->attach(gX1EDisplay)) {
-                    gX1ESmartBattery->registerService();
-                    IOLog("X1EBattery: published AppleSmartBattery (IOPMPowerSource)\n");
-                } else {
-                    gX1ESmartBattery->release();
-                    gX1ESmartBattery = nullptr;
-                }
-            }
+        gX1EBattSnap.limitHeld = ext && pct >= static_cast<int>(gX1EBattSnap.appliedStop) && !chg && !disch;
+        gX1EBattNeedStatus = false;
+        x1eBattScheduleSeconds(gX1EBattNextStatus, 5u);
+        publish = true;
+    } else if ((hdr.opcode == x1e_batt::kOpDischargeTime || hdr.opcode == x1e_batt::kOpChargeTime) &&
+               plen == sizeof(uint32_t)) {
+        uint32_t seconds = x1e_batt::kUnknownTime;
+        memcpy(&seconds, payload, sizeof(seconds));
+        if (hdr.opcode == x1e_batt::kOpDischargeTime) {
+            gX1EBattSnap.timeToEmptySec = seconds;
+            gX1EBattSnap.timeToEmptyValid = seconds != x1e_batt::kUnknownTime;
+        } else {
+            gX1EBattSnap.timeToFullSec = seconds;
+            gX1EBattSnap.timeToFullValid = seconds != x1e_batt::kUnknownTime;
         }
-        if (gX1ESmartBattery) {
-            gX1ESmartBattery->publishSnapshot(gX1EBattSnap);
-        }
+        gX1EBattSnap.timeRxCount++;
+        publish = true;
+    } else if (hdr.opcode == x1e_batt::kOpChargeLimit && plen >= sizeof(uint32_t)) {
+        gX1EBattSnap.appliedStop = gX1EBattSnap.desiredStop;
+        gX1EBattSnap.appliedResume = gX1EBattSnap.desiredResume;
+        gX1EBattSnap.limitPending = false;
+        gX1EBattSnap.limitAckCount++;
+        gX1EBattNeedLimit = false;
+        x1eBattScheduleSeconds(gX1EBattNextLimit, 600u);
+        publish = true;
     }
+    if (publish)
+        x1eBattPublishServicesLocked();
 }
 
 static void x1eBattPublishIoreg()
 {
     if (!gX1EDisplay) return;
-    char buf[384];
+    char buf[768];
     snprintf(buf, sizeof(buf),
-        "up=%d pct=%d%% ext=%d chg=%d mV=%u mA=%d cap=%u/%u(des=%u,u=%u) cyc=%u src=%u st=0x%x/0x%x rx=%u(i=%u,s=%u)",
+        "up=%d pct=%d%% ext=%d chg=%d mV=%u mA=%d cap=%u/%u(des=%u,u=%u) cyc=%u ser=%s "
+        "tte/ttf=%u/%u notif=%u/%u badInfo=%u lim=%u/%u ack=%u pending=%d held=%d "
+        "src=%u st=0x%x/0x%x rx=%u(i=%u,s=%u,t=%u)",
         gX1EPmicUp ? 1 : 0, gX1EBattSnap.percent, gX1EBattSnap.external ? 1 : 0, gX1EBattSnap.charging ? 1 : 0,
         gX1EBattSnap.voltageMv, gX1EBattSnap.amperageMa, gX1EBattSnap.curCap, gX1EBattSnap.fullCap,
-        gX1EBattSnap.designCap, gX1EBattSnap.powerUnit, gX1EBattSnap.cycleCount, gX1EBattSnap.chgSource,
-        gX1EBattSnap.batState, gX1EBattSnap.powerState, gX1EBattSnap.rxCount, gX1EBattSnap.infoRxCount, gX1EBattSnap.statusRxCount);
+        gX1EBattSnap.designCap, gX1EBattSnap.powerUnit, gX1EBattSnap.cycleCount,
+        gX1EBattSnap.stableSerial[0] ? gX1EBattSnap.stableSerial : "-",
+        gX1EBattSnap.timeToEmptyValid ? gX1EBattSnap.timeToEmptySec : x1e_batt::kUnknownTime,
+        gX1EBattSnap.timeToFullValid ? gX1EBattSnap.timeToFullSec : x1e_batt::kUnknownTime,
+        gX1EBattSnap.notificationCount, gX1EBattSnap.notificationAckCount, gX1EBattSnap.invalidInfoCount,
+        gX1EBattSnap.desiredStop, gX1EBattSnap.desiredResume, gX1EBattSnap.limitAckCount,
+        gX1EBattSnap.limitPending ? 1 : 0, gX1EBattSnap.limitHeld ? 1 : 0,
+        gX1EBattSnap.chgSource, gX1EBattSnap.batState, gX1EBattSnap.powerState,
+        gX1EBattSnap.rxCount, gX1EBattSnap.infoRxCount, gX1EBattSnap.statusRxCount, gX1EBattSnap.timeRxCount);
     gX1EDisplay->setProperty("X1EBattery", buf);
 
     char gbuf[384];
@@ -2968,12 +3273,62 @@ static void x1eBattPollStepLocked()
 
     if (gX1EPmicUp && gX1EPmicChan) {
         gX1EBattPollTicks++;
-        if (!gX1EBattSnap.infoValid) {
+        const uint64_t now = mach_absolute_time();
+        if (__atomic_exchange_n(&gX1EBattWakeReapply, 0, __ATOMIC_ACQ_REL) != 0) {
+            gX1EBattNeedInfo = true;
+            gX1EBattNeedStatus = true;
+            gX1EBattNeedTime = true;
+            gX1EBattNeedLimit = true;
+        }
+        if (!gX1EBattNotifSent) {
+            x1e_batt::BattNotificationReq req = {
+                { x1e_batt::kOwnerBattmgr, x1e_batt::kTypeNotify, x1e_batt::kOpReqNotif }, 0u, 0u, 0u, 0u
+            };
+            if (qcom_glink_send(&gX1EGlink, gX1EPmicChan, &req, sizeof(req)) == QcomGlinkOk)
+                gX1EBattNotifSent = true;
+        }
+        if (gX1EBattNeedInfo || !gX1EBattNextInfo || now >= gX1EBattNextInfo) {
             x1e_batt::BattUpdateReq req = { { x1e_batt::kOwnerBattmgr, x1e_batt::kTypeReqResp, x1e_batt::kOpBatInfo }, 0u };
-            (void)qcom_glink_send(&gX1EGlink, gX1EPmicChan, &req, sizeof(req));
-        } else if (!gX1EBattSnap.statusValid || (gX1EBattPollTicks % 25u) == 0u) {
+            if (qcom_glink_send(&gX1EGlink, gX1EPmicChan, &req, sizeof(req)) == QcomGlinkOk) {
+                gX1EBattNeedInfo = false;
+                x1eBattScheduleSeconds(gX1EBattNextInfo, 5u);
+            }
+        }
+        if (gX1EBattNeedStatus || !gX1EBattNextStatus || now >= gX1EBattNextStatus) {
             x1e_batt::BattUpdateReq req = { { x1e_batt::kOwnerBattmgr, x1e_batt::kTypeReqResp, x1e_batt::kOpBatStatus }, 0u };
-            (void)qcom_glink_send(&gX1EGlink, gX1EPmicChan, &req, sizeof(req));
+            if (qcom_glink_send(&gX1EGlink, gX1EPmicChan, &req, sizeof(req)) == QcomGlinkOk) {
+                gX1EBattNeedStatus = false;
+                x1eBattScheduleSeconds(gX1EBattNextStatus, 5u);
+            }
+        }
+        if (gX1EBattNeedTime || !gX1EBattNextTime || now >= gX1EBattNextTime) {
+            x1e_batt::BattTimeReq discharge = {
+                { x1e_batt::kOwnerBattmgr, x1e_batt::kTypeReqResp, x1e_batt::kOpDischargeTime }, 0u, 0u, 0u
+            };
+            x1e_batt::BattTimeReq charge = {
+                { x1e_batt::kOwnerBattmgr, x1e_batt::kTypeReqResp, x1e_batt::kOpChargeTime }, 0u, 100u, 0u
+            };
+            const bool dischargeSent = qcom_glink_send(&gX1EGlink, gX1EPmicChan, &discharge, sizeof(discharge)) == QcomGlinkOk;
+            const bool chargeSent = qcom_glink_send(&gX1EGlink, gX1EPmicChan, &charge, sizeof(charge)) == QcomGlinkOk;
+            if (dischargeSent && chargeSent) {
+                gX1EBattNeedTime = false;
+                x1eBattScheduleSeconds(gX1EBattNextTime, 30u);
+            }
+        }
+        if (gX1EBattNeedLimit || !gX1EBattNextLimit || now >= gX1EBattNextLimit) {
+            const uint32_t stop = gX1EBattSnap.desiredStop;
+            const uint32_t resume = gX1EBattSnap.desiredResume;
+            if (stop >= 55u && stop <= 100u && resume >= 50u && resume < stop) {
+                x1e_batt::BattChargeLimitReq req = {
+                    { x1e_batt::kOwnerBattmgr, x1e_batt::kTypeReqResp, x1e_batt::kOpChargeLimit },
+                    1u, stop, stop - resume
+                };
+                if (qcom_glink_send(&gX1EGlink, gX1EPmicChan, &req, sizeof(req)) == QcomGlinkOk) {
+                    gX1EBattNeedLimit = false;
+                    gX1EBattSnap.limitPending = true;
+                    x1eBattScheduleSeconds(gX1EBattNextLimit, 5u);
+                }
+            }
         }
         for (int i = 0; i < 8; ++i) {
             if (qcom_glink_poll(&gX1EGlink) <= 0) break;
@@ -3091,6 +3446,13 @@ static int x1eBattStartLocked()
     QcomGlinkFifo rxFifo = { &desc[3], &desc[2], gRx.found ? (smem + gRx.offset) : nullptr, gRx.found ? gRx.size : 0u };
     qcom_glink_init(&gX1EGlink, txFifo, rxFifo, x1eGlinkKick, nullptr);
 
+    if (!gX1EPmicRxStorage)
+        gX1EPmicRxStorage = static_cast<uint8_t *>(IOMallocZero(4u * 2048u));
+    if (!gX1EAudioRxStorage)
+        gX1EAudioRxStorage = static_cast<uint8_t *>(IOMallocZero(16u * 512u));
+    if (!gX1EPmicRxStorage || !gX1EAudioRxStorage)
+        return ENOMEM;
+
     static const QcomGlinkClient kPmicClient = { x1ePmicStateCb, x1ePmicRecvCb };
     gX1EPmicChan = qcom_glink_channel(&gX1EGlink, "PMIC_RTR_ADSP_APPS", 2048u, 4u, gX1EPmicRxStorage, &kPmicClient, nullptr, 1);
     static const QcomGlinkClient kAudioClient = { x1eAudioStateCb, x1eAudioRecvCb };
@@ -3100,6 +3462,7 @@ static int x1eBattStartLocked()
     if (!gX1EPmicChan)
         return ENOMEM;
 
+    x1eBattInvalidateTelemetryLocked();
     gX1EBattRunning = true;
     x1eBattPollStepLocked();
     if (!gX1EBattCall)
@@ -3131,6 +3494,183 @@ static int x1eBattSysctl(struct sysctl_oid *oidp, void *arg1, int arg2, struct s
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, x1e_batt, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED,
             nullptr, 0, x1eBattSysctl, "I",
             "X1E ADSP PMIC-GLINK Battery (write 1 to start/poll, read=percent)");
+
+static int x1eBattLimitSysctl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req)
+{
+    (void)arg1; (void)arg2;
+    int value = static_cast<int>(gX1EBattSnap.desiredStop * 100u + gX1EBattSnap.desiredResume);
+    int error = sysctl_handle_int(oidp, &value, 0, req);
+    if (error || !req->newptr) return error;
+
+    uint32_t stop = 0u, resume = 0u;
+    if (value >= 55 && value <= 100) {
+        stop = static_cast<uint32_t>(value);
+        resume = stop > 55u ? stop - 5u : 50u;
+    } else if (value > 0) {
+        stop = static_cast<uint32_t>(value / 100);
+        resume = static_cast<uint32_t>(value % 100);
+    }
+    if (!gX1EBattLock) gX1EBattLock = IOLockAlloc();
+    if (!gX1EBattLock) return ENOMEM;
+    char process[32] = {};
+    proc_selfname(process, sizeof(process));
+    IOLockLock(gX1EBattLock);
+    IOReturn result = x1eBattSetDesiredLimitLocked(stop, resume);
+    x1eBattRecordSetLocked(static_cast<uint32_t>(value), result, process);
+    if (result == kIOReturnSuccess && gX1EBattRunning)
+        x1eBattPollStepLocked();
+    IOLockUnlock(gX1EBattLock);
+    return result == kIOReturnSuccess ? 0 : EINVAL;
+}
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, x1e_batt_limit, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+            nullptr, 0, x1eBattLimitSysctl, "I",
+            "X1E ADSP charge limit (read=stop*100+resume; write stop or stop*100+resume; root only)");
+
+static int x1eBattPackSysctl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req)
+{
+    (void)arg1; (void)arg2;
+    int value = __atomic_load_n(&gX1EBattPackEnabled, __ATOMIC_ACQUIRE);
+    int error = sysctl_handle_int(oidp, &value, 0, req);
+    if (error || !req->newptr) return error;
+    if (value != 0 && value != 1) return EINVAL;
+    if (!gX1EBattLock) gX1EBattLock = IOLockAlloc();
+    if (!gX1EBattLock) return ENOMEM;
+    IOLockLock(gX1EBattLock);
+    __atomic_store_n(&gX1EBattPackEnabled, value, __ATOMIC_RELEASE);
+    if (!value && gX1ESmartBatteryPack) {
+        if (gX1ESmartBatteryBank) {
+            gX1ESmartBatteryBank->terminate(kIOServiceSynchronous);
+            OSSafeReleaseNULL(gX1ESmartBatteryBank);
+        }
+        gX1ESmartBatteryPack->terminate(kIOServiceSynchronous);
+        OSSafeReleaseNULL(gX1ESmartBatteryPack);
+    } else if (value) {
+        x1eBattPublishServicesLocked();
+    }
+    IOLockUnlock(gX1EBattLock);
+    return 0;
+}
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, x1e_batt_pack, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+            nullptr, 0, x1eBattPackSysctl, "I",
+            "X1E AppleSmartBatteryPack health service (0=unpublish, 1=publish; root only)");
+
+static void x1eSmcReadState(uint8_t *chlsSoc, uint8_t *chlsFlags, bool *shipEnabled, bool *shipHeld)
+{
+    if (gX1EBattLock) IOLockLock(gX1EBattLock);
+    const bool enabled = gX1EBattSnap.limitAckCount > 0u && gX1EBattSnap.appliedStop < 100u;
+    if (chlsSoc) *chlsSoc = enabled ? static_cast<uint8_t>(gX1EBattSnap.appliedStop) : 0u;
+    if (chlsFlags) *chlsFlags = enabled ? gX1EChlsFlags : 0u;
+    if (shipEnabled) *shipEnabled = enabled;
+    if (shipHeld) *shipHeld = gX1EBattSnap.limitHeld;
+    if (gX1EBattLock) IOLockUnlock(gX1EBattLock);
+}
+
+static IOReturn x1eSmcApplyLimit(uint32_t stop, uint32_t resume, uint32_t loggedValue,
+                                 bool updateFlags, uint8_t chlsFlags,
+                                 const char *caller, const char *keyName)
+{
+    if (!gX1EBattLock) gX1EBattLock = IOLockAlloc();
+    if (!gX1EBattLock) return kIOReturnNoMemory;
+    IOLockLock(gX1EBattLock);
+    if (updateFlags)
+        gX1EChlsFlags = (stop < 100u) ? chlsFlags : 0u;
+    const IOReturn rc = x1eBattSetDesiredLimitLocked(stop, resume);
+    x1eBattRecordSetLocked(loggedValue, rc, caller);
+    if (rc == kIOReturnSuccess && gX1EBattRunning)
+        x1eBattPollStepLocked();
+    IOLockUnlock(gX1EBattLock);
+    IOLog("X1EAppleSmc: caller=%s %s=%u -> %u/%u rc=0x%x\n",
+          (caller && caller[0]) ? caller : "unknown", keyName, loggedValue, stop, resume, rc);
+    return rc;
+}
+
+static IOReturn x1eSmcWriteChls(uint8_t soc, uint8_t flags, const char *caller)
+{
+    if (soc != 0u && (soc < 50u || soc > 100u))
+        return kIOReturnBadArgument;
+    uint32_t stop = 100u;
+    uint32_t resume = 95u;
+    if (soc == 0u || soc >= 100u) {
+        stop = 100u;
+        resume = 95u;
+    } else if (soc < 55u) {
+        stop = 55u;
+        resume = 50u;
+    } else {
+        stop = soc;
+        resume = stop > 55u ? stop - 5u : 50u;
+    }
+    return x1eSmcApplyLimit(stop, resume, soc, true, flags, caller, "CHLS");
+}
+
+static IOReturn x1eSmcWriteBscl(uint8_t val, const char *caller)
+{
+    uint32_t stop = 80u;
+    if (val == 0u) stop = 100u;
+    else if (val >= 50u && val <= 99u) stop = val;
+    const uint32_t resume = stop > 55u ? stop - 5u : 50u;
+    return x1eSmcApplyLimit(stop, resume, val, false, 0u, caller, "BSCL");
+}
+
+static int x1eSmcSysctl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req)
+{
+    (void)arg1; (void)arg2;
+    int value = __atomic_load_n(&gX1ESmcEnabled, __ATOMIC_ACQUIRE);
+    int error = sysctl_handle_int(oidp, &value, 0, req);
+    if (error || !req->newptr) return error;
+    if (value != 0 && value != 1) return EINVAL;
+    if (!gX1EBattLock) gX1EBattLock = IOLockAlloc();
+    if (!gX1EBattLock) return ENOMEM;
+
+    AppleSMC *toRegister = nullptr;
+    AppleSMC *toTerminate = nullptr;
+    IOLockLock(gX1EBattLock);
+    __atomic_store_n(&gX1ESmcEnabled, value, __ATOMIC_RELEASE);
+    if (value == 1 && !gX1EAppleSmc) {
+        AppleSMC *smc = OSTypeAlloc(AppleSMC);
+        if (smc) {
+            if (smc->init()) {
+                const x1e_smc::SmcBatteryCallbacks cbs = {
+                    x1eSmcReadState,
+                    x1eSmcWriteChls,
+                    x1eSmcWriteBscl,
+                };
+                smc->setCallbacks(cbs);
+                IOService *parent = IOService::getResourceService();
+                if (!parent)
+                    parent = gX1EDisplay;
+                if (parent && smc->attach(parent)) {
+                    gX1EAppleSmc = smc;
+                    smc->retain();
+                    toRegister = smc;
+                } else {
+                    smc->release();
+                }
+            } else {
+                smc->release();
+            }
+        }
+    } else if (value == 0 && gX1EAppleSmc) {
+        toTerminate = gX1EAppleSmc;
+        gX1EAppleSmc = nullptr;
+    }
+    IOLockUnlock(gX1EBattLock);
+
+    if (toRegister) {
+        toRegister->registerService();
+        toRegister->release();
+        IOLog("X1EAppleSmc: published minimal AppleSMC stand-in (type-1 only)\n");
+    }
+    if (toTerminate) {
+        toTerminate->terminate(kIOServiceSynchronous);
+        toTerminate->release();
+        IOLog("X1EAppleSmc: unpublished AppleSMC stand-in\n");
+    }
+    return 0;
+}
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, x1e_smc, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+            nullptr, 0, x1eSmcSysctl, "I",
+            "X1E minimal AppleSMC charge-limit stand-in (0=off, 1=publish; root only)");
 
 static int x1eQrtrProbeSysctl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req)
 {
@@ -4000,6 +4540,7 @@ static IOReturn x1eSystemSleepWakeHandler(void *, void *, UInt32 messageType, IO
     }
     case kIOMessageSystemWillPowerOn: {
         IOLog("[x1e-sleep] Driver PostWake coordinator resuming\n");
+        __atomic_store_n(&gX1EBattWakeReapply, 1, __ATOMIC_RELEASE);
         __atomic_store_n(&gX1ECpuGovSleeping, 0, __ATOMIC_RELEASE);
         const int gov = __atomic_load_n(&gX1ECpuFreqGov, __ATOMIC_ACQUIRE);
         if (gX1ECpuFreqReady && gov >= 1)
@@ -4085,6 +4626,9 @@ static void x1eRegisterCursorSysctls(thread_call_param_t, thread_call_param_t)
     sysctl_register_oid(&sysctl__debug_x1e_ec_fan);
     sysctl_register_oid(&sysctl__debug_x1e_smem_probe);
     sysctl_register_oid(&sysctl__debug_x1e_batt);
+    sysctl_register_oid(&sysctl__debug_x1e_batt_limit);
+    sysctl_register_oid(&sysctl__debug_x1e_batt_pack);
+    sysctl_register_oid(&sysctl__debug_x1e_smc);
     sysctl_register_oid(&sysctl__debug_x1e_qrtr_probe);
     sysctl_register_oid(&sysctl__debug_x1e_qrtr_services);
     sysctl_register_oid(&sysctl__debug_x1e_qrtr_servloc);
@@ -4340,8 +4884,6 @@ bool XnuDisplay::start(IOService *provider)
     fShadow = static_cast<uint8_t *>(IOMalloc(fShadowSize));
     fSwCursor = static_cast<uint32_t *>(IOMalloc(128u * 128u * 4u));
     fScanoutLock = IOLockAlloc();
-    for (uint32_t value = 0; value < 1024; value++)   // extended range: 384 is 0.0, 894 is 1.0
-        fXr10ToByte[value] = value <= 384 ? 0 : value >= 894 ? 255 : static_cast<uint8_t>((value - 384) * 255 / 510);
     IOLog("XnuDisplay: scanout %#lx %lux%lu row %lu -> render %ux%u (scale %ux, WC + %s + sw-cursor)\n",
           fVideo.v_baseAddr, fVideo.v_width, fVideo.v_height, fVideo.v_rowBytes,
           fRenderWidth, fRenderHeight, fRenderScale, fShadow ? "RAM shadow dirty-span" : "direct");
@@ -5302,7 +5844,7 @@ IOReturn XnuDisplay::swap_wait(IOMobileFramebufferUserClient *client, unsigned i
     if (timeout == 0)
         fWaitNonBlock++;
     if (result == kIOReturnBusy && timeout == 0) {
-        const bool onScreen = swapID == at<uint32_t>(this, 7164) ||
+        const bool onScreen = swapID == at<uint32_t>(this, kOnScreenSwapID) ||
                               (!at<IOMFBSwapIORequest *>(this, kCurrentSwap) && !at<IOMFBSwapIORequest *>(this, kSwapQueueFirst));
         if (onScreen) {
             fWaitReleased++;
@@ -5318,17 +5860,18 @@ IOReturn XnuDisplay::swap_wait(IOMobileFramebufferUserClient *client, unsigned i
         }
     }
     if (result != kIOReturnSuccess && (++fWaitFailures <= 20 || fWaitFailures % 1000 == 0))
-        IOLog("XnuDisplay: swap_wait(%u, 0x%x, %u) = 0x%x (%llu failures): +7164 %u power %u/%u +7188 %u +140 0x%x current %p queue %p\n",
-              swapID, options, timeout, result, fWaitFailures, at<uint32_t>(this, 7164), at<uint32_t>(this, kSystemPowerState),
+        IOLog("XnuDisplay: swap_wait(%u, 0x%x, %u) = 0x%x (%llu failures): onScreen %u power %u/%u powered %u started 0x%x current %p queue %p\n",
+              swapID, options, timeout, result, fWaitFailures, at<uint32_t>(this, kOnScreenSwapID), at<uint32_t>(this, kSystemPowerState),
               at<uint32_t>(this, kAPIPowerState), at<uint32_t>(this, kHardwarePowered), at<uint8_t>(this, kHardwareStarted),
               at<IOMFBSwapIORequest *>(this, kCurrentSwap), at<IOMFBSwapIORequest *>(this, kSwapQueueFirst));
     return result;
 }
 
+static volatile uint64_t gX1EIomfb273Swaps = 0;
+
+#ifndef X1E_IOMFB_26C60
 extern "C" IOReturn iomfbOrigSSwapSubmit(OSObject *target, void *reference, IOExternalMethodArguments *args)
     __asm("__ZN29IOMobileFramebufferUserClient13s_swap_submitEPS_PvP25IOExternalMethodArguments");
-
-static volatile uint64_t gX1EIomfb273Swaps = 0;
 
 // macOS 27.3 WindowServer passes a 2096-byte IOMFBSwapRec to selector 5 (s_swap_submit),
 // whereas the 27.2 IOMobileGraphicsFamily expects 1760 bytes. Translate 2096 -> 1760 on a
@@ -5364,6 +5907,7 @@ extern "C" __attribute__((used)) IOReturn x1e_iomfb_s_swap_submit_compat(
 
     return iomfbOrigSSwapSubmit(target, reference, &compatArgs);
 }
+#endif
 
 // Diagnostic: when each swap arrives. Never sleep in swap_submit: blocking WindowServer's submission thread in hosted
 // timers risks overshooting VBL deadlines; VSync pacing is driven non-blockingly via SwapInfo notifications on fVBL.
@@ -5376,14 +5920,17 @@ IOReturn XnuDisplay::swap_submit(IOMFBSwapRec *rec, IOUserClient *client, unsign
     }
     if (rec)
     {
-        const unsigned idx = reinterpret_cast<const uint32_t *>(rec)[38] % 16;
+#ifdef X1E_IOMFB_26C60
+        __atomic_add_fetch(&gX1EIomfb273Swaps, 1u, __ATOMIC_RELAXED);
+#endif
+        const unsigned idx = at<uint32_t>(rec, kSwapRecordID) % 16;
         fSubmitTime[idx] = mach_absolute_time();
         fSubmitWork[idx] = fGpu.ready() ? droidvm_virtgpu_submitted() : adrenoLastFence();
     }
     const uint8_t *r = reinterpret_cast<const uint8_t *>(rec);
-    if (r && __atomic_load_n(&fBacklight, __ATOMIC_RELAXED) && r[x1e_bl::kSwapBrightnessPresent]) {
+    if (r && __atomic_load_n(&fBacklight, __ATOMIC_RELAXED) && r[x1e_bl::kSwapBrightnessPresent + kBrightnessOffsetDelta]) {
         uint64_t bits = 0, q16 = 0;
-        __builtin_memcpy(&bits, r + x1e_bl::kSwapBrightnessNits, sizeof(bits));
+        __builtin_memcpy(&bits, r + x1e_bl::kSwapBrightnessNits + kBrightnessOffsetDelta, sizeof(bits));
         if (x1e_bl::doubleBitsToQ16(bits, (uint64_t)x1e_bl::kMaxNitsDefault << 16, &q16) == 0) {
             __atomic_store_n(&fSwapNits, q16 | x1e_bl::kSwapNitsPending, __ATOMIC_RELEASE);
             static uint32_t blSwapLogs = 0;
@@ -5615,9 +6162,9 @@ void XnuDisplay::copyStripe(uint32_t stripeIdx)
                 if (fStripeB3A8) {
                     for (uint32_t x = 0; x < fRenderWidth; x++) {
                         uint32_t bgr = srcLine[x];
-                        srcLine[x] = 0xff000000u | (static_cast<uint32_t>(fXr10ToByte[(bgr >> 20) & 1023u]) << 16) |
-                                     (static_cast<uint32_t>(fXr10ToByte[(bgr >> 10) & 1023u]) << 8) |
-                                     static_cast<uint32_t>(fXr10ToByte[bgr & 1023u]);
+                        srcLine[x] = 0xff000000u | (static_cast<uint32_t>(kXr10ToByte.bytes[(bgr >> 20) & 1023u]) << 16) |
+                                     (static_cast<uint32_t>(kXr10ToByte.bytes[(bgr >> 10) & 1023u]) << 8) |
+                                     static_cast<uint32_t>(kXr10ToByte.bytes[bgr & 1023u]);
                     }
                 }
                 src = reinterpret_cast<const uint8_t *>(srcLine);
@@ -5668,9 +6215,9 @@ void XnuDisplay::copyStripe(uint32_t stripeIdx)
                     if (fStripeB3A8) {
                         for (uint32_t x = 0; x < fStripeSrcWidth; x++) {
                             uint32_t bgr = srcLine[x];
-                            srcLine[x] = 0xff000000u | (static_cast<uint32_t>(fXr10ToByte[(bgr >> 20) & 1023u]) << 16) |
-                                         (static_cast<uint32_t>(fXr10ToByte[(bgr >> 10) & 1023u]) << 8) |
-                                         static_cast<uint32_t>(fXr10ToByte[bgr & 1023u]);
+                            srcLine[x] = 0xff000000u | (static_cast<uint32_t>(kXr10ToByte.bytes[(bgr >> 20) & 1023u]) << 16) |
+                                         (static_cast<uint32_t>(kXr10ToByte.bytes[(bgr >> 10) & 1023u]) << 8) |
+                                         static_cast<uint32_t>(kXr10ToByte.bytes[bgr & 1023u]);
                         }
                     }
                     prevSy = sy;
@@ -6185,7 +6732,7 @@ void XnuDisplay::updateCursor(IOSurface *surface, int32_t x, int32_t y)
 void XnuDisplay::program_hardware_gated()
 {
     IOMFBSwapIORequest *swap = at<IOMFBSwapIORequest *>(this, kCurrentSwap);
-    const unsigned swapIdx = at<uint32_t>(swap, 980) % 16;
+    const unsigned swapIdx = at<uint32_t>(swap, kSwapRequestID) % 16;
     uint64_t &submitted = fSubmitTime[swapIdx];
     const uint64_t work = fSubmitWork[swapIdx];
     const uint64_t submittedAt = submitted;   // kept for the frame trace: the fence statistics below clear it
@@ -9464,8 +10011,6 @@ bool XnuDisplay::copySurface(IOSurface *surface, bool refresh)
         // a byte's step anywhere in [0, 1].
         for (uint32_t index = 0; index < 16384; index++)
             fHalfToByte[index] = halfToByte(static_cast<uint16_t>(index << 2 | 2));
-        for (uint32_t value = 0; value < 1024; value++)   // extended range: 384 is 0.0, 894 is 1.0
-            fXr10ToByte[value] = value <= 384 ? 0 : value >= 894 ? 255 : static_cast<uint8_t>((value - 384) * 255 / 510);
     }
     uint64_t began = mach_absolute_time(), mark = began, now;
     auto lap = [&](uint64_t &total) {
@@ -9585,7 +10130,7 @@ bool XnuDisplay::copySurface(IOSurface *surface, bool refresh)
                 lap(fReadNs);
                 for (uint64_t x = 0; x < copyWidth; x++) {
                     uint32_t bgr = fLine[x];
-                    fLine[x] = 0xff000000u | fXr10ToByte[bgr >> 20 & 1023] << 16 | fXr10ToByte[bgr >> 10 & 1023] << 8 | fXr10ToByte[bgr & 1023];
+                    fLine[x] = 0xff000000u | kXr10ToByte.bytes[bgr >> 20 & 1023] << 16 | kXr10ToByte.bytes[bgr >> 10 & 1023] << 8 | kXr10ToByte.bytes[bgr & 1023];
                     if (sample) {
                         lit += (fLine[x] & 0xffffff) != 0;
                         raw += bgr != 0;

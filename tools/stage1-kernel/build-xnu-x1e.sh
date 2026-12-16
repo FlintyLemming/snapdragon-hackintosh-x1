@@ -10,15 +10,17 @@ TC="$DVM/toolchains/linux"
 FR="$X/fakeroot"
 FH="$FR/usr/local/lib/kernel-arm64e"
 
-WORK="$ROOT/build/xnu-x1e"
-T="$WORK/xnu"
+source "$ROOT/tools/stage1-kernel/x1e-profile.sh"
+T="$X1E_SOURCE/xnu"
 OBJ="$WORK/obj"
 SYM="$WORK/sym"
 DST="$WORK/dst"
-PLAT="$WORK/platform"
-OUT_EFI="$ROOT/build/efi"
+PLAT="$X1E_SOURCE/platform"
 KCONF="${KERNEL_CONFIG:-DEVELOPMENT}"
 KCONF_LC="${KCONF,,}"
+if [[ "$DARWIN_VERSION" == 27.3.0 ]]; then
+  export KERNEL_BUILD_OBJROOT="xnu-12377.121.6-X1E-compat-26C60/${KCONF}_ARM64_BCM2837"
+fi
 JOBS="${JOBS:-$(nproc 2>/dev/null || echo 12)}"
 
 if grep -q '^xnu ' /proc/modules 2>/dev/null; then
@@ -65,13 +67,22 @@ for o in osfmk/${KCONF}/start.o osfmk/${KCONF}/machine_routines.o pexpert/${KCON
   rm -f "$OBJDIR/$o"
 done
 
-# 若 MASTER 配置更新（如启用 mockfs），仅删生成的 Makefile 以触发 doconf 更新 mockfs.h 而不丢失其余 .o
+# 若 MASTER 配置更新（如启用 mockfs / CONFIG_VOLFS），仅删生成的 Makefile 以触发 doconf 更新而不丢失其余 .o
 if [ -e "$OBJDIR/bsd/${KCONF}/mockfs.h" ] && ! grep -q "define MOCKFS 1" "$OBJDIR/bsd/${KCONF}/mockfs.h" 2>/dev/null; then
   rm -f "$OBJDIR/bsd/${KCONF}/Makefile" "$OBJDIR/bsd/${KCONF}/bsd.filelist" "$OBJDIR/mach.${KCONF_LC}.bcm2837.link/mach.${KCONF_LC}.bcm2837.a"
+fi
+if [ -e "$OBJDIR/bsd/${KCONF}/Makefile" ] && ! grep -q -- "-DCONFIG_VOLFS" "$OBJDIR/bsd/${KCONF}/Makefile" 2>/dev/null; then
+  rm -f "$OBJDIR/bsd/${KCONF}/Makefile" "$OBJDIR/bsd/${KCONF}/bsd.filelist" "$OBJDIR/bsd/${KCONF}/vfs_lookup.o" "$OBJDIR/mach.${KCONF_LC}.bcm2837.link/mach.${KCONF_LC}.bcm2837.a"
 fi
 
 ARM64E_FLAGS="-D__PTRAUTH_INTRINSICS__=1 -fptrauth-function-pointer-type-discrimination"
 X_CFLAGS="$ARM64E_FLAGS -DXNU_SOURCE_CORECRYPTO14=0 -DXNU_SOURCE_PTHREAD=0 -DXNU_NATIVE_PAN=1 -DXNU_ARM_DT_PLATFORM=1 -DXNU_ARMCPU=1 -DXNU_NATIVE_CS_HASH_CACHE=1 -Wno-reserved-identifier -Wno-pre-c11-compat -Wno-missing-designated-field-initializers -Wno-suggest-override -Wno-unnecessary-virtual-specifier -Wno-suggest-destructor-override -Wno-ms-bitfield-padding"
+if [[ "$DARWIN_VERSION" == 27.3.0 ]]; then
+  X_CFLAGS+=" -DX1E_ANE_COMPAT=1"
+fi
+if [[ "${X1E_KC_PROFILE:-legacy}" == 26C60 ]]; then
+  X_CFLAGS+=" -DX1E_KC_26C60=1"
+fi
 LDX="-Wl,-no_fixup_chains -Wl,-threaded_starts_section"
 
 run_kbuild() {
@@ -93,7 +104,7 @@ run_kbuild() {
     ARM64_LINK_ADDR=0xfffffff007004000 ARM64_PLKSEG_ADDR=0xfffffff004004000 \
     DEPLOYMENT_TARGET_FLAGS="-miphoneos-version-min=26.0 -DXNU_TARGET_OS_OSX" \
     DEPLOYMENT_LINKER_FLAGS="-Wl,-ios_version_min,26.0" \
-    RC_DARWIN_KERNEL_VERSION=25.5.0 RC_ProjectSourceVersion=12377.121.6 \
+    RC_DARWIN_KERNEL_VERSION="$DARWIN_VERSION" RC_ProjectSourceVersion=12377.121.6 \
     BUILD_LTO=0 BOUND_CHECKS=0 BUILD_WERROR=0 MAKEJOBS="-j$JOBS" -k \
     OBJROOT="$OBJ" SYMROOT="$SYM" DSTROOT="$DST"
 }
@@ -109,7 +120,7 @@ fi
 }
 
 echo "==> [Phase 2/3] Compiling ArmDTPlatform and ArmCpu static libraries..."
-python3 - "$OBJDIR/iokit/${KCONF}/IOPlatformExpert.cpo.json" "$PLAT" <<'PY'
+python3 - "$OBJDIR/iokit/${KCONF}/IOPlatformExpert.cpo.json" "$PLAT" "$WORK/platform" <<'PY'
 import json
 import os
 import subprocess
@@ -118,6 +129,7 @@ from pathlib import Path
 
 recipe_path = Path(sys.argv[1])
 plat_dir = Path(sys.argv[2])
+plat_out = Path(sys.argv[3])
 record = json.JSONDecoder().raw_decode(recipe_path.read_text())[0]
 
 def compile_cpp(name: str, src: Path, obj: Path):
@@ -151,16 +163,17 @@ def compile_cpp(name: str, src: Path, obj: Path):
 
 for name in ("ArmDTPlatform", "ArmCpu"):
     src = plat_dir / name / f"{name}.cpp"
-    obj = plat_dir / name / f"{name}.o"
-    lib = plat_dir / name / f"lib{name}.a"
+    (plat_out / name).mkdir(parents=True, exist_ok=True)
+    obj = plat_out / name / f"{name}.o"
+    lib = plat_out / name / f"lib{name}.a"
     compile_cpp(name, src, obj)
     if lib.exists():
         lib.unlink()
     subprocess.run(["/usr/bin/llvm-ar", "rcs", str(lib), str(obj)], check=True)
 PY
 
-DT_LIB="$PLAT/ArmDTPlatform/libArmDTPlatform.a"
-CPU_LIB="$PLAT/ArmCpu/libArmCpu.a"
+DT_LIB="$WORK/platform/ArmDTPlatform/libArmDTPlatform.a"
+CPU_LIB="$WORK/platform/ArmCpu/libArmCpu.a"
 
 echo "==> [Phase 3/3] Linking standalone X1E80100 kernel-x1e.macho..."
 set +e
@@ -175,6 +188,10 @@ if [ "$rc" != 0 ]; then
 fi
 
 MACH_OUT="$OBJDIR/mach.${KCONF_LC}.bcm2837.unstripped.noctf"
+grep -aqF "Darwin Kernel Version $DARWIN_VERSION:" "$MACH_OUT" || {
+  echo "ERROR: unexpected Darwin release in $MACH_OUT" >&2
+  exit 1
+}
 KERNEL_OUT="${KERNEL_OUT:-$OUT_EFI/kernel-x1e.macho}"
 mkdir -p "$(dirname "$KERNEL_OUT")"
 cp -f "$MACH_OUT" "$KERNEL_OUT"

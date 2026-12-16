@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import os
+import re
 import struct
 import sys
 from pathlib import Path
@@ -22,8 +23,25 @@ exec(compile(source, spec.origin, "exec"), module.__dict__)
 layout = json.loads(SEGADDRS_JSON.read_text())
 module.DATA_CONST_START = layout["DATA_CONST_START"]
 module.DATA_START = layout["DATA_START"]
-# AMFI GOT slot for PAGE_SHIFT_CONST in macOS 27.2 vma2 kernelcache -> _k27_amfi_page_shift
-module.KEPT_POINTER_REBINDS = [(0xFFFFFE0007B4BBC8, "_k27_amfi_page_shift")]
+native_273 = os.environ.get("X1E_KC_PROFILE") == "26C60"
+
+
+def page_shift_slot(path):
+    # 27.2 与 27.3 的 GOT 位置不同。按所属成员、段和实际指向的符号定位。
+    kc = module.fileset_kc.Kernelcache(path.read_bytes())
+    kernel = kc.macho("com.apple.kernel")
+    targets = {value for name, _, section, _, value in kc.symbols(kernel)
+               if name == "_PAGE_SHIFT_CONST" and section and value}
+    amfi = kc.macho("com.apple.driver.AppleMobileFileIntegrity")
+    const = next(s for s in amfi["segments"] if s["name"] == "__DATA_CONST")
+    slots = [site for site, _, target, *_ in kc.chained_sites()
+             if target in targets and const["va"] <= site < const["va"] + const["size"]]
+    if len(slots) != 1:
+        raise SystemExit(f"Expected one AMFI page shift reference, found {len(slots)}")
+    return slots[0]
+
+
+module.KEPT_POINTER_REBINDS = [(page_shift_slot(Path(sys.argv[1])), "_k27_amfi_page_shift")]
 
 # Stage 5 W4: clang places some constant u16 tables (Ath12kWifi mac.c switch tables) in __TEXT,__ustring;
 # keep them as read-only data instead of letting kc_native drop the section.
@@ -38,8 +56,6 @@ def recording_link(*args, **kwargs):
     natives.update(linked["symbols"])
     return linked
 
-
-import re
 
 # Compact __PRELINK_INFO XML indentation/newlines (OSUnserializeXML ignores inter-tag whitespace)
 # so adding USB/HID/network kexts fits comfortably before __DATA without touching xnulinux-dvm.
@@ -58,8 +74,8 @@ def _stand_in_and_iomfb_compat(kc, image, keep, stand_ins, kext_sites, kext_targ
     _orig_stand_in(kc, image, keep, stand_ins, kext_sites, kext_targets, shift, old_off)
 
     compat_va = natives.get("_x1e_iomfb_s_swap_submit_compat")
-    if compat_va is None:
-        raise SystemExit("IOMFB 27.3 compat: missing _x1e_iomfb_s_swap_submit_compat in natives")
+    if native_273 != (compat_va is None):
+        raise SystemExit("IOMFB: display driver does not match KC profile")
 
     orig_sym = "__ZN29IOMobileFramebufferUserClient13s_swap_submitEPS_PvP25IOExternalMethodArguments"
     orig_s_swap = None
@@ -73,22 +89,25 @@ def _stand_in_and_iomfb_compat(kc, image, keep, stand_ins, kext_sites, kext_targ
     if orig_s_swap is None:
         raise SystemExit(f"IOMFB 27.3 compat: cannot find {orig_sym} in kept kexts")
 
-    rebound = []
+    expected_size = 2096 if native_273 else 1760
+    dispatch = []
     for index, (va, target, auth, diversity, addr_div, key) in enumerate(kext_sites):
         if target != orig_s_swap:
             continue
         off = old_off(va - shift)
         fields = struct.unpack_from("<4I", image, off + 8)
-        if fields == (0, 1760, 0, 0):
-            struct.pack_into("<I", image, off + 12, 0xFFFFFFFF)
-            kext_sites[index] = (va, compat_va, auth, diversity, addr_div, key)
-            rebound.append((va, off, auth, diversity, addr_div, key))
+        if fields == (0, expected_size, 0, 0):
+            dispatch.append((index, off))
 
-    if len(rebound) != 1:
-        raise SystemExit(
-            f"IOMFB 27.3 compat: expected 1 sMethods[5] entry targeting {orig_s_swap:#x}, got {len(rebound)}"
-        )
-    va, off, auth, diversity, addr_div, key = rebound[0]
+    if len(dispatch) != 1:
+        raise SystemExit(f"IOMFB: expected one {expected_size}-byte selector 5, got {len(dispatch)}")
+    index, off = dispatch[0]
+    va, _, auth, diversity, addr_div, key = kext_sites[index]
+    if native_273:
+        print(f"IOMFB selector 5 at {va:#x}: native 2096 bytes")
+        return
+    struct.pack_into("<I", image, off + 12, 0xFFFFFFFF)
+    kext_sites[index] = (va, compat_va, auth, diversity, addr_div, key)
     print(
         f"Rebound IOMFB selector 5 dispatch at {va:#x} (file {off:#x}): "
         f"{orig_s_swap:#x} -> {compat_va:#x}, checkStructureInputSize 1760 -> 0xffffffff "

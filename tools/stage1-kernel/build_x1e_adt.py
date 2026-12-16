@@ -348,6 +348,16 @@ def build_adt(window_gib: int = 4, for_kc: bool = False, lp_sip0: int = 0, inclu
             ("local-mac-address", bt_mac),
         ],
     )
+    devices = [intc_node, gpu_node, kbd_node, tpd_node, ts_node, bt_node]
+    if os.environ.get("X1E_KC_PROFILE") in ("26C60", "26C60-control"):
+        devices.append(adt_node(
+            "ane",
+            properties=[
+                ("device_type", cstr("ane")),
+                ("compatible", cstr("ane,t8132")),
+                ("ane-type", u32(0xd0)),
+            ],
+        ))
     arm_io_node = adt_node(
         "arm-io",
         properties=[
@@ -357,7 +367,7 @@ def build_adt(window_gib: int = 4, for_kc: bool = False, lp_sip0: int = 0, inclu
             ("#size-cells", u32(2)),
             ("ranges", struct.pack("<QQQ", 0, 0x17000000, 0x01000000)),
         ],
-        children=[intc_node, gpu_node, kbd_node, tpd_node, ts_node, bt_node],
+        children=devices,
     )
 
     product_props = [
