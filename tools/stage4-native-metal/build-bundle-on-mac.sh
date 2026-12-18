@@ -1,19 +1,40 @@
 #!/usr/bin/env bash
 # Build arm64e NativeAdrenoMetalV2.bundle (zero Vulkan / zero metal2vulkan / zero libLLVM)
-# adapted for Qualcomm Adreno X1-85 (0x43050c01, a7xx_gen2) on an Apple Silicon Mac ($MAC_HOST).
+# adapted for Qualcomm Adreno X1-85 (0x43050c01) & X1-45 (0x43030c00, a7xx_gen2) on an Apple Silicon Mac ($MAC_HOST).
 # Uses MIT-licensed UniXNU/NativeMetal (preserving SPDX headers) + pinned Mesa 85fda3b36405 static compiler archives.
+# Usage: MAC_HOST=<ssh alias of your Mac | local> tools/stage4-native-metal/build-bundle-on-mac.sh
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-OUT_LOCAL="$ROOT/build/stage4-native-metal"
-MAC_HOST="${MAC_HOST:-mac-builder}"  # SSH alias of an Apple Silicon Mac (Xcode, Rust nightly, Homebrew llvm@22 + bison)
+OUT_LOCAL="${OUT_LOCAL:-$ROOT/build/stage4-native-metal}"
+MAC_HOST="${MAC_HOST:-mac-builder}"  # SSH alias of an Apple Silicon Mac (or 'local' to run directly on this Mac)
+WORK_DIR="${X1E_NM_WORK:-x1e-native-metal}"
 mkdir -p "$OUT_LOCAL"
 
-scp -q "$ROOT/tools/stage4-native-metal/"{rust-pac-rewrite.py,prepare-air-sources.py,prepare-pm4-sources.py,prepare-frontend.py,X1EAirDigest.hpp,X1ENpuOffload.hpp} "$MAC_HOST":~/x1e-native-metal/
-ssh "$MAC_HOST" "SKIP_RUST=${SKIP_RUST:-0} RUST_OPT_LEVEL=${RUST_OPT_LEVEL:-3} bash -s" <<'REMOTE_EOF'
+HELPER_FILES=(
+  "$ROOT/tools/stage4-native-metal/rust-pac-rewrite.py"
+  "$ROOT/tools/stage4-native-metal/prepare-air-sources.py"
+  "$ROOT/tools/stage4-native-metal/prepare-pm4-sources.py"
+  "$ROOT/tools/stage4-native-metal/prepare-frontend.py"
+  "$ROOT/tools/stage4-native-metal/X1EAirDigest.hpp"
+  "$ROOT/tools/stage4-native-metal/X1ENpuOffload.hpp"
+)
+
+run_build() {
+  if [ "$MAC_HOST" = "local" ]; then
+    mkdir -p "$HOME/$WORK_DIR"
+    cp "${HELPER_FILES[@]}" "$HOME/$WORK_DIR/"
+    SKIP_RUST="${SKIP_RUST:-0}" RUST_OPT_LEVEL="${RUST_OPT_LEVEL:-3}" WORK_DIR="$WORK_DIR" bash -s
+  else
+    scp -q "${HELPER_FILES[@]}" "$MAC_HOST":"~/$WORK_DIR/"
+    ssh "$MAC_HOST" "SKIP_RUST=${SKIP_RUST:-0} RUST_OPT_LEVEL=${RUST_OPT_LEVEL:-3} WORK_DIR=$WORK_DIR bash -s"
+  fi
+}
+
+run_build <<'REMOTE_EOF'
 set -eu
-export PATH="$HOME/x1e-native-metal/venv/bin:/opt/homebrew/opt/bison/bin:/opt/homebrew/bin:$HOME/.cargo/bin:$PATH"
-WORK="$HOME/x1e-native-metal"
+WORK="$HOME/${WORK_DIR:-x1e-native-metal}"
+export PATH="$WORK/venv/bin:/opt/homebrew/opt/bison/bin:/opt/homebrew/bin:$HOME/.cargo/bin:$PATH"
 SRC="$WORK/src"
 MESA_SRC="$WORK/mesa"
 MESA_BLD="$WORK/build-mesa-arm64e"
@@ -36,7 +57,7 @@ COMMON_FLAGS=(
   -O2 -g -fPIC -fstack-protector-strong
 )
 
-echo "==> [1/5] Compiling air-to-nir (arm64e, NM_AIR_HAS_MESA=1, X1-85 enabled)..."
+echo "==> [1/5] Compiling air-to-nir (arm64e, NM_AIR_HAS_MESA=1, X1-85/X1-45 enabled)..."
 python3 "$WORK/prepare-air-sources.py" "$SRC/cpp/air-to-nir/src" "$OBJ/air"
 python3 "$WORK/prepare-frontend.py" "$SRC/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm" "$OBJ/NativeAdrenoMetalV2.mm"
 cp "$WORK/X1EAirDigest.hpp" "$OBJ/air/"
@@ -173,5 +194,9 @@ ls -lh "$EXE"
 REMOTE_EOF
 
 rm -rf "$OUT_LOCAL/NativeAdrenoMetalV2.bundle"
-scp -rq "$MAC_HOST":~/x1e-native-metal/build-bundle/NativeAdrenoMetalV2.bundle "$OUT_LOCAL/"
+if [ "$MAC_HOST" = "local" ]; then
+  cp -R "$HOME/$WORK_DIR/build-bundle/NativeAdrenoMetalV2.bundle" "$OUT_LOCAL/"
+else
+  scp -rq "$MAC_HOST":"~/$WORK_DIR/build-bundle/NativeAdrenoMetalV2.bundle" "$OUT_LOCAL/"
+fi
 echo "PULLED_BUNDLE_OK: $OUT_LOCAL/NativeAdrenoMetalV2.bundle"

@@ -1,0 +1,781 @@
+diff --git a/cpp/air-to-nir/include/air_to_nir/air_to_nir_cabi.h b/cpp/air-to-nir/include/air_to_nir/air_to_nir_cabi.h
+index e21d75d..227f4c6 100644
+--- a/cpp/air-to-nir/include/air_to_nir/air_to_nir_cabi.h
++++ b/cpp/air-to-nir/include/air_to_nir/air_to_nir_cabi.h
+@@ -14,6 +14,8 @@ extern "C" {
+ 
+ #define NM_AIR_CHIP_ADRENO_740      UINT32_C(0x43050a01)
+ #define NM_AIR_CHIP_ADRENO_750      UINT32_C(0x43051401)
++#define NM_AIR_CHIP_ADRENO_X1_85    UINT32_C(0x43050c01)
++#define NM_AIR_CHIP_ADRENO_X1_45    UINT32_C(0x43030c00)
+ #define NM_AIR_CABI_VERSION         UINT32_C(6) /* v6: runtime UBO integer-divisor specialization */
+ #define NM_AIR_MAX_SAMPLER_PREFETCH UINT32_C(4)
+ #define NM_AIR_MAX_UBO_DIV_SPECS    UINT32_C(8)
+diff --git a/cpp/air-to-nir/src/air_to_nir_cabi.cpp b/cpp/air-to-nir/src/air_to_nir_cabi.cpp
+index c24fc26..6d1c01f 100644
+--- a/cpp/air-to-nir/src/air_to_nir_cabi.cpp
++++ b/cpp/air-to-nir/src/air_to_nir_cabi.cpp
+@@ -195,7 +195,8 @@ extern "C" {
+ NmAirStatus nm_air_compiler_create(uint32_t chip_id, NmAirCompiler **out_compiler) {
+     if (!out_compiler) return NM_AIR_ERR_INVALID_ARGUMENT;
+     *out_compiler = nullptr;
+-    if (chip_id != NM_AIR_CHIP_ADRENO_740 && chip_id != NM_AIR_CHIP_ADRENO_750 && chip_id != UINT32_C(0x43050c01)) {
++    if (chip_id != NM_AIR_CHIP_ADRENO_740 && chip_id != NM_AIR_CHIP_ADRENO_750 &&
++        chip_id != NM_AIR_CHIP_ADRENO_X1_85 && chip_id != NM_AIR_CHIP_ADRENO_X1_45) {
+         return NM_AIR_ERR_UNSUPPORTED_CHIP;
+     }
+ 
+diff --git a/cpp/pm4-a740/include/pm4_a740/gmem_a740.h b/cpp/pm4-a740/include/pm4_a740/gmem_a740.h
+index 06c2526..90aa283 100644
+--- a/cpp/pm4-a740/include/pm4_a740/gmem_a740.h
++++ b/cpp/pm4-a740/include/pm4_a740/gmem_a740.h
+@@ -33,6 +33,17 @@ extern "C" {
+ #define NM_A750_GMEM_USABLE_BYTES       UINT32_C(0x002AC000)
+ #define NM_A750_SYSMEM_VPC_ATTR_SIZE    UINT32_C(0x00020000)
+ #define NM_A750_SYSMEM_VPC_ATTR_OFFSET  UINT32_C(0x001E0000)
++/* Adreno X1-45 (0x43030c00, a7xx_gen2, num_ccu = 3, 1.5 MiB GMEM):
++ *   - GMEM total = 1.5 MiB (0x180000)
++ *   - GMEM color CCU carveout: 3 * 8 KiB = 0x6000 @ 0x17A000..0x180000
++ *   - Usable GMEM tile window: 0x17A000 (63 exact 0x6000 blocks)
++ *   - Sysmem color CCU offset: 3 * 256 KiB = 0x0C0000 (color CCU [0x0C0000..0x0F0000))
++ *   (Mesa 85fda3b36405 fd6_gmem_cache.h:67-115 & freedreno_devices.py:1007-1068)
++ */
++#define NM_X1_45_GMEM_TOTAL_BYTES       UINT32_C(0x00180000) /* 1.5 MiB */
++#define NM_X1_45_GMEM_COLOR_CCU_OFFSET  UINT32_C(0x0017A000) /* 1.5 MiB - 3 * 8 KiB */
++#define NM_X1_45_GMEM_USABLE_BYTES      UINT32_C(0x0017A000)
++#define NM_X1_45_SYSMEM_COLOR_CCU_OFFSET UINT32_C(0x000C0000) /* 3 * 256 KiB */
+ #define NM_A740_TILE_ALIGN_W            UINT32_C(96)
+ #define NM_A740_TILE_ALIGN_H            UINT32_C(32)
+ #define NM_A740_TILE_MAX_W              UINT32_C(2016)
+diff --git a/cpp/pm4-a740/include/pm4_a740/ib_writer.hpp b/cpp/pm4-a740/include/pm4_a740/ib_writer.hpp
+index 0ce28f9..9344933 100644
+--- a/cpp/pm4-a740/include/pm4_a740/ib_writer.hpp
++++ b/cpp/pm4-a740/include/pm4_a740/ib_writer.hpp
+@@ -308,6 +308,7 @@ public:
+     [[nodiscard]] bool hw_3d_init_emitted() const { return hw_3d_init_emitted_; }
+     [[nodiscard]] uint32_t chip_id() const { return limits_.chip_id; }
+     [[nodiscard]] bool is_a750() const { return limits_.chip_id == NM_ADRENO750_CHIP_ID; }
++    [[nodiscard]] bool is_x1_45() const { return limits_.chip_id == NM_ADRENO_X1_45_CHIP_ID; }
+ 
+     // Adreno 750 (a7xx_gen3, has_gmem_vpc_attr_buf = true) VPC/PC attr-buf GMEM configuration
+     // (Mesa 85fda3b36405 tu_cmd_buffer.cc:598-621, fd6_gmem_cache.h:97-105). No-op on A740.
+diff --git a/cpp/pm4-a740/src/gmem_a740.cpp b/cpp/pm4-a740/src/gmem_a740.cpp
+index 5f8f209..81db8e4 100644
+--- a/cpp/pm4-a740/src/gmem_a740.cpp
++++ b/cpp/pm4-a740/src/gmem_a740.cpp
+@@ -1474,7 +1474,10 @@ NmEmitStatus nm_a740_plan_gmem_tiles_mrt_for_chip(uint32_t chip_id,
+     const uint32_t tile_align_h = NM_A740_TILE_ALIGN_H;
+     const uint32_t gmem_align = (1u << block_align_shift) * tile_align_w * tile_align_h;
+     const uint32_t usable_gmem_bytes =
+-        (chip_id == NM_ADRENO750_CHIP_ID) ? NM_A750_GMEM_USABLE_BYTES : NM_A740_GMEM_USABLE_BYTES;
++        (chip_id == NM_ADRENO750_CHIP_ID)
++            ? NM_A750_GMEM_USABLE_BYTES
++            : ((chip_id == NM_ADRENO_X1_45_CHIP_ID) ? NM_X1_45_GMEM_USABLE_BYTES
++                                                    : NM_A740_GMEM_USABLE_BYTES);
+     uint32_t gmem_blocks = usable_gmem_bytes / gmem_align;
+ 
+     uint32_t rem_cpp = cpp_total;
+@@ -1642,10 +1645,13 @@ NmEmitStatus emit_gmem_pass_preamble(IbWriter &writer,
+         st = writer.emit_reg32(ccu_cntl);
+         if (st != NM_EMIT_OK) return st;
+ 
+-        // Bit-exact A740 (0x2F4000) / A750 (0x2AC000, below 6*0xC000 VPC attr buf @ 0x2B8000) GMEM CCU carveout.
++        // Bit-exact A740/X1-85 (0x2F4000) / A750 (0x2AC000) / X1-45 (0x17A000) GMEM CCU carveout.
+         // Mesa Turnip (tu_cmd_buffer.cc:671,1564-1565,3566-3567) emits these via PKT4, never CRB.
+         const uint32_t gmem_ccu_offset =
+-            writer.is_a750() ? NM_A750_GMEM_COLOR_CCU_OFFSET : NM_A740_GMEM_COLOR_CCU_OFFSET;
++            writer.is_a750()
++                ? NM_A750_GMEM_COLOR_CCU_OFFSET
++                : (writer.is_x1_45() ? NM_X1_45_GMEM_COLOR_CCU_OFFSET
++                                     : NM_A740_GMEM_COLOR_CCU_OFFSET);
+         const auto ccu_cache = RB_CCU_CACHE_CNTL(
+             A7XX,
+             .depth_offset_hi = 0,
+@@ -2575,7 +2581,7 @@ NmEmitStatus emit_gmem_pass_epilogue(IbWriter &writer) {
+         .depth_cache_size = CCU_CACHE_SIZE_FULL,
+         .depth_offset = 0,
+         .color_cache_size = CCU_CACHE_SIZE_FULL,
+-        .color_offset = 0x180000u,
++        .color_offset = writer.is_x1_45() ? NM_X1_45_SYSMEM_COLOR_CCU_OFFSET : 0x180000u,
+     );
+     const auto buf_sys = RB_BUFFER_CNTL(
+         A7XX,
+diff --git a/cpp/pm4-a740/src/ib_writer.cpp b/cpp/pm4-a740/src/ib_writer.cpp
+index 8303a82..9e86106 100644
+--- a/cpp/pm4-a740/src/ib_writer.cpp
++++ b/cpp/pm4-a740/src/ib_writer.cpp
+@@ -1158,20 +1158,22 @@ NmEmitStatus IbWriter::ensure_a740_3d_static_init() {
+     st = emit_pkt7(CP_WAIT_FOR_IDLE, nullptr, 0);
+     if (st != NM_EMIT_OK) return st;
+ 
+-    // 2. Adreno 740 (0x43050a01) / Adreno 750 (0x43051401) static non-context & magic registers
+-    //    via PKT4 IMMEDIATELY after WFI (Mesa freedreno_devices.py FD740 / FD750 raw_magic_regs).
++    // 2. Adreno 740 (0x43050a01) / Adreno 750 (0x43051401) / Adreno X1-45 (0x43030c00) static non-context & magic registers
++    //    via PKT4 IMMEDIATELY after WFI (Mesa freedreno_devices.py FD740 / FD750 / X1-45 raw_magic_regs).
+     const bool a750 = is_a750();
++    const bool x1_45 = is_x1_45();
+     const struct fd_reg_pair static_pkt4[] = {
+         RB_CCU_CNTL(
+             A7XX,
+             .concurrent_resolve_mode = CONCURRENT_RESOLVE_MODE_2,
+             .concurrent_unresolve_mode = CONCURRENT_UNRESOLVE_MODE_FULL,
+         ),
+-        UCHE_CACHE_WAYS(A7XX, .dword = a750 ? 0x00000000u : 0x00040004u),
++        UCHE_CACHE_WAYS(A7XX, .dword = (a750 || x1_45) ? 0x00000000u : 0x00040004u),
+         A6XX_TPL1_DBG_ECO_CNTL(.linear_mipmap_fallback_in_blocks = true, .dword = 0x11100000u),
+         // Preserve 0x000c0700 (TP_UBWC_FLAG_HINT | bit 19) on Adreno 750 so TPL1
+         // and BLIT_OP_SCALE match RB_CMP_DBG_ECO_CNTL bit 19 when decoding UBWC 4.0 flag buffers.
+-        A6XX_TPL1_DBG_ECO_CNTL1(.dword = a750 ? 0x000c0700u : (([](){ const char *e = std::getenv("NM_V2_TPL1_ECO_BIT18"); return (e && e[0] == '1') ? 0x00040724u : 0x00000724u; })())),
++        // Adreno X1-45 (0x43030c00) enables TP_UBWC_FLAG_HINT (bit 18 = 0x00040724, Mesa freedreno_devices.py:1029).
++        A6XX_TPL1_DBG_ECO_CNTL1(.dword = a750 ? 0x000c0700u : (x1_45 ? 0x00040724u : (([](){ const char *e = std::getenv("NM_V2_TPL1_ECO_BIT18"); return (e && e[0] == '1') ? 0x00040724u : 0x00000724u; })()))),
+         A6XX_SP_CHICKEN_BITS(.eolm_enable = true, .dword = a750 ? 0x10000400u : 0x10001400u),
+         SP_CHICKEN_BITS_1(A7XX, .dword = a750 ? 0x00400000u : 0x00400400u),
+         SP_CHICKEN_BITS_2(A7XX, .dword = a750 ? 0x00431800u : 0x00430800u),
+@@ -1180,7 +1182,7 @@ NmEmitStatus IbWriter::ensure_a740_3d_static_init() {
+         A6XX_SP_DBG_ECO_CNTL(.dword = 0x10000000u),
+         PC_MODE_CNTL(A7XX, .dword = a750 ? 0x00003f1fu : 0x00001f1fu),
+         PC_DBG_ECO_CNTL(A7XX, .dword = 0x00100000u),
+-        PC_UNKNOWN_9E24(A7XX, .dword = a750 ? 0x01585600u : 0x21585600u),
++        PC_UNKNOWN_9E24(A7XX, .dword = (a750 || x1_45) ? 0x01585600u : 0x21585600u),
+         VFD_DBG_ECO_CNTL(A7XX, .dword = 0x00008000u),
+         SP_ISDB_CNTL(A7XX, .dword = 0u),
+         SP_UNKNOWN_AE6A(A7XX, .dword = 0u),
+@@ -1189,7 +1191,7 @@ NmEmitStatus IbWriter::ensure_a740_3d_static_init() {
+         A6XX_SP_NC_MODE_CNTL_2(.dword = 0u),
+         A6XX_SP_PERFCTR_SHADER_MASK(.dword = 0x3fu),
+         GRAS_DBG_ECO_CNTL(A7XX, .dword = 0x00004800u),
+-        A6XX_RB_DBG_ECO_CNTL(.dword = a750 ? 0x00000001u : 0u),
++        A6XX_RB_DBG_ECO_CNTL(.dword = (a750 || x1_45) ? 0x00000001u : 0u),
+         A6XX_RB_RBP_CNTL(.dword = 0u),
+         RB_CCU_DBG_ECO_CNTL(A7XX, .dword = a750 ? 0x02082000u : 0x02080000u),
+         RB_UNKNOWN_8E09(A7XX, .dword = 0x7u),
+diff --git a/cpp/pm4-a740/src/sysmem_3d.cpp b/cpp/pm4-a740/src/sysmem_3d.cpp
+index e6eb069..86ace08 100644
+--- a/cpp/pm4-a740/src/sysmem_3d.cpp
++++ b/cpp/pm4-a740/src/sysmem_3d.cpp
+@@ -5,6 +5,7 @@
+ // Uses Mesa 85fda3b36405 generated A7XX/A6XX pack builders exclusively — zero hand-rolled bitfields.
+ 
+ #include "pm4_a740/fail_site.hpp"
++#include "pm4_a740/gmem_a740.h"
+ #include "pm4_a740/ib_writer.hpp"
+ #include "pm4_a740/ubwc_a740.h"
+ 
+@@ -1221,8 +1222,8 @@ NmEmitStatus emit_sysmem_render_pass_begin_mrt(IbWriter &writer, const NmRenderP
+         writer.set_sysmem_ccu_cntl_emitted(true);
+     }
+ 
+-    // Canonical A740 Sysmem CCU layout (0x180000 FULL, matching Mesa tu_cmd_buffer.cc:660-678,
+-    // gmem_a740.cpp:1840, and 360/360 golden Sysmem captures — NEVER GMEM carveout 0x2f4000!).
++    // Canonical A740/X1-85 Sysmem CCU layout (0x180000 FULL; X1-45 3 CCUs = 0x0C0000 FULL,
++    // matching Mesa fd6_gmem_cache.h:67-115, tu_cmd_buffer.cc:660-678 — NEVER GMEM carveout!).
+     const auto ccu_cache = RB_CCU_CACHE_CNTL(
+         A7XX,
+         .depth_offset_hi = 0,
+@@ -1230,7 +1231,7 @@ NmEmitStatus emit_sysmem_render_pass_begin_mrt(IbWriter &writer, const NmRenderP
+         .depth_cache_size = CCU_CACHE_SIZE_FULL,
+         .depth_offset = 0,
+         .color_cache_size = CCU_CACHE_SIZE_FULL,
+-        .color_offset = 0x180000u,
++        .color_offset = writer.is_x1_45() ? NM_X1_45_SYSMEM_COLOR_CCU_OFFSET : 0x180000u,
+     );
+     // All targets in SYSMEM (golden sub1:3077 RB_BUFFER_CNTL = 0x3ff).
+     const auto buf_cntl = RB_BUFFER_CNTL(
+diff --git a/cpp/pm4-a740/tests/pm4_a740_test.cpp b/cpp/pm4-a740/tests/pm4_a740_test.cpp
+index c4c13b4..dc5e106 100644
+--- a/cpp/pm4-a740/tests/pm4_a740_test.cpp
++++ b/cpp/pm4-a740/tests/pm4_a740_test.cpp
+@@ -14007,6 +14007,169 @@ int main(int argc, char **argv) {
+         assert(run_barrier_case(1ULL, 0ULL, 0u));
+         std::printf("PASS: B6 pure-compute NM_CMD_BARRIER skips CCU clean/invalidate while keeping UCHE+BLIT/explicit CCU clean\n");
+     }
++    // Adreno X1-45 (0x43030c00, 1.5 MiB GMEM, 3 CCUs) universal runtime dispatch verification
++    {
++        // 1. GMEM tile planning obeys 0x17A000 usable GMEM on X1-45 vs 0x2F4000 on A740/X1-85
++        NmRenderPassBeginPayload rp{};
++        rp.render_width = 1920u;
++        rp.render_height = 1200u;
++        rp.sample_count = 1u;
++        rp.color_count = 1u;
++        rp.render_mode = NM_RENDER_MODE_GMEM;
++        rp.colors[0].va = NM_ADRENO740_VA_START + 0x2000000ULL;
++        rp.colors[0].pixel_format = NM_FMT_BGRA8_UNORM;
++        rp.colors[0].layout = NM_LAYOUT_LINEAR;
++        rp.colors[0].width = 1920u;
++        rp.colors[0].height = 1200u;
++        rp.colors[0].stride_bytes = 1920u * 4u;
++        rp.colors[0].size_bytes = 1920ULL * 4ULL * 1200ULL;
++        rp.colors[0].sample_count = 1u;
++        rp.colors[0].load_action = NM_LOAD_ACTION_CLEAR;
++        rp.colors[0].store_action = NM_STORE_ACTION_STORE;
++        rp.has_depth_stencil = 1u;
++        rp.depth_stencil.va = NM_ADRENO740_VA_START + 0x4000000ULL;
++        rp.depth_stencil.pixel_format = NM_FMT_DEPTH32_FLOAT;
++        rp.depth_stencil.layout = NM_LAYOUT_TILED_6_3;
++        rp.depth_stencil.width = 1920u;
++        rp.depth_stencil.height = 1200u;
++        rp.depth_stencil.stride_bytes = 1920u * 4u;
++        rp.depth_stencil.size_bytes = 1920ULL * 4ULL * 1200ULL;
++        rp.depth_stencil.sample_count = 1u;
++        rp.depth_stencil.load_action = NM_LOAD_ACTION_CLEAR;
++        rp.depth_stencil.store_action = NM_STORE_ACTION_DONT_CARE;
++
++        NmA740GmemTilePlan plan_x145{};
++        NmA740GmemTilePlan plan_x185{};
++        assert(nm_a740_plan_gmem_tiles_mrt_for_chip(NM_ADRENO_X1_45_CHIP_ID, &rp, nullptr, 0u, &plan_x145) == NM_EMIT_OK);
++        assert(nm_a740_plan_gmem_tiles_mrt_for_chip(NM_ADRENO_X1_85_CHIP_ID, &rp, nullptr, 0u, &plan_x185) == NM_EMIT_OK);
++        assert(plan_x145.gmem_bytes_used > 0u && plan_x145.gmem_bytes_used <= NM_X1_45_GMEM_USABLE_BYTES);
++        assert(plan_x185.gmem_bytes_used > NM_X1_45_GMEM_USABLE_BYTES &&
++               plan_x185.gmem_bytes_used <= NM_A740_GMEM_USABLE_BYTES);
++        assert(plan_x145.total_tiles > plan_x185.total_tiles);
++
++        // 2. IbWriter static init magic regs + SYSMEM/GMEM RB_CCU_CACHE_CNTL offsets
++        auto check_chip_regs = [&](uint32_t chip_id,
++                                   uint32_t want_uche_ways,
++                                   uint32_t want_tpl1_eco1,
++                                   uint32_t want_pc_9e24,
++                                   uint32_t want_rb_eco,
++                                   uint32_t want_sysmem_ccu_off,
++                                   uint32_t want_gmem_ccu_off) {
++            nm::pm4::IbLimits lim{};
++            lim.max_dwords_per_ib = 65536u;
++            lim.max_bo_refs_per_ib = 256u;
++            lim.max_relocs_per_ib = 1024u;
++            lim.chip_id = chip_id;
++            nm::pm4::IbWriter w(lim);
++            assert(w.ensure_budget(4096u, 0u, 0u, NM_IB_SEG_CONTAINS_RENDER_PASS) == NM_EMIT_OK);
++            assert(w.ensure_a740_3d_static_init() == NM_EMIT_OK);
++            NmA740GmemTilePlan chip_plan{};
++            assert(nm_a740_plan_gmem_tiles_mrt_for_chip(chip_id, &rp, nullptr, 0u, &chip_plan) == NM_EMIT_OK);
++            assert(nm::pm4::emit_gmem_pass_preamble(w, rp, chip_plan, false, false) == NM_EMIT_OK);
++            assert(nm::pm4::emit_gmem_pass_epilogue(w) == NM_EMIT_OK);
++            nm::pm4::SegmentedBatch batch_gmem{};
++            assert(w.finish(batch_gmem) == NM_EMIT_OK);
++            const auto &words = batch_gmem.words;
++            const uint32_t kRegCcuCacheCntl = RB_CCU_CACHE_CNTL(A7XX, .dword = 0u).reg;
++
++            bool saw_uche = false, saw_tpl1 = false, saw_pc = false, saw_rb = false;
++            std::vector<uint32_t> ccu_vals;
++            for (size_t i = 0; i < words.size();) {
++                const uint32_t hdr = words[i];
++                const uint32_t type = hdr >> 28u;
++                if (type == 4u) {
++                    const uint32_t reg = (hdr >> 8u) & 0x3FFFFu;
++                    const uint32_t cnt = hdr & 0x7Fu;
++                    for (uint32_t k = 0; k < cnt; ++k) {
++                        const uint32_t r = reg + k;
++                        const uint32_t v = words[i + 1u + k];
++                        if (r == REG_A6XX_UCHE_CACHE_WAYS) { assert(v == want_uche_ways); saw_uche = true; }
++                        if (r == REG_A6XX_TPL1_DBG_ECO_CNTL1) { assert(v == want_tpl1_eco1); saw_tpl1 = true; }
++                        if (r == REG_A7XX_PC_UNKNOWN_9E24) { assert(v == want_pc_9e24); saw_pc = true; }
++                        if (r == REG_A6XX_RB_DBG_ECO_CNTL) { assert(v == want_rb_eco); saw_rb = true; }
++                        if (r == kRegCcuCacheCntl) { ccu_vals.push_back(v); }
++                    }
++                    i += 1u + cnt;
++                } else if (type == 7u) {
++                    i += 1u + (hdr & 0x7FFFu);
++                } else {
++                    assert(false);
++                }
++            }
++            assert(saw_uche && saw_tpl1 && saw_pc && saw_rb);
++            const uint32_t expect_gmem_ccu = static_cast<uint32_t>(RB_CCU_CACHE_CNTL(
++                A7XX,
++                .depth_offset_hi = 0,
++                .color_offset_hi = want_gmem_ccu_off >> 21u,
++                .depth_cache_size = CCU_CACHE_SIZE_FULL,
++                .depth_offset = 0,
++                .color_cache_size = CCU_CACHE_SIZE_EIGHTH,
++                .color_offset = want_gmem_ccu_off & 0x1FFFFFu).value);
++            const uint32_t expect_sys_ccu = static_cast<uint32_t>(RB_CCU_CACHE_CNTL(
++                A7XX,
++                .depth_offset_hi = 0,
++                .color_offset_hi = 0,
++                .depth_cache_size = CCU_CACHE_SIZE_FULL,
++                .depth_offset = 0,
++                .color_cache_size = CCU_CACHE_SIZE_FULL,
++                .color_offset = want_sysmem_ccu_off).value);
++            assert(ccu_vals.size() >= 2u);
++            assert(ccu_vals[ccu_vals.size() - 2u] == expect_gmem_ccu);
++            assert(ccu_vals[ccu_vals.size() - 1u] == expect_sys_ccu);
++
++            // Also verify sysmem_3d pass begin writes want_sysmem_ccu_off
++            nm::pm4::IbWriter ws(lim);
++            assert(ws.ensure_budget(4096u, 0u, 0u, NM_IB_SEG_CONTAINS_RENDER_PASS) == NM_EMIT_OK);
++            assert(ws.ensure_a740_3d_static_init() == NM_EMIT_OK);
++            NmRenderPassBeginPayload rp_sys = rp;
++            rp_sys.render_mode = NM_RENDER_MODE_SYSMEM;
++            assert(nm::pm4::emit_sysmem_render_pass_begin(ws, rp_sys, nullptr) == NM_EMIT_OK);
++            nm::pm4::SegmentedBatch batch_sys{};
++            assert(ws.finish(batch_sys) == NM_EMIT_OK);
++            bool saw_sys_ccu = false;
++            const auto &swords = batch_sys.words;
++            for (size_t i = 0; i < swords.size();) {
++                const uint32_t hdr = swords[i];
++                const uint32_t type = hdr >> 28u;
++                if (type == 4u) {
++                    const uint32_t reg = (hdr >> 8u) & 0x3FFFFu;
++                    const uint32_t cnt = hdr & 0x7Fu;
++                    for (uint32_t k = 0; k < cnt; ++k) {
++                        if (reg + k == kRegCcuCacheCntl) {
++                            assert(swords[i + 1u + k] == expect_sys_ccu);
++                            saw_sys_ccu = true;
++                        }
++                    }
++                    i += 1u + cnt;
++                } else if (type == 7u) {
++                    i += 1u + (hdr & 0x7FFFu);
++                } else {
++                    assert(false);
++                }
++            }
++            assert(saw_sys_ccu);
++        };
++
++        check_chip_regs(NM_ADRENO_X1_45_CHIP_ID,
++                        0x00000000u, 0x00040724u, 0x01585600u, 0x00000001u,
++                        NM_X1_45_SYSMEM_COLOR_CCU_OFFSET, NM_X1_45_GMEM_COLOR_CCU_OFFSET);
++        check_chip_regs(NM_ADRENO_X1_85_CHIP_ID,
++                        0x00040004u, 0x00000724u, 0x21585600u, 0x00000000u,
++                        0x00180000u, NM_A740_GMEM_COLOR_CCU_OFFSET);
++        check_chip_regs(NM_ADRENO750_CHIP_ID,
++                        0x00000000u, 0x000c0700u, 0x01585600u, 0x00000001u,
++                        0x00180000u, NM_A750_GMEM_COLOR_CCU_OFFSET);
++
++        // 3. UBWC4 scanout layout parity for both 2944x1840 (83ED) and 1920x1200 (X1407QA)
++        NmA740Ubwc4Layout u2944{}, u1920{};
++        assert(nm_a740_compute_ubwc4_layout(2944u, 1840u, NM_FMT_BGRA8_UNORM, 1u, 1u, 1u, &u2944) == NM_EMIT_OK);
++        assert(u2944.total_bo_bytes == 21757952ULL && u2944.pixel_offset == 0x16000ULL &&
++               u2944.pixel_pitch == 0x2E00u && u2944.flag_pitch == 0xC0u);
++        assert(nm_a740_compute_ubwc4_layout(1920u, 1200u, NM_FMT_BGRA8_UNORM, 1u, 1u, 1u, &u1920) == NM_EMIT_OK);
++        assert(u1920.total_bo_bytes > 0ULL && u1920.pixel_offset > 0ULL &&
++               u1920.pixel_pitch >= 1920u * 4u && u1920.flag_pitch > 0u);
++        std::printf("PASS: Adreno X1-45 (0x43030c00) GMEM 0x17A000 / SYSMEM 0x0C0000 / 4 magic regs / UBWC4 1920x1200+2944x1840\n");
++    }
+     std::printf("PASS: pm4_a740_test (Compute/Blit/Sysmem3D/BindlessDesc/GMEM-L2/UBWC4-L3/MSAA4x-VP16-L5/L67/L8A/Phase5A-GmemFusion/P0-1-LinkageSysvals/Run3-BlendVtx/Run4-BR-Init-BGR10A2/Run5-Frame2/AuditV6-PassA/Run7-HighDrawPassSplit/Run8-Stencil8-D32S8-BFStencil/InProcessEmitParity/RG11B10ClearRNE/Run18-PrimRestart-GmemTileReset-DescSwiz/MesaFlushOrder/NM02-GmemIB2/NM04a-UnalignedPreload-SDS-NoReloc/FbFetchFsTexOrder-FusedSdsSeam/Packed16Formats/Rgb9e5Snorm16Clear/GmemScissorClip/BoRefIndex/PacketCapacity/BC1toBC7-BlockDescLayoutBlit/FsPrefetchAfterPipeBind/#164+#179+#199+#214+#225+#228+#237+#240+#546, ASan/UBSan clean)\n");
+     return 0;
+ }
+diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+index 2d27f8c..0111fc5 100644
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -1104,9 +1104,11 @@ static void nm_v2_note_error_once(const char *domain, NSInteger code, NSString *
+     return buf;
+ }
+ 
+-// Mesa tu_shader.cc:2867-2898 / freedreno_devices.py:1078-1087 exact Adreno 740 (0x43050a01)
+-// PVT_MEM sizing: 6 SP cores (num_ccu=6), 4096 fibers/SP (128 * 2 * 16).
+-static inline BOOL nm_v2_compute_a740_pvtmem_layout(uint32_t rawBytes,
++// Mesa tu_shader.cc:2867-2898 / freedreno_devices.py:1007-1087 exact Adreno 740/X1-85/X1-45
++// PVT_MEM sizing: 6 SP cores on A740/A750/X1-85 (num_ccu=6), 3 SP cores on X1-45 (num_ccu=3),
++// 4096 fibers/SP (128 * 2 * 16).
++static inline BOOL nm_v2_compute_a740_pvtmem_layout(uint32_t chipId,
++                                                    uint32_t rawBytes,
+                                                     uint32_t *outPerItem,
+                                                     uint32_t *outPerSp,
+                                                     uint64_t *outTotalBo) {
+@@ -1131,7 +1133,8 @@ static inline BOOL nm_v2_compute_a740_pvtmem_layout(uint32_t rawBytes,
+         return NO;
+     }
+     const uint32_t perSp = (uint32_t)perSp64;
+-    const uint64_t totalBo = 6ULL * (uint64_t)perSp; // A740 num_sp_cores = 6
++    const uint64_t numSpCores = (chipId == NM_ADRENO_X1_45_CHIP_ID) ? 3ULL : 6ULL;
++    const uint64_t totalBo = numSpCores * (uint64_t)perSp;
+     // Cap per-process PVT_MEM scratch BO to 256 MiB on >=10 GiB visible RAM systems (matching
+     // Cyberpunk 2077's max-spill compute shaders) and 192 MiB on tighter-RAM systems, with an
+     // optional NATIVE_METAL_MAX_PVTMEM_MIB override.
+@@ -30210,9 +30213,13 @@ - (id)_deviceWrapper {
+ 
+ - (NSString *)name {
+     NMV2DeviceState *st = nm_v2_state(self);
+-    return (st && st->_devInfo.chip_id == NM_ADRENO750_CHIP_ID)
+-        ? @"Qualcomm Adreno 750 (NativeMetal V2)"
+-        : @"Qualcomm Adreno 740 (NativeMetal V2)";
++    if (st && st->_devInfo.chip_id == NM_ADRENO750_CHIP_ID) {
++        return @"Qualcomm Adreno 750 (NativeMetal V2)";
++    }
++    if (st && st->_devInfo.chip_id == NM_ADRENO_X1_45_CHIP_ID) {
++        return @"Qualcomm Adreno X1-45 (NativeMetal V2)";
++    }
++    return @"Qualcomm Adreno 740 (NativeMetal V2)";
+ }
+ - (uint64_t)registryID {
+     NMV2DeviceState *st = nm_v2_state(self);
+@@ -30258,9 +30265,13 @@ - (uint64_t)cmdBufArgsSize { return 48; }
+ - (uint64_t)featureProfile { return 10002; }
+ - (NSString *)productName {
+     NMV2DeviceState *st = nm_v2_state(self);
+-    return (st && st->_devInfo.chip_id == NM_ADRENO750_CHIP_ID)
+-        ? @"Qualcomm Adreno 750"
+-        : @"Qualcomm Adreno 740";
++    if (st && st->_devInfo.chip_id == NM_ADRENO750_CHIP_ID) {
++        return @"Qualcomm Adreno 750";
++    }
++    if (st && st->_devInfo.chip_id == NM_ADRENO_X1_45_CHIP_ID) {
++        return @"Qualcomm Adreno X1-45";
++    }
++    return @"Qualcomm Adreno 740";
+ }
+ - (NSString *)vendorName { return @"Qualcomm (NVIDIA-compat)"; }
+ - (id)newGLDrawable {
+@@ -30285,7 +30296,9 @@ - (void)setCommandDataCorruptModeSPI:(NSUInteger)mode { (void)mode; }
+ - (void)setQosLevel:(NSUInteger)level { (void)level; }
+ - (NSString *)familyName {
+     NMV2DeviceState *st = nm_v2_state(self);
+-    return (st && st->_devInfo.chip_id == NM_ADRENO750_CHIP_ID) ? @"Adreno750" : @"Adreno740";
++    if (st && st->_devInfo.chip_id == NM_ADRENO750_CHIP_ID) return @"Adreno750";
++    if (st && st->_devInfo.chip_id == NM_ADRENO_X1_45_CHIP_ID) return @"AdrenoX145";
++    return @"Adreno740";
+ }
+ - (BOOL)supportsFeatureSet:(NSUInteger)featureSet {
+     return (featureSet >= 10000 && featureSet <= 10005);
+@@ -30558,7 +30571,8 @@ - (void)cancelPeriodicUpdateResourcePoolPurgeability {}
+ - (NSUInteger)gpuCoreCount {
+     NMV2DeviceState *st = nm_v2_state(self);
+     if (st && st->_devInfo.gpu_core_count) return st->_devInfo.gpu_core_count;
+-    if (st && st->_devInfo.chip_id == 0x43050C01u) return 12; // Adreno X1-85 (6 SPs / 12 Apple-equivalent GPU cores)
++    if (st && st->_devInfo.chip_id == NM_ADRENO_X1_85_CHIP_ID) return 12; // Adreno X1-85 (6 SPs / 12 Apple-equivalent GPU cores)
++    if (st && st->_devInfo.chip_id == NM_ADRENO_X1_45_CHIP_ID) return 6;  // Adreno X1-45 (3 SPs / 6 Apple-equivalent GPU cores)
+     return 8;
+ }
+ - (uint64_t)recommendedMaxWorkingSetSize {
+@@ -31934,7 +31948,7 @@ - (NSMutableDictionary *)copyIOSurfaceSharedTextureProperties:(MTLTextureDescrip
+     }
+ 
+     // ========================================================================
+-    // G4e SIDECAR UBWC 4.0 SCANOUT PATH (WindowServer 2944x1840 BGRA main framebuffers)
++    // G4e SIDECAR UBWC 4.0 SCANOUT PATH (WindowServer 2944x1840 / 1920x1200 BGRA main framebuffers)
+     // ========================================================================
+     {
+         static BOOL sDisableScanoutUbwc = NO;
+@@ -31944,11 +31958,15 @@ - (NSMutableDictionary *)copyIOSurfaceSharedTextureProperties:(MTLTextureDescrip
+             const char *e2 = getenv("NATIVE_METAL_DISABLE_SCANOUT_UBWC");
+             sDisableScanoutUbwc = (e1 && e1[0] == '1') || (e2 && e2[0] == '1');
+         });
++        const uint32_t scanW = (uint32_t)desc.width;
++        const uint32_t scanH = (uint32_t)desc.height;
++        const BOOL scanDimSupported =
++            ((scanW == 2944u && scanH == 1840u) || (scanW == 1920u && scanH == 1200u)) &&
++            IOSurfaceGetWidth(iosurface) == scanW && IOSurfaceGetHeight(iosurface) == scanH;
+         if (!sDisableScanoutUbwc && nm_v2_is_window_server_proc() &&
+             !p0NeedsShadow && !p1NeedsShadow &&
+             surfId != 0u && plane == 0u && planeCount <= 1u && !bindBiPlanarYCbCr &&
+-            desc.width == 2944u && desc.height == 1840u &&
+-            IOSurfaceGetWidth(iosurface) == 2944u && IOSurfaceGetHeight(iosurface) == 1840u &&
++            scanDimSupported &&
+             surfFourCC == 0x42475241u /* 'BGRA' */ &&
+             (fmt == NM_FMT_BGRA8_UNORM || fmt == NM_FMT_BGRA8_UNORM_SRGB)) {
+             const BOOL kernelUbwcOn = (nm_v2_device_scanout_ubwc_enabled(st->_dev) != 0u);
+@@ -31971,7 +31989,7 @@ - (NSMutableDictionary *)copyIOSurfaceSharedTextureProperties:(MTLTextureDescrip
+             } else {
+                 NMV2_LOCK_RAW(st->_scanoutUbwcLock) {
+                     for (NMV2ScanoutUbwcRoot *r in st->_scanoutUbwcRoots) {
+-                        if (r->_iosurfaceId == surfId) {
++                        if (r->_iosurfaceId == surfId && r->_width == scanW && r->_height == scanH) {
+                             r->_refCount.fetch_add(1u, std::memory_order_acq_rel);
+                             r->_lastUsedSeq = ++st->_scanoutUbwcSeq;
+                             sidecarRoot = r;
+@@ -31984,35 +32002,35 @@ - (NSMutableDictionary *)copyIOSurfaceSharedTextureProperties:(MTLTextureDescrip
+                     (desc.usage == MTLTextureUsageUnknown || (desc.usage & MTLTextureUsageRenderTarget) != 0);
+                 if (canAllocSidecar) {
+                     NmA740Ubwc4Layout ubwc{};
+-                    if (nm_a740_compute_ubwc4_layout(2944u, 1840u, NM_FMT_BGRA8_UNORM, 1u, 1u, 1u, &ubwc) == NM_EMIT_OK &&
+-                        ubwc.total_bo_bytes == 21757952ULL &&
+-                        ubwc.pixel_offset == 0x16000ULL &&
+-                        ubwc.pixel_pitch == 0x2E00u &&
+-                        ubwc.flag_pitch == 0xC0u) {
++                    if (nm_a740_compute_ubwc4_layout(scanW, scanH, NM_FMT_BGRA8_UNORM, 1u, 1u, 1u, &ubwc) == NM_EMIT_OK &&
++                        ubwc.total_bo_bytes > 0ULL &&
++                        ubwc.pixel_offset > 0ULL &&
++                        ubwc.pixel_pitch > 0u &&
++                        ubwc.flag_pitch > 0u) {
+                         NmV2ResourceInfo rootInfo{};
+                         int32_t arc = nm_v2_resource_alloc_with_layout(
+                             st->_dev, NM_RES_TEXTURE_2D, ubwc.total_bo_bytes, 4096u,
+-                            NM_FMT_BGRA8_UNORM, NM_LAYOUT_UBWC_4, 2944u, 1840u, ubwc.pixel_pitch, 0ULL, &rootInfo);
++                            NM_FMT_BGRA8_UNORM, NM_LAYOUT_UBWC_4, scanW, scanH, ubwc.pixel_pitch, 0ULL, &rootInfo);
+                         if (arc != NM_V2_OK) {
+                             [st _reclaimGpuMemoryForAllocFailure];
+                             rootInfo = NmV2ResourceInfo{};
+                             arc = nm_v2_resource_alloc_with_layout(
+                                 st->_dev, NM_RES_TEXTURE_2D, ubwc.total_bo_bytes, 4096u,
+-                                NM_FMT_BGRA8_UNORM, NM_LAYOUT_UBWC_4, 2944u, 1840u, ubwc.pixel_pitch, 0ULL, &rootInfo);
++                                NM_FMT_BGRA8_UNORM, NM_LAYOUT_UBWC_4, scanW, scanH, ubwc.pixel_pitch, 0ULL, &rootInfo);
+                         }
+                         if (arc == NM_V2_OK && rootInfo.token_id != 0) {
+                             const int32_t brc = nm_v2_resource_bind_scanout_ubwc(
+                                 st->_dev, rootInfo.token_id, rootInfo.token_generation,
+                                 rootInfo.token_kind, rootInfo.token_flags,
+-                                surfId, 2944u, 1840u,
++                                surfId, scanW, scanH,
+                                 (uint32_t)ubwc.pixel_offset, ubwc.pixel_pitch, ubwc.flag_pitch);
+                             if (brc == NM_V2_OK) {
+                                 NMV2ScanoutUbwcRoot *nr = [[NMV2ScanoutUbwcRoot alloc] init];
+                                 nr->_backendBox = st->_backendBox;
+                                 nr->_res = rootInfo;
+                                 nr->_iosurfaceId = surfId;
+-                                nr->_width = 2944u;
+-                                nr->_height = 1840u;
++                                nr->_width = scanW;
++                                nr->_height = scanH;
+                                 nr->_pixelOffset = (uint32_t)ubwc.pixel_offset;
+                                 nr->_pixelStride = ubwc.pixel_pitch;
+                                 nr->_metaStride = ubwc.flag_pitch;
+@@ -32022,7 +32040,7 @@ - (NSMutableDictionary *)copyIOSurfaceSharedTextureProperties:(MTLTextureDescrip
+                                 NMV2_LOCK_RAW(st->_scanoutUbwcLock) {
+                                     // Re-check in case another thread raced on the same surfId
+                                     for (NMV2ScanoutUbwcRoot *ex in st->_scanoutUbwcRoots) {
+-                                        if (ex->_iosurfaceId == surfId) {
++                                        if (ex->_iosurfaceId == surfId && ex->_width == scanW && ex->_height == scanH) {
+                                             ex->_refCount.fetch_add(1u, std::memory_order_acq_rel);
+                                             ex->_lastUsedSeq = ++st->_scanoutUbwcSeq;
+                                             sidecarRoot = ex;
+@@ -32072,7 +32090,7 @@ - (NSMutableDictionary *)copyIOSurfaceSharedTextureProperties:(MTLTextureDescrip
+                         sidecarRoot->_res.token_kind, sidecarRoot->_res.token_flags,
+                         NM_RES_TEXTURE_VIEW, NM_LAYOUT_UBWC_4,
+                         0ULL, sidecarRoot->_res.size_bytes,
+-                        fmt, 2944u, 1840u, sidecarRoot->_pixelStride, &viewInfo);
++                        fmt, sidecarRoot->_width, sidecarRoot->_height, sidecarRoot->_pixelStride, &viewInfo);
+                     if (vrc == NM_V2_OK && viewInfo.token_id != 0) {
+                         NMV2Texture *tex = [[NMV2Texture alloc] init];
+                         tex->_device = (id<MTLDevice>)self;
+@@ -34844,7 +34862,7 @@ - (void)newLibraryWithDescriptor:(id)descriptor
+     uint32_t pvtPerItem = 0u, pvtPerSp = 0u;
+     if (fn->_pvtmemSizeBytes > 0u) {
+         uint64_t pvtTotalBo = 0ULL;
+-        if (!nm_v2_compute_a740_pvtmem_layout(fn->_pvtmemSizeBytes, &pvtPerItem, &pvtPerSp, &pvtTotalBo)) {
++        if (!nm_v2_compute_a740_pvtmem_layout(st->_devInfo.chip_id, fn->_pvtmemSizeBytes, &pvtPerItem, &pvtPerSp, &pvtTotalBo)) {
+             if (error) *error = nm_make_error(NM_V2_ERR_UNSUPPORTED, @"compute shader pvtmem size exceeds Adreno 740 limit");
+             return nil;
+         }
+@@ -35632,7 +35650,7 @@ - (void)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)de
+     if (vsFn->_pvtmemSizeBytes > 0u) {
+         uint32_t perItem = 0u, perSp = 0u;
+         uint64_t totalBo = 0ULL;
+-        if (!nm_v2_compute_a740_pvtmem_layout(vsFn->_pvtmemSizeBytes, &perItem, &perSp, &totalBo) ||
++        if (!nm_v2_compute_a740_pvtmem_layout(st->_devInfo.chip_id, vsFn->_pvtmemSizeBytes, &perItem, &perSp, &totalBo) ||
+             !(vsPvtBO = [st _ensurePvtMemBOForTotalBytes:totalBo perItem:perItem perWave:vsFn->_pvtmemPerWave])) {
+             nm_v2_resource_destroy(st->_dev, vsInfo.token_id, vsInfo.token_generation, vsInfo.token_kind, vsInfo.token_flags);
+             nm_v2_resource_destroy(st->_dev, fsInfo.token_id, fsInfo.token_generation, fsInfo.token_kind, fsInfo.token_flags);
+@@ -35647,7 +35665,7 @@ - (void)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)de
+     if (fsFn->_pvtmemSizeBytes > 0u) {
+         uint32_t perItem = 0u, perSp = 0u;
+         uint64_t totalBo = 0ULL;
+-        if (!nm_v2_compute_a740_pvtmem_layout(fsFn->_pvtmemSizeBytes, &perItem, &perSp, &totalBo) ||
++        if (!nm_v2_compute_a740_pvtmem_layout(st->_devInfo.chip_id, fsFn->_pvtmemSizeBytes, &perItem, &perSp, &totalBo) ||
+             !(fsPvtBO = [st _ensurePvtMemBOForTotalBytes:totalBo perItem:perItem perWave:fsFn->_pvtmemPerWave])) {
+             nm_v2_resource_destroy(st->_dev, vsInfo.token_id, vsInfo.token_generation, vsInfo.token_kind, vsInfo.token_flags);
+             nm_v2_resource_destroy(st->_dev, fsInfo.token_id, fsInfo.token_generation, fsInfo.token_kind, fsInfo.token_flags);
+diff --git a/rust/metal-plan/src/layout.rs b/rust/metal-plan/src/layout.rs
+index 9f8da7e..ceecef7 100644
+--- a/rust/metal-plan/src/layout.rs
++++ b/rust/metal-plan/src/layout.rs
+@@ -4,18 +4,22 @@
+ use native_metal_schema::{
+     is_supported_adreno_chip, visibility_flags, ImageLayout, NmResourceDescriptor, PixelFormat,
+     ADRENO740_CHIP_ID, ADRENO740_LINEAR_ALIGN_BGRA8, ADRENO740_LINEAR_ALIGN_RGBA16F,
+-    ADRENO750_CHIP_ID, GOP_SCANOUT_HEIGHT, GOP_SCANOUT_STRIDE_BYTES, GOP_SCANOUT_WIDTH,
++    ADRENO750_CHIP_ID, ADRENO_X1_45_CHIP_ID, GOP_SCANOUT_HEIGHT, GOP_SCANOUT_STRIDE_BYTES,
++    GOP_SCANOUT_WIDTH,
+ };
+ 
+-/// Adreno 740 (`0x43050a01`, FD740) / Adreno 750 (`0x43051401`, FD750) GMEM hardware constants
++/// Adreno 740 (`0x43050a01`, FD740) / Adreno 750 (`0x43051401`, FD750) / Adreno X1-45 (`0x43030c00`) GMEM hardware constants
+ /// locked to Mesa `85fda3b36405` (`freedreno_devices.py`, `tu_pass.cc:748-835`, `fd6_gmem_cache.h`).
+ pub const ADRENO740_GMEM_USABLE_BYTES: u32 = 0x002F_4000; // 3 MiB - 48 KiB color CCU @ 0x2F4000
+ pub const ADRENO750_GMEM_USABLE_BYTES: u32 = 0x002A_C000; // 3 MiB - 6*48 KiB VPC attr buf - 48 KiB color CCU
++pub const ADRENO_X1_45_GMEM_USABLE_BYTES: u32 = 0x0017_A000; // 1.5 MiB - 3*8 KiB color CCU @ 0x17A000
+ 
+ #[inline]
+ pub const fn gmem_usable_bytes_for_chip(chip_id: u32) -> u32 {
+     if chip_id == ADRENO750_CHIP_ID {
+         ADRENO750_GMEM_USABLE_BYTES
++    } else if chip_id == ADRENO_X1_45_CHIP_ID {
++        ADRENO_X1_45_GMEM_USABLE_BYTES
+     } else {
+         ADRENO740_GMEM_USABLE_BYTES
+     }
+@@ -1517,3 +1521,41 @@ impl PipelineCacheKeyInput {
+         Ok(PipelineCacheDigest(out))
+     }
+ }
++
++#[cfg(test)]
++mod x1_45_tests {
++    use super::*;
++    use native_metal_schema::ADRENO_X1_85_CHIP_ID;
++
++    #[test]
++    fn gmem_usable_bytes_by_chip_id() {
++        assert_eq!(gmem_usable_bytes_for_chip(ADRENO740_CHIP_ID), 0x002F_4000);
++        assert_eq!(gmem_usable_bytes_for_chip(ADRENO_X1_85_CHIP_ID), 0x002F_4000);
++        assert_eq!(gmem_usable_bytes_for_chip(ADRENO750_CHIP_ID), 0x002A_C000);
++        assert_eq!(gmem_usable_bytes_for_chip(ADRENO_X1_45_CHIP_ID), 0x0017_A000);
++        assert_eq!(ADRENO_X1_45_GMEM_USABLE_BYTES % 0x6000, 0);
++        assert_eq!(ADRENO_X1_45_GMEM_USABLE_BYTES / 0x6000, 63);
++    }
++
++    #[test]
++    fn pipeline_cache_key_accepts_x1_45() {
++        let mut key = PipelineCacheKeyInput {
++            chip_id: ADRENO_X1_45_CHIP_ID,
++            compiler_rev: "mesa-85fda3b".to_string(),
++            shader_abi: 1,
++            shader_content_hash: [0x11; 32],
++            function_constants_hash: [0x22; 32],
++            attachment_formats: vec![PixelFormat::Bgra8Unorm as u16],
++            sample_count: 1,
++            linked_function_hashes: vec![],
++            missing_linked_functions: vec![],
++            resource_layout_hash: [0x33; 32],
++            specialization_hash: [0x44; 32],
++            driver_feature_bits: 0,
++        };
++        let d_x145 = key.compute_digest().expect("X1-45 must be accepted");
++        key.chip_id = ADRENO_X1_85_CHIP_ID;
++        let d_x185 = key.compute_digest().expect("X1-85 must be accepted");
++        assert_ne!(d_x145, d_x185, "cache key must distinguish X1-45 from X1-85");
++    }
++}
+diff --git a/rust/native-metal-v2-ffi/src/lib.rs b/rust/native-metal-v2-ffi/src/lib.rs
+index 8d02a9b..545d490 100644
+--- a/rust/native-metal-v2-ffi/src/lib.rs
++++ b/rust/native-metal-v2-ffi/src/lib.rs
+@@ -28,7 +28,8 @@ use native_metal_schema::{
+     NmIbSegmentDesc, NmRenderPipelineExt2Payload, NmRenderPipelineLinkageExtPayload,
+     NmResourceDescriptor, NmResourceToken, NmVisibilityContract, PixelFormat, PrimitiveType,
+     RenderMode, ResourceKind, StoreAction, VertexFormat, VisibilityResultMode,
+-    VisibilityResultType, ADRENO740_CHIP_ID, ADRENO740_GMEM_BYTES,
++    VisibilityResultType, ADRENO740_CHIP_ID, ADRENO740_GMEM_BYTES, ADRENO_X1_45_CHIP_ID,
++    ADRENO_X1_45_GMEM_BYTES, ADRENO_X1_85_CHIP_ID,
+ };
+ 
+ const MAX_BINDLESS_REFS: u32 = 4096;
+@@ -1049,6 +1050,24 @@ pub extern "C" fn nm_v2_device_copy_last_error(
+     }
+ }
+ 
++#[inline]
++const fn gpu_core_count_for_chip(chip_id: u32) -> u32 {
++    match chip_id {
++        ADRENO_X1_85_CHIP_ID => 12,
++        ADRENO_X1_45_CHIP_ID => 6,
++        _ => 8,
++    }
++}
++
++#[inline]
++const fn default_gmem_bytes_for_chip(chip_id: u32) -> u32 {
++    if chip_id == ADRENO_X1_45_CHIP_ID {
++        ADRENO_X1_45_GMEM_BYTES
++    } else {
++        ADRENO740_GMEM_BYTES
++    }
++}
++
+ #[unsafe(no_mangle)]
+ pub extern "C" fn nm_v2_device_get_info(
+     dev: *mut NmV2Device,
+@@ -1064,11 +1083,18 @@ pub extern "C" fn nm_v2_device_get_info(
+         };
+         let di = g.backend.device_info();
+         let params = g.backend.params();
++        let chip_id = if di.chip_id != 0 { di.chip_id } else { ADRENO740_CHIP_ID };
++        let gmem_bytes = if di.gmem_bytes != 0 {
++            di.gmem_bytes
++        } else {
++            default_gmem_bytes_for_chip(chip_id)
++        };
++        let gpu_core_count = gpu_core_count_for_chip(chip_id);
+         unsafe {
+             *out_info = NmV2DeviceInfo {
+-                chip_id: if di.chip_id != 0 { di.chip_id } else { ADRENO740_CHIP_ID },
+-                gmem_bytes: if di.gmem_bytes != 0 { di.gmem_bytes } else { ADRENO740_GMEM_BYTES },
+-                gpu_core_count: 8,
++                chip_id,
++                gmem_bytes,
++                gpu_core_count,
+                 owned_coherent: u32::from(g.backend.owned_is_coherent()),
+                 va_start: di.va_start,
+                 va_size: di.va_size,
+@@ -15681,4 +15707,15 @@ mod tests {
+         }
+         nm_v2_device_destroy(dev);
+     }
++
++    #[test]
++    fn ffi_dynamic_gpu_core_count_and_gmem_for_x1_45_and_x1_85() {
++        assert_eq!(gpu_core_count_for_chip(ADRENO740_CHIP_ID), 8);
++        assert_eq!(gpu_core_count_for_chip(native_metal_schema::ADRENO750_CHIP_ID), 8);
++        assert_eq!(gpu_core_count_for_chip(ADRENO_X1_85_CHIP_ID), 12);
++        assert_eq!(gpu_core_count_for_chip(ADRENO_X1_45_CHIP_ID), 6);
++        assert_eq!(default_gmem_bytes_for_chip(ADRENO740_CHIP_ID), ADRENO740_GMEM_BYTES);
++        assert_eq!(default_gmem_bytes_for_chip(ADRENO_X1_85_CHIP_ID), ADRENO740_GMEM_BYTES);
++        assert_eq!(default_gmem_bytes_for_chip(ADRENO_X1_45_CHIP_ID), ADRENO_X1_45_GMEM_BYTES);
++    }
+ }
+diff --git a/schema/include/native_metal/resource_contract.h b/schema/include/native_metal/resource_contract.h
+index f16b81c..b1f419c 100644
+--- a/schema/include/native_metal/resource_contract.h
++++ b/schema/include/native_metal/resource_contract.h
+@@ -10,11 +10,14 @@
+ extern "C" {
+ #endif
+ 
+-/* Locked Adreno 740 / 750 hardware constants */
++/* Locked Adreno 740 / 750 / X1-85 / X1-45 hardware constants */
+ #define NM_ADRENO740_CHIP_ID              UINT32_C(0x43050a01)
+ #define NM_ADRENO750_CHIP_ID              UINT32_C(0x43051401)
++#define NM_ADRENO_X1_85_CHIP_ID           UINT32_C(0x43050c01)
++#define NM_ADRENO_X1_45_CHIP_ID           UINT32_C(0x43030c00)
+ #define NM_ADRENO740_GMEM_BASE            UINT64_C(0x0000000001000000)
+ #define NM_ADRENO740_GMEM_BYTES           UINT32_C(3145728)
++#define NM_ADRENO_X1_45_GMEM_BYTES        UINT32_C(0x00180000) /* 1.5 MiB */
+ #define NM_ADRENO740_VA_START             UINT64_C(0x0000000100000000)
+ #define NM_ADRENO740_VA_SIZE              UINT64_C(0x0000ffff00000000)
+ #define NM_ADRENO740_VA_INPUT_BITS        UINT32_C(48)
+diff --git a/schema/rust/src/lib.rs b/schema/rust/src/lib.rs
+index e61bebc..3ed25d1 100644
+--- a/schema/rust/src/lib.rs
++++ b/schema/rust/src/lib.rs
+@@ -60,4 +60,15 @@ mod tests {
+         let part2 = crc32_update(part1, b"56789");
+         assert_eq!(part2, 0xCBF4_3926);
+     }
++
++    #[test]
++    fn adreno_x1_45_and_x1_85_chip_ids_supported() {
++        assert!(is_supported_adreno_chip(ADRENO740_CHIP_ID));
++        assert!(is_supported_adreno_chip(ADRENO750_CHIP_ID));
++        assert!(is_supported_adreno_chip(ADRENO_X1_85_CHIP_ID));
++        assert!(is_supported_adreno_chip(ADRENO_X1_45_CHIP_ID));
++        assert!(!is_supported_adreno_chip(0xDEAD_BEEF));
++        assert_eq!(ADRENO_X1_45_CHIP_ID, 0x4303_0C00);
++        assert_eq!(ADRENO_X1_45_GMEM_BYTES, 0x0018_0000);
++    }
+ }
+diff --git a/schema/rust/src/resource.rs b/schema/rust/src/resource.rs
+index 3ebfa84..a16a33f 100644
+--- a/schema/rust/src/resource.rs
++++ b/schema/rust/src/resource.rs
+@@ -2,13 +2,19 @@ use core::mem::{align_of, offset_of, size_of};
+ 
+ pub const ADRENO740_CHIP_ID: u32 = 0x4305_0A01;
+ pub const ADRENO750_CHIP_ID: u32 = 0x4305_1401;
++pub const ADRENO_X1_85_CHIP_ID: u32 = 0x4305_0C01;
++pub const ADRENO_X1_45_CHIP_ID: u32 = 0x4303_0C00;
+ 
+ #[inline]
+ pub const fn is_supported_adreno_chip(chip_id: u32) -> bool {
+-    chip_id == ADRENO740_CHIP_ID || chip_id == ADRENO750_CHIP_ID || chip_id == 0x4305_0C01
++    chip_id == ADRENO740_CHIP_ID
++        || chip_id == ADRENO750_CHIP_ID
++        || chip_id == ADRENO_X1_85_CHIP_ID
++        || chip_id == ADRENO_X1_45_CHIP_ID
+ }
+ pub const ADRENO740_GMEM_BASE: u64 = 0x0000_0000_0100_0000;
+ pub const ADRENO740_GMEM_BYTES: u32 = 3_145_728;
++pub const ADRENO_X1_45_GMEM_BYTES: u32 = 0x0018_0000;
+ pub const ADRENO740_VA_START: u64 = 0x0000_0001_0000_0000;
+ pub const ADRENO740_VA_SIZE: u64 = 0x0000_FFFF_0000_0000;
+ pub const ADRENO740_VA_INPUT_BITS: u32 = 48;
