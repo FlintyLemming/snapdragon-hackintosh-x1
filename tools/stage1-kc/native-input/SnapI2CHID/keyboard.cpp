@@ -4,7 +4,7 @@
 
 /* ---------------------------------------------------------- keyboard ---- */
 
-bool SnapI2CHIDKeyboard::initWithBus(SnapI2CHIDBus *bus)
+bool SnapI2CHIDKeyboard::initWithBus(SnapI2CHIDBus *bus, uint8_t keysRid, uint8_t consumerRid)
 {
     OSDictionary *props = OSDictionary::withCapacity(2);
     bool ok;
@@ -23,7 +23,9 @@ bool SnapI2CHIDKeyboard::initWithBus(SnapI2CHIDBus *bus)
     if (!ok)
         return false;
     fBus = bus;
-    bzero(&fState, sizeof(fState));
+    fKeysRid = keysRid ? keysRid : (uint8_t)HID_KBD_REPORT_KEYS;
+    fConsumerRid = consumerRid ? consumerRid : (uint8_t)HID_KBD_REPORT_CONSUMER;
+    hid_kbd_init(&fState, fKeysRid, fConsumerRid);
 #if SNAP_I2C_HID_FNKEYS
     startFnKeys();
 #endif
@@ -54,7 +56,11 @@ UInt32 SnapI2CHIDKeyboard::getProductID() { return fBus->device()->desc.product_
 UInt32 SnapI2CHIDKeyboard::getVersion() { return fBus->device()->desc.device_version; }
 /* HID country code 33, US: the A16's ANSI layout (the keyboardtype preference is keyed by it). */
 UInt32 SnapI2CHIDKeyboard::getCountryCode() { return 33; }
+#ifdef X1E_BOARD_ASUS_X1407QA
+OSString *SnapI2CHIDKeyboard::getManufacturer() { return OSString::withCString("ASUS"); }
+#else
 OSString *SnapI2CHIDKeyboard::getManufacturer() { return OSString::withCString("Lenovo"); }
+#endif
 OSString *SnapI2CHIDKeyboard::getProduct()
 {
     fProductName->retain();
@@ -177,7 +183,7 @@ void SnapI2CHIDKeyboard::resume()
     if (!fSuppressed)
         return;
     IOLog(LOG_PREFIX "keyboard event service dispatches again after %u yielded reports\n", fYieldedReports);
-    bzero(&fState, sizeof(fState));
+    hid_kbd_init(&fState, fKeysRid, fConsumerRid);
 #if SNAP_I2C_HID_FNKEYS
     fFn.yielded = 0;
 #endif
@@ -192,9 +198,9 @@ IOReturn SnapI2CHIDKeyboard::setElementValue(UInt32 usagePage, UInt32 usage, UIn
     if (usagePage != 0x08 || usage < 1 || usage > 5)
         return IOHIDEventService::setElementValue(usagePage, usage, value);
     fLeds = value ? fLeds | (1u << (usage - 1)) : fLeds & ~(1u << (usage - 1));
-    buf[0] = HID_KBD_REPORT_KEYS;
+    buf[0] = fKeysRid;
     buf[1] = (uint8_t)fLeds;
-    r = fBus->request(SnapI2CHIDBus::kRequestOutput, I2C_HID_TYPE_OUTPUT, HID_KBD_REPORT_KEYS, buf, 2, nullptr);
+    r = fBus->request(SnapI2CHIDBus::kRequestOutput, I2C_HID_TYPE_OUTPUT, fKeysRid, buf, 2, nullptr);
     if (++fLedRequests <= 64 || !(fLedRequests & 63))
         IOLog(LOG_PREFIX "keyboard LED %u: usage %u -> %u, output 0x%02x -> 0x%x\n", fLedRequests,
               (unsigned)usage, (unsigned)value, fLeds, r);
@@ -322,8 +328,8 @@ void SnapI2CHIDKeyboard::noteRejected(const uint8_t *input, uint32_t len)
         return;
     const uint32_t prefix = (uint32_t)input[0] | (uint32_t)input[1] << 8;
     const uint32_t body = prefix >= 3u && prefix - 2u <= len - 2u ? prefix - 2u : 1u;
-    if (input[2] == HID_KBD_REPORT_KEYS) {
-        IOLog(LOG_PREFIX "fn keys: transport refused an input: length prefix %u, report 54 (bytes withheld)\n", prefix);
+    if (input[2] == fKeysRid) {
+        IOLog(LOG_PREFIX "fn keys: transport refused an input: length prefix %u, report %u (bytes withheld)\n", prefix, fKeysRid);
         return;
     }
     hexBytes(bytes, sizeof(bytes), input + 2, body < 16u ? body : 16u);

@@ -205,7 +205,7 @@ static inline int32_t pcc18ToS15(uint32_t w)
 //   M_eff = mat * (1023/510), C_eff[r] = rowSum(mat[r]) * (-384/510).
 static inline bool programBothHalves(volatile uint32_t *mdp, const uint32_t mat[3][3], bool enable,
                                      uint32_t *outReadback0 = nullptr, bool xr10Decode = false,
-                                     uint32_t *outConstR = nullptr)
+                                     uint32_t *outConstR = nullptr, bool dualLm = true)
 {
     if (!mdp) return false;
     uint32_t eff[3][3];
@@ -238,7 +238,8 @@ static inline bool programBothHalves(volatile uint32_t *mdp, const uint32_t mat[
         eff[0][2], eff[1][2], eff[2][2], // input B -> R, G, B
     };
     const uint32_t bases[2] = { kDspp0PccOff, kDspp1PccOff };
-    for (int h = 0; h < 2; ++h) {
+    const int nHalves = dualLm ? 2 : 1;
+    for (int h = 0; h < nHalves; ++h) {
         uint32_t base = bases[h];
         mdp[(base + 0x04u) / 4u] = cOff[0] & kPccMask;
         mdp[(base + 0x08u) / 4u] = cOff[1] & kPccMask;
@@ -250,17 +251,18 @@ static inline bool programBothHalves(volatile uint32_t *mdp, const uint32_t mat[
     }
     __asm__ volatile("dsb sy" ::: "memory");
     mdp[(kCtl0Off + kCtlDspp0Flush) / 4u] = kDsppPccBit;
-    mdp[(kCtl0Off + kCtlDspp1Flush) / 4u] = kDsppPccBit;
+    if (dualLm)
+        mdp[(kCtl0Off + kCtlDspp1Flush) / 4u] = kDsppPccBit;
     __asm__ volatile("dsb sy" ::: "memory");
     mdp[(kCtl0Off + kCtlFlushOff) / 4u] = kCtlFlushDspp;
     __asm__ volatile("dsb sy" ::: "memory");
 
-    // Verify register writes read back cleanly on both halves
+    // Verify register writes read back cleanly on active DSPP half/halves
     uint32_t rb0 = mdp[(kDspp0PccOff + 0x10u) / 4u] & kPccMask;
-    uint32_t rb1 = mdp[(kDspp1PccOff + 0x10u) / 4u] & kPccMask;
+    uint32_t rb1 = dualLm ? (mdp[(kDspp1PccOff + 0x10u) / 4u] & kPccMask) : rb0;
     if (outReadback0) *outReadback0 = rb0;
     if (outConstR) *outConstR = mdp[(kDspp0PccOff + 0x04u) / 4u] & kPccMask;
-    return (rb0 == (words[0] & kPccMask)) && (rb1 == (words[0] & kPccMask));
+    return (rb0 == (words[0] & kPccMask)) && (!dualLm || rb1 == (words[0] & kPccMask));
 }
 
 } // namespace x1e_pcc

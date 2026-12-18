@@ -53,6 +53,16 @@
 #define QCA_EDL_BID_REQ             0x23u
 #define QCA_TLV_MAX_SEG             243u
 
+#ifdef X1E_BOARD_ASUS_X1407QA
+#define X1E_QCA_RAMPATCH_NAME       "wcnhpbtfw21.tlv"
+#define X1E_QCA_NVM_FMT             "wcnhpnv21g.b%02x"
+#define X1E_QCA_NVM_FALLBACK        "wcnhpnv21g.b10c"
+#else
+#define X1E_QCA_RAMPATCH_NAME       "hmtbtfw20.tlv"
+#define X1E_QCA_NVM_FMT             "hmtnv20.b%02x"
+#define X1E_QCA_NVM_FALLBACK        "hmtnv20.bin"
+#endif
+
 static inline uint16_t get_le16(const uint8_t *p)
 {
     return (uint16_t)p[0] | ((uint16_t)p[1] << 8);
@@ -465,12 +475,12 @@ int x1e_qca_bt_boot(const struct x1e_qca_bt_ops *ops, uint32_t target_baud,
         if (ops->log) ops->log(ops->ctx, "bt: switched UART to %u baud (code %#x)\n", target_baud, baud_code);
     }
 
-    // 3. Download rampatch (hmtbtfw20.tlv)
+    // 3. Download rampatch (hmtbtfw20.tlv on 83ED WCN7850; wcnhpbtfw21.tlv on X1407QA WCN6855)
     const uint8_t *fw_data = NULL;
     size_t fw_size = 0;
-    e = ops->get_fw(ops->ctx, "hmtbtfw20.tlv", &fw_data, &fw_size);
+    e = ops->get_fw(ops->ctx, X1E_QCA_RAMPATCH_NAME, &fw_data, &fw_size);
     if (e || !fw_data || fw_size < 32u || fw_data[0] != 1u) {
-        if (ops->log) ops->log(ops->ctx, "bt: missing/invalid hmtbtfw20.tlv (e=%d sz=%zu)\n", e, fw_size);
+        if (ops->log) ops->log(ops->ctx, "bt: missing/invalid %s (e=%d sz=%zu)\n", X1E_QCA_RAMPATCH_NAME, e, fw_size);
         return e ? e : -ENOENT;
     }
     const uint8_t dnld_mode = fw_data[14];
@@ -483,21 +493,21 @@ int x1e_qca_bt_boot(const struct x1e_qca_bt_ops *ops, uint32_t target_baud,
 
     ops->delay_ms(ops->ctx, 10);
 
-    // 4. Read Board ID & download NVM (hmtnv20.b<bid> fallback hmtnv20.bin)
+    // 4. Read Board ID & download NVM (hmtnv20.b<bid> / hmtnv20.bin on 83ED; wcnhpnv21g.b<bid> / wcnhpnv21g.b10c on X1407QA)
     uint8_t cmd_bid = QCA_EDL_BID_REQ;
     e = hci_cmd_sync(ops, info, QCA_OP_EDL_PATCH, &cmd_bid, 1, cc, sizeof(cc), &cc_len, 1500);
     if (!e && cc_len >= 8u && cc[3] == 0x00u && cc[4] == QCA_EDL_BID_REQ) {
         info->board_id = (uint16_t)(((uint16_t)cc[6] << 8) | cc[7]);
-        snprintf(info->nvm_name, sizeof(info->nvm_name), "hmtnv20.b%02x", info->board_id);
+        snprintf(info->nvm_name, sizeof(info->nvm_name), X1E_QCA_NVM_FMT, info->board_id);
     } else {
-        snprintf(info->nvm_name, sizeof(info->nvm_name), "hmtnv20.bin");
+        snprintf(info->nvm_name, sizeof(info->nvm_name), "%s", X1E_QCA_NVM_FALLBACK);
     }
 
     const uint8_t *nvm_ro = NULL;
     size_t nvm_size = 0;
     e = ops->get_fw(ops->ctx, info->nvm_name, &nvm_ro, &nvm_size);
     if (e || !nvm_ro || !nvm_size) {
-        snprintf(info->nvm_name, sizeof(info->nvm_name), "hmtnv20.bin");
+        snprintf(info->nvm_name, sizeof(info->nvm_name), "%s", X1E_QCA_NVM_FALLBACK);
         e = ops->get_fw(ops->ctx, info->nvm_name, &nvm_ro, &nvm_size);
     }
     if (e || !nvm_ro || nvm_size < 16u) {

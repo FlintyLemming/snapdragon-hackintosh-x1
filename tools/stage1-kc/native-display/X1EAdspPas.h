@@ -93,7 +93,11 @@ static constexpr uint32_t kBitReady     = 1u << 1;
 static constexpr uint32_t kBitHandover  = 1u << 2;
 static constexpr uint32_t kBitStopAck   = 1u << 3;
 
+#ifdef X1E_BOARD_ASUS_X1407QA
+static constexpr const char *kDefaultFwDir = "/private/var/firmware/qcom/x126100/ASUSTeK/vivobook-16";
+#else
 static constexpr const char *kDefaultFwDir = "/private/var/firmware/qcom/x1e80100/LENOVO/83ED";
+#endif
 
 enum Stage : int32_t {
     StIdle      = 0,

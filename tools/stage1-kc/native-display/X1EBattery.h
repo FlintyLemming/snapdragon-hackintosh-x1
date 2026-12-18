@@ -5,6 +5,8 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include "X1EUcsi.h"
+#ifndef X1E_HOST_TEST
 #include <IOKit/IOLib.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/pwr_mgt/IOPM.h>
@@ -15,8 +17,8 @@
 #include <libkern/c++/OSString.h>
 #include <libkern/c++/OSSymbol.h>
 #include "X1EAdspSurvey.h"
-#include "X1EUcsi.h"
 #include "QcomGlink.h"
+#endif
 
 namespace x1e_batt {
 
@@ -44,7 +46,13 @@ static constexpr uint32_t kNotifBatStatus   = 0x80u;
 static constexpr uint32_t kNotifBatInfo     = 0x81u;
 static constexpr uint32_t kNotifChargeState = 0x83u;
 static constexpr uint32_t kUnknownTime      = 0xFFFFFFFFu;
-static constexpr uint32_t kNominalVoltageMv = 7720u;
+#ifdef X1E_BOARD_ASUS_X1407QA
+static constexpr uint32_t kNominalVoltageMv = 11550u; // 3S Li-Ion pack (12.54V full)
+static constexpr const char *kDefaultManufacturer = "ASUS";
+#else
+static constexpr uint32_t kNominalVoltageMv = 7720u;  // 2S Li-Ion pack (Yoga Slim 7x)
+static constexpr const char *kDefaultManufacturer = "Lenovo";
+#endif
 static constexpr uint32_t kOpUcsiRead       = 0x11u;
 static constexpr uint32_t kOpUcsiWrite      = 0x12u;
 static constexpr uint32_t kOpUcsiNotify     = 0x13u;
@@ -254,13 +262,19 @@ struct BattSnapshot {
     bool limitHeld;
 };
 
-static inline uint32_t capacityMah(uint32_t value, uint32_t powerUnit)
+static inline uint32_t effectiveNominalMv(uint32_t designMv)
+{
+    return (designMv >= 3000u && designMv <= 24000u) ? designMv : kNominalVoltageMv;
+}
+
+static inline uint32_t capacityMah(uint32_t value, uint32_t powerUnit, uint32_t designMv = 0u)
 {
     return powerUnit == 0u
-        ? static_cast<uint32_t>((static_cast<uint64_t>(value) * 1000ULL) / kNominalVoltageMv)
+        ? static_cast<uint32_t>((static_cast<uint64_t>(value) * 1000ULL) / effectiveNominalMv(designMv))
         : value;
 }
 
+#ifndef X1E_HOST_TEST
 static inline bool dictionarySetNumber(OSDictionary *dictionary, const char *key, int64_t value, unsigned bits = 32u)
 {
     if (!dictionary || !key) return false;
@@ -289,9 +303,9 @@ static inline OSDictionary *createBatteryData(const BattSnapshot &s)
 {
     OSDictionary *data = OSDictionary::withCapacity(12);
     if (!data) return nullptr;
-    const uint32_t remaining = capacityMah(s.curCap, s.powerUnit);
-    const uint32_t maximum = capacityMah(s.fullCap, s.powerUnit);
-    const uint32_t design = capacityMah(s.designCap, s.powerUnit);
+    const uint32_t remaining = capacityMah(s.curCap, s.powerUnit, s.designMv);
+    const uint32_t maximum = capacityMah(s.fullCap, s.powerUnit, s.designMv);
+    const uint32_t design = capacityMah(s.designCap, s.powerUnit, s.designMv);
     bool ok = dictionarySetString(data, "Serial", s.stableSerial[0] ? s.stableSerial : "X1E-BATTERY") &&
         dictionarySetNumber(data, "RemainingCapacity", remaining) &&
         dictionarySetNumber(data, "MaxCapacity", maximum) &&
@@ -308,9 +322,11 @@ static inline OSDictionary *createBatteryData(const BattSnapshot &s)
     }
     return data;
 }
+#endif // !X1E_HOST_TEST
 
 } // namespace x1e_batt
 
+#ifndef X1E_HOST_TEST
 class AppleSmartBattery : public IOPMPowerSource {
     OSDeclareDefaultStructors(AppleSmartBattery)
 public:
@@ -359,15 +375,19 @@ public:
         setAtCriticalLevel(false);
         setCurrentCapacity(s.percent);
         setMaxCapacity(100);
+#ifdef X1E_BOARD_ASUS_X1407QA
+        setVoltage(s.voltageMv > 0 ? (int)s.voltageMv : (int)x1e_batt::effectiveNominalMv(s.designMv));
+#else
         setVoltage(s.voltageMv > 0 ? (int)s.voltageMv : 8000);
+#endif
         setAmperage(s.amperageMa);
         if (s.infoValid) setCycleCount((int)s.cycleCount);
         setFlag("FullyCharged", s.full);
         setFlag("AppleRawExternalConnected", s.external);
         setNum("InstantAmperage", s.amperageMa);
-        uint32_t rawCurMah = x1e_batt::capacityMah(s.curCap, s.powerUnit);
-        uint32_t rawFullMah = x1e_batt::capacityMah(s.fullCap, s.powerUnit);
-        uint32_t rawDesMah = x1e_batt::capacityMah(s.designCap, s.powerUnit);
+        uint32_t rawCurMah = x1e_batt::capacityMah(s.curCap, s.powerUnit, s.designMv);
+        uint32_t rawFullMah = x1e_batt::capacityMah(s.fullCap, s.powerUnit, s.designMv);
+        uint32_t rawDesMah = x1e_batt::capacityMah(s.designCap, s.powerUnit, s.designMv);
         if (rawFullMah > 0) {
             setNum("AppleRawCurrentCapacity", rawCurMah);
             setNum("AppleRawMaxCapacity", rawFullMah);
@@ -424,7 +444,7 @@ public:
                 x1e_batt::dictionarySetBool(adapterDetails, "IsWireless", wireless);
                 x1e_batt::dictionarySetString(adapterDetails, "Description", wireless ? "wireless charger" : "pd charger");
                 x1e_batt::dictionarySetString(adapterDetails, "Name", "65W USB-C Power Adapter");
-                x1e_batt::dictionarySetString(adapterDetails, "Manufacturer", "Lenovo");
+                x1e_batt::dictionarySetString(adapterDetails, "Manufacturer", x1e_batt::kDefaultManufacturer);
                 setDictionary("AdapterDetails", adapterDetails);
                 OSArray *rawAdapters = OSArray::withCapacity(1);
                 if (rawAdapters) {
@@ -493,3 +513,4 @@ public:
 };
 
 OSDefineMetaClassAndStructors(AppleSmartBatteryBank, IOService)
+#endif // !X1E_HOST_TEST

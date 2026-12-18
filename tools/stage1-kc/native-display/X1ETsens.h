@@ -14,10 +14,19 @@
 
 namespace x1e_tsens {
 
+#ifdef X1E_BOARD_ASUS_X1407QA
+// ASUS Vivobook 14 X1407QA (qcom,x1p42100 Purwa): only 3 TSENS controllers exist in live DT
+// (0x0c271000..0x0c273000); 0x0c274000 does not exist and must never be mapped.
+static constexpr uint32_t kNumControllers = 3u;
+static constexpr uint64_t kTmPhys[kNumControllers] = {
+    0x0c271000ULL, 0x0c272000ULL, 0x0c273000ULL
+};
+#else
 static constexpr uint32_t kNumControllers = 4u;
 static constexpr uint64_t kTmPhys[kNumControllers] = {
     0x0c271000ULL, 0x0c272000ULL, 0x0c273000ULL, 0x0c274000ULL
 };
+#endif
 static constexpr uint64_t kTmSize = 0x1000ULL;
 
 static constexpr uint32_t kTmSnStatusBase = 0x00a0u;
@@ -72,7 +81,7 @@ static inline Snapshot sampleAll(volatile uint8_t *const tmBases[kNumControllers
     snap.overallMaxMc = -100000;
 
     bool any = false;
-    for (uint32_t c = 0; c < 3u; ++c) {
+    for (uint32_t c = 0; c < kNumControllers && c < 3u; ++c) {
         if (!tmBases[c]) continue;
         for (uint32_t ch = 1u; ch <= 10u; ++ch) {
             int32_t mc = 0;
@@ -83,6 +92,7 @@ static inline Snapshot sampleAll(volatile uint8_t *const tmBases[kNumControllers
             }
         }
     }
+#ifndef X1E_BOARD_ASUS_X1407QA
     if (tmBases[3]) {
         for (uint32_t ch = 1u; ch <= 4u; ++ch) {
             int32_t mc = 0;
@@ -101,6 +111,7 @@ static inline Snapshot sampleAll(volatile uint8_t *const tmBases[kNumControllers
             }
         }
     }
+#endif
     snap.valid = any;
     return snap;
 }

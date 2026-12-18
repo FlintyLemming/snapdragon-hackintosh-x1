@@ -424,8 +424,13 @@ private:
     static constexpr unsigned kMaxTimings = 6;
     uint32_t fTimingCount;
     uint32_t fTimingHz[kMaxTimings];
+#ifdef X1E_BOARD_ASUS_X1407QA
+    // ASUS Vivobook 14 X1407QA 14-inch 16:10 LCD panel physical size (300 x 190 mm)
+    static constexpr uint32_t kWidthMM = 300, kHeightMM = 190;
+#else
     // Yoga Slim 7x 14.5-inch OLED 面板真实物理尺寸 (302 x 189 mm)
     static constexpr uint32_t kWidthMM = 302, kHeightMM = 189;
+#endif
     static constexpr uint32_t kColorID = 100, kTimingID = 1000;  // AppleParavirtDisplay's IDs of its first color and timing element
 
     bool clean_queue_gated();
@@ -745,6 +750,7 @@ private:
         uint64_t pa0 = 0;               // F0-1: first physical page (scanout write watch key)
     };
     uint32_t fDpuFlipMode = 0;          // boot-arg x1e-dpu-flip: 0=off, 1=CB4 S1 only, 2=zero-copy VIG0/1 flip
+    bool fDpuDualLm = true;             // auto-detected in initDpuVsync(): dual-LM (VIG0+VIG1) vs single-LM (VIG0)
     bool fDpuSmmuReady = false;
     bool fDpuCursorReady = false;       // G4c: DMA_0/DMA_1 hardware cursor active
     bool fDpuCursorLeftOn = false;
@@ -1541,10 +1547,16 @@ static volatile uint8_t *gX1EScmiShmemBase = nullptr;
 static uint16_t gX1EScmiToken = 1u;
 static uint32_t gX1ECpuLevels[32] = {};
 static uint32_t gX1ECpuLevelCount = 0u;
-static uint32_t gX1ECpuCurKhz = 2976000u;
-static uint32_t gX1ECpuMinKhz = 710400u;
-static uint32_t gX1ECpuMaxKhz = 3417600u;
-static uint32_t gX1ECpuSustainedKhz = 3417600u;
+static constexpr uint32_t kX1ENumDomains  = x1e_cpufreq::kNumDomains;
+static constexpr uint32_t kX1ENumCpus     = x1e_cpufreq::kNumCpus;
+static constexpr uint32_t kX1ENumOpps     = x1e_cpufreq::kNumOpps;
+static constexpr uint32_t kX1EMaxOppLevel = x1e_cpufreq::kMaxOppLevel;
+static constexpr auto &kX1EOppKhz         = x1e_cpufreq::kOppKhz;
+
+static uint32_t gX1ECpuCurKhz = kX1EOppKhz[kX1EMaxOppLevel >= 2u ? (kX1EMaxOppLevel - 2u) : kX1EMaxOppLevel];
+static uint32_t gX1ECpuMinKhz = kX1EOppKhz[0];
+static uint32_t gX1ECpuMaxKhz = kX1EOppKhz[kX1EMaxOppLevel];
+static uint32_t gX1ECpuSustainedKhz = kX1EOppKhz[kX1EMaxOppLevel];
 static uint32_t gX1ECpuSustainedLvl = 0u;
 static uint32_t gX1ECpuFreqMult = 1u; // kHz per perf_level unit (computed from sustained_freq / sustained_level)
 static int gX1ECpuFreqGov = 0;        // 0=manual, 1=dynamic, 2=max, 3=cluster-dvfs+tsens
@@ -1553,17 +1565,29 @@ static thread_call_t gX1ECpuGovCall = nullptr;
 static uint64_t gX1ECpuGovLastFrames = 0u;
 static uint32_t gX1ECpuGovIdleTicks = 0u;
 
-// A2/A3: Per-cluster 13-OPP state & TSENS v2 thermal state
-static uint32_t gX1EClusterHwLvl[3] = { 12u, 12u, 12u };
-static volatile uint32_t gX1EClusterCurKhz[3] = { 3417600u, 3417600u, 3417600u };
-static volatile uint32_t gX1EClusterUtil1s[3] = { 0u, 0u, 0u };
-static uint32_t gX1EClusterHoldTicks[3] = { 0u, 0u, 0u };
-static uint32_t gX1EClusterDownDiv[3] = { 0u, 0u, 0u };
-static uint64_t gX1EPrevCpuBusy[12] = {};
-static uint64_t gX1EPrevCpuIdle[12] = {};
+// A2/A3: Per-cluster OPP state & TSENS v2 thermal state
+static uint32_t gX1EClusterHwLvl[kX1ENumDomains] = {
+#ifdef X1E_BOARD_ASUS_X1407QA
+    kX1EMaxOppLevel, kX1EMaxOppLevel
+#else
+    kX1EMaxOppLevel, kX1EMaxOppLevel, kX1EMaxOppLevel
+#endif
+};
+static volatile uint32_t gX1EClusterCurKhz[kX1ENumDomains] = {
+#ifdef X1E_BOARD_ASUS_X1407QA
+    kX1EOppKhz[kX1EMaxOppLevel], kX1EOppKhz[kX1EMaxOppLevel]
+#else
+    kX1EOppKhz[kX1EMaxOppLevel], kX1EOppKhz[kX1EMaxOppLevel], kX1EOppKhz[kX1EMaxOppLevel]
+#endif
+};
+static volatile uint32_t gX1EClusterUtil1s[kX1ENumDomains] = {};
+static uint32_t gX1EClusterHoldTicks[kX1ENumDomains] = {};
+static uint32_t gX1EClusterDownDiv[kX1ENumDomains] = {};
+static uint64_t gX1EPrevCpuBusy[kX1ENumCpus] = {};
+static uint64_t gX1EPrevCpuIdle[kX1ENumCpus] = {};
 static bool gX1EPerCpuInit = false;
 static constexpr uint32_t kX1EUtilWinTicks = 20u; // 20 * 50 ms = 1.0 s
-static uint32_t gX1EUtilRing[3][kX1EUtilWinTicks] = {};
+static uint32_t gX1EUtilRing[kX1ENumDomains][kX1EUtilWinTicks] = {};
 static uint32_t gX1EUtilRingIdx = 0u;
 static uint32_t gX1EUtilRingCount = 0u;
 
@@ -1573,8 +1597,8 @@ static volatile uint8_t *gX1ETsensBases[x1e_tsens::kNumControllers] = {};
 static bool gX1ETsensMapFailed = false;
 static x1e_tsens::Snapshot gX1ETsensLastSnap = {};
 static volatile int32_t gX1EThermalLimitC = 95;
-static volatile int32_t gX1EThermalState = 0; // 0=normal, 1=soft(2.52GHz), 2=crit(806MHz+GPU390)
-static volatile uint32_t gX1EThermalMaxLvl = 12u;
+static volatile int32_t gX1EThermalState = 0; // 0=normal, 1=soft, 2=crit(806MHz+GPU390)
+static volatile uint32_t gX1EThermalMaxLvl = kX1EMaxOppLevel;
 
 static bool x1eCpuFreqEnsureMappedLocked()
 {
@@ -1604,16 +1628,11 @@ static bool x1eCpuFreqEnsureMappedLocked()
     return true;
 }
 
-static constexpr uint32_t kX1EOppKhz[13] = {
-    710400u,  806400u,  998400u,  1190400u, 1440000u,
-    1670400u, 1920000u, 2188800u, 2515200u, 2707200u,
-    2976000u, 3206400u, 3417600u
-};
 static volatile int gX1ECpuGovSleeping = 0;
 
 static uint32_t x1eCpuLevelToKhz(uint32_t lvl)
 {
-    if (lvl < 13u)
+    if (lvl < kX1ENumOpps)
         return kX1EOppKhz[lvl];
     if (gX1ECpuSustainedLvl > 0u && gX1ECpuSustainedKhz > 0u)
         return (uint32_t)(((uint64_t)lvl * gX1ECpuSustainedKhz + (gX1ECpuSustainedLvl / 2u)) / gX1ECpuSustainedLvl);
@@ -1622,11 +1641,11 @@ static uint32_t x1eCpuLevelToKhz(uint32_t lvl)
 
 static uint32_t x1eCpuKhzToNearestLevel(uint32_t wantKhz)
 {
-    if (wantKhz <= 12u)
+    if (wantKhz <= kX1EMaxOppLevel)
         return wantKhz;
     uint32_t bestLvl = 0u;
     uint32_t bestDiff = 0xFFFFFFFFu;
-    for (uint32_t i = 0; i < 13u; ++i) {
+    for (uint32_t i = 0; i < kX1ENumOpps; ++i) {
         uint32_t khz = kX1EOppKhz[i];
         uint32_t d = (khz > wantKhz) ? (khz - wantKhz) : (wantKhz - khz);
         if (d < bestDiff) {
@@ -1687,15 +1706,15 @@ static int x1eCpuFreqProbeLocked(char *outBuf, size_t outSize)
         gX1ECpuMaxKhz = x1eCpuLevelToKhz(gX1ECpuLevels[gX1ECpuLevelCount - 1u]);
     }
 
-    uint32_t cur[3] = { 0, 0, 0 };
-    int rcGet[3] = { -1, -1, -1 };
-    for (uint32_t d = 0; d < 3u; ++d) {
+    uint32_t cur[kX1ENumDomains] = {};
+    int rcGet[kX1ENumDomains];
+    for (uint32_t d = 0; d < kX1ENumDomains; ++d) {
         rcGet[d] = x1e_cpufreq::perfGetLevel(gX1ECpucpTxBase, gX1EScmiShmemBase,
                                              d, &cur[d], gX1EScmiToken++, x1eAuxDelayUs);
     }
     if (rcGet[0] == 0) {
-        for (uint32_t d = 0; d < 3u; ++d) {
-            uint32_t l = (rcGet[d] == 0 && cur[d] <= 12u) ? cur[d] : 12u;
+        for (uint32_t d = 0; d < kX1ENumDomains; ++d) {
+            uint32_t l = (rcGet[d] == 0 && cur[d] <= kX1EMaxOppLevel) ? cur[d] : kX1EMaxOppLevel;
             gX1EClusterHwLvl[d] = l;
             __atomic_store_n(&gX1EClusterCurKhz[d], x1eCpuLevelToKhz(l), __ATOMIC_RELEASE);
         }
@@ -1704,6 +1723,15 @@ static int x1eCpuFreqProbeLocked(char *outBuf, size_t outSize)
     }
 
     if (outBuf && outSize > 0) {
+#ifdef X1E_BOARD_ASUS_X1407QA
+        snprintf(outBuf, outSize,
+            "ver=0x%x(rc=%d) sust=%ukHz/lvl=%u nOpp=%u min=%u max=%u cur=[%u(%ukHz),%u(%ukHz)] rc=[%d,%d]",
+            ver, rv.rc, gX1ECpuSustainedKhz, gX1ECpuSustainedLvl, gX1ECpuLevelCount,
+            gX1ECpuMinKhz, gX1ECpuMaxKhz,
+            cur[0], x1eCpuLevelToKhz(cur[0]),
+            cur[1], x1eCpuLevelToKhz(cur[1]),
+            rcGet[0], rcGet[1]);
+#else
         snprintf(outBuf, outSize,
             "ver=0x%x(rc=%d) sust=%ukHz/lvl=%u nOpp=%u min=%u max=%u cur=[%u(%ukHz),%u(%ukHz),%u(%ukHz)] rc=[%d,%d,%d]",
             ver, rv.rc, gX1ECpuSustainedKhz, gX1ECpuSustainedLvl, gX1ECpuLevelCount,
@@ -1712,6 +1740,7 @@ static int x1eCpuFreqProbeLocked(char *outBuf, size_t outSize)
             cur[1], x1eCpuLevelToKhz(cur[1]),
             cur[2], x1eCpuLevelToKhz(cur[2]),
             rcGet[0], rcGet[1], rcGet[2]);
+#endif
     }
     return (rv.rc == 0 && rcGet[0] == 0) ? 0 : EIO;
 }
@@ -1733,7 +1762,7 @@ static int x1eCpuFreqSetAllClustersKhz(uint32_t wantKhz)
 
     uint32_t lvl = x1eCpuKhzToNearestLevel(wantKhz);
     int rc = 0;
-    for (uint32_t d = 0; d < 3u; ++d) {
+    for (uint32_t d = 0; d < kX1ENumDomains; ++d) {
         int r = x1e_cpufreq::perfSetLevel(gX1ECpucpTxBase, gX1EScmiShmemBase,
                                           d, lvl, gX1EScmiToken++, x1eAuxDelayUs);
         if (r != 0) rc = r;
@@ -1743,7 +1772,7 @@ static int x1eCpuFreqSetAllClustersKhz(uint32_t wantKhz)
                                          0u, &rb, gX1EScmiToken++, x1eAuxDelayUs);
     uint32_t actualKhz = x1eCpuLevelToKhz(lvl);
     if (rc == 0) {
-        for (uint32_t d = 0; d < 3u; ++d) {
+        for (uint32_t d = 0; d < kX1ENumDomains; ++d) {
             gX1EClusterHwLvl[d] = lvl;
             __atomic_store_n(&gX1EClusterCurKhz[d], actualKhz, __ATOMIC_RELEASE);
         }
@@ -1762,7 +1791,7 @@ static int x1eCpuFreqSetAllClustersKhz(uint32_t wantKhz)
     return rc == 0 ? 0 : EIO;
 }
 
-static int x1eCpuFreqSetClusterLevels(const uint32_t wantLvls[3], bool force)
+static int x1eCpuFreqSetClusterLevels(const uint32_t wantLvls[kX1ENumDomains], bool force)
 {
     if (!gX1ECpuFreqLock)
         gX1ECpuFreqLock = IOLockAlloc();
@@ -1779,8 +1808,8 @@ static int x1eCpuFreqSetClusterLevels(const uint32_t wantLvls[3], bool force)
 
     int rc = 0;
     uint32_t maxKhz = 0u;
-    for (uint32_t d = 0; d < 3u; ++d) {
-        uint32_t lvl = (wantLvls[d] <= 12u) ? wantLvls[d] : 12u;
+    for (uint32_t d = 0; d < kX1ENumDomains; ++d) {
+        uint32_t lvl = (wantLvls[d] <= kX1EMaxOppLevel) ? wantLvls[d] : kX1EMaxOppLevel;
         if (force || lvl != gX1EClusterHwLvl[d]) {
             int r = x1e_cpufreq::perfSetLevel(gX1ECpucpTxBase, gX1EScmiShmemBase,
                                               d, lvl, gX1EScmiToken++, x1eAuxDelayUs);
@@ -1829,9 +1858,9 @@ static int x1eCpuFreqKhzSysctl(struct sysctl_oid *oidp, void *arg1, int arg2, st
     int err = sysctl_handle_int(oidp, &val, 0, req);
     if (err || !req->newptr) return err;
     uint32_t want = (uint32_t)val;
-    if (val == 1) want = gX1ECpuMaxKhz;       // shortcut: 1 = max
-    else if (val == 2) want = gX1ECpuMinKhz;  // shortcut: 2 = min
-    else if (val == 3) want = 2515200u;       // shortcut: 3 = balanced
+    if (val == 1) want = gX1ECpuMaxKhz;                  // shortcut: 1 = max
+    else if (val == 2) want = gX1ECpuMinKhz;             // shortcut: 2 = min
+    else if (val == 3) want = x1e_cpufreq::kBalancedKhz; // shortcut: 3 = balanced
     if (want < 500000u || want > 5000000u) return EINVAL;
     return x1eCpuFreqSetAllClustersKhz(want);
 }
@@ -1902,7 +1931,7 @@ static x1e_tsens::Snapshot x1eTsensSampleAndUpdate()
                   prev, next, whole, frac, limitC);
             __atomic_store_n(&gX1EThermalState, next, __ATOMIC_RELEASE);
         }
-        uint32_t maxLvl = (next == 2) ? 1u : (next == 1 ? 8u : 12u);
+        uint32_t maxLvl = (next == 2) ? 1u : (next == 1 ? x1e_cpufreq::kSoftThrottleLvl : kX1EMaxOppLevel);
         __atomic_store_n(&gX1EThermalMaxLvl, maxLvl, __ATOMIC_RELEASE);
 
         // Route 2: 5-tier GPU thermal ceiling with hysteresis so sustained OC never overheats:
@@ -1952,19 +1981,22 @@ static void x1eWakeCpuGovAsync(void)
         thread_call_enter(gX1ECpuGovCall);
 }
 
-static uint32_t x1eClusterTargetLvl(uint32_t d, const uint32_t maxU[3], const uint32_t sumU[3],
+static uint32_t x1eClusterTargetLvl(uint32_t d, const uint32_t maxU[kX1ENumDomains], const uint32_t sumU[kX1ENumDomains],
                                       uint32_t totalBusyPct, uint32_t busiestCluster, bool uiActive,
                                       bool inputBoost, bool animBoost, uint32_t top1Cluster, uint32_t top2Cluster)
 {
     uint32_t lvl = 0u;
+    const uint32_t maxLvl = kX1EMaxOppLevel;
+    const uint32_t hiLvl  = (kX1EMaxOppLevel >= 2u) ? (kX1EMaxOppLevel - 2u) : kX1EMaxOppLevel;
+    const uint32_t midLvl = x1e_cpufreq::kSoftThrottleLvl;
     const bool uiBoost = inputBoost || animBoost;
     const uint32_t fullThr = uiBoost ? 25u : 40u;
     if (maxU[d] >= fullThr || sumU[d] >= 75u || (totalBusyPct >= 75u && d == busiestCluster)) {
-        lvl = 12u; // 3417600 kHz
+        lvl = maxLvl;
     } else if (maxU[d] >= 45u) {
-        lvl = 10u; // 2976000 kHz
+        lvl = hiLvl;
     } else if (maxU[d] >= 35u) {
-        lvl = 8u;  // 2515200 kHz
+        lvl = midLvl;
     } else if (maxU[d] >= 25u) {
         lvl = 6u;  // 1920000 kHz
     } else if (maxU[d] >= 18u) {
@@ -1980,21 +2012,20 @@ static uint32_t x1eClusterTargetLvl(uint32_t d, const uint32_t maxU[3], const ui
         const uint32_t busyThr = inputBoost ? 60u : 50u;
         if (totalBusyPct >= busyThr) {
             // 5.26 / 5.36: Under concurrent CPU load during active HID interaction or sustained UI animation
-            // (e.g. cold-starting Maps/Photos while dragging Safari or scrolling), hold top-2 clusters at 3.42 GHz
-            // and 3rd cluster at 2.98 GHz to prevent WindowServer CPU encode jitter; drops when idle.
-            if ((d == top1Cluster || d == top2Cluster) && lvl < 12u)
-                lvl = 12u; // 3417600 kHz
-            else if (lvl < 10u)
-                lvl = 10u; // 2976000 kHz
-        } else if ((d == top1Cluster || d == top2Cluster) && lvl < 10u) {
-            lvl = 10u; // 2976000 kHz floor on top-2 active clusters during 550ms input / sustained animation window
+            // hold top-2 clusters at max OPP and remaining cluster at hiLvl to prevent WindowServer encode jitter.
+            if ((d == top1Cluster || d == top2Cluster) && lvl < maxLvl)
+                lvl = maxLvl;
+            else if (lvl < hiLvl)
+                lvl = hiLvl;
+        } else if ((d == top1Cluster || d == top2Cluster) && lvl < hiLvl) {
+            lvl = hiLvl;
         } else if (lvl < 5u) {
             lvl = 5u;  // 1670400 kHz floor on remaining cluster
         }
     } else if (uiActive && d == busiestCluster && lvl < 5u) {
         lvl = 5u; // 1670400 kHz floor only on the active UI cluster
     }
-    return lvl;
+    return (lvl <= maxLvl) ? lvl : maxLvl;
 }
 
 static int x1eInputBoostSysctl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req)
@@ -2048,7 +2079,7 @@ static void x1eCpuGovTick(thread_call_param_t, thread_call_param_t)
         (void)x1eTsensSampleAndUpdate();
     }
     uint32_t thermalMaxLvl = __atomic_load_n(&gX1EThermalMaxLvl, __ATOMIC_ACQUIRE);
-    if (thermalMaxLvl > 12u) thermalMaxLvl = 12u;
+    if (thermalMaxLvl > kX1EMaxOppLevel) thermalMaxLvl = kX1EMaxOppLevel;
 
     uint64_t frames = gX1EDisplay ? __atomic_load_n(&gX1EDisplay->fFrames, __ATOMIC_RELAXED) : 0u;
     bool uiActive = (frames != gX1ECpuGovLastFrames);
@@ -2063,10 +2094,10 @@ static void x1eCpuGovTick(thread_call_param_t, thread_call_param_t)
     const bool animBoost = (gX1ECpuAnimStreak >= 3u);
 
     if (gov == 3) {
-        uint32_t maxU[3] = { 0u, 0u, 0u };
-        uint32_t sumU[3] = { 0u, 0u, 0u };
+        uint32_t maxU[kX1ENumDomains] = {};
+        uint32_t sumU[kX1ENumDomains] = {};
         bool okSample = true;
-        for (uint32_t c = 0; c < 12u; ++c) {
+        for (uint32_t c = 0; c < kX1ENumCpus; ++c) {
             uint64_t b = 0, idl = 0;
             if (x1e_get_cpu_busy_idle(c, &b, &idl) != 0) {
                 okSample = false;
@@ -2079,8 +2110,10 @@ static void x1eCpuGovTick(thread_call_param_t, thread_call_param_t)
                 uint32_t u = (tot > 0ULL) ? static_cast<uint32_t>((db * 100ULL) / tot) : 0u;
                 if (u > 100u) u = 100u;
                 uint32_t d = c >> 2;
-                if (u > maxU[d]) maxU[d] = u;
-                sumU[d] += u;
+                if (d < kX1ENumDomains) {
+                    if (u > maxU[d]) maxU[d] = u;
+                    sumU[d] += u;
+                }
             }
             gX1EPrevCpuBusy[c] = b;
             gX1EPrevCpuIdle[c] = idl;
@@ -2091,8 +2124,12 @@ static void x1eCpuGovTick(thread_call_param_t, thread_call_param_t)
             if (gX1EUtilRingCount < kX1EUtilWinTicks)
                 gX1EUtilRingCount++;
             uint32_t peakMaxU = 0u;
-            for (uint32_t d = 0; d < 3u; ++d) {
+            uint32_t totalBusyPct = 0u;
+            uint32_t busiestCluster = 0u;
+            for (uint32_t d = 0; d < kX1ENumDomains; ++d) {
                 if (maxU[d] > peakMaxU) peakMaxU = maxU[d];
+                totalBusyPct += sumU[d];
+                if (sumU[d] > sumU[busiestCluster]) busiestCluster = d;
                 gX1EUtilRing[d][rIdx] = sumU[d] / 4u;
                 uint32_t acc = 0u;
                 for (uint32_t k = 0; k < gX1EUtilRingCount; ++k)
@@ -2104,21 +2141,18 @@ static void x1eCpuGovTick(thread_call_param_t, thread_call_param_t)
             if (shared)
                 __atomic_store_n(&shared->cpuMaxClusterUtil, peakMaxU, __ATOMIC_RELAXED);
 
-            uint32_t totalBusyPct = sumU[0] + sumU[1] + sumU[2];
-            uint32_t busiestCluster = 0u;
-            if (sumU[1] > sumU[busiestCluster]) busiestCluster = 1u;
-            if (sumU[2] > sumU[busiestCluster]) busiestCluster = 2u;
-
             uint32_t top1Cluster = busiestCluster;
-            uint32_t top2Cluster = (top1Cluster == 0u) ? 1u : 0u;
-            for (uint32_t d = 0; d < 3u; ++d) {
+            uint32_t top2Cluster = (top1Cluster == 0u && kX1ENumDomains > 1u) ? 1u : 0u;
+            for (uint32_t d = 0; d < kX1ENumDomains; ++d) {
                 if (d != top1Cluster && sumU[d] >= sumU[top2Cluster])
                     top2Cluster = d;
             }
 
-            uint32_t nextL[3] = { gX1EClusterHwLvl[0], gX1EClusterHwLvl[1], gX1EClusterHwLvl[2] };
+            uint32_t nextL[kX1ENumDomains] = {};
+            for (uint32_t d = 0; d < kX1ENumDomains; ++d)
+                nextL[d] = gX1EClusterHwLvl[d];
             bool anyChange = false;
-            for (uint32_t d = 0; d < 3u; ++d) {
+            for (uint32_t d = 0; d < kX1ENumDomains; ++d) {
                 uint32_t curL = gX1EClusterHwLvl[d];
                 uint32_t wantL = x1eClusterTargetLvl(d, maxU, sumU, totalBusyPct, busiestCluster, uiActive,
                                                      inputBoost, animBoost, top1Cluster, top2Cluster);
@@ -2226,6 +2260,14 @@ SYSCTL_OID_MANUAL(_debug, OID_AUTO, x1e_cpufreq_gov, CTLTYPE_INT | CTLFLAG_RW | 
 static int x1eCpuFreqClustersSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 {
     char buf[160];
+#ifdef X1E_BOARD_ASUS_X1407QA
+    snprintf(buf, sizeof(buf), "c0=%ukHz(%u%%) c1=%ukHz(%u%%) thr=%d",
+             __atomic_load_n(&gX1EClusterCurKhz[0], __ATOMIC_RELAXED),
+             __atomic_load_n(&gX1EClusterUtil1s[0], __ATOMIC_RELAXED),
+             __atomic_load_n(&gX1EClusterCurKhz[1], __ATOMIC_RELAXED),
+             __atomic_load_n(&gX1EClusterUtil1s[1], __ATOMIC_RELAXED),
+             __atomic_load_n(&gX1EThermalState, __ATOMIC_RELAXED));
+#else
     snprintf(buf, sizeof(buf), "c0=%ukHz(%u%%) c1=%ukHz(%u%%) c2=%ukHz(%u%%) thr=%d",
              __atomic_load_n(&gX1EClusterCurKhz[0], __ATOMIC_RELAXED),
              __atomic_load_n(&gX1EClusterUtil1s[0], __ATOMIC_RELAXED),
@@ -2234,6 +2276,7 @@ static int x1eCpuFreqClustersSysctl(struct sysctl_oid *, void *, int, struct sys
              __atomic_load_n(&gX1EClusterCurKhz[2], __ATOMIC_RELAXED),
              __atomic_load_n(&gX1EClusterUtil1s[2], __ATOMIC_RELAXED),
              __atomic_load_n(&gX1EThermalState, __ATOMIC_RELAXED));
+#endif
     return SYSCTL_OUT(req, buf, strlen(buf) + 1u);
 }
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, x1e_cpufreq_clusters, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_ANYBODY | CTLFLAG_LOCKED,
@@ -2243,8 +2286,9 @@ SYSCTL_OID_MANUAL(_debug, OID_AUTO, x1e_cpufreq_clusters, CTLTYPE_STRING | CTLFL
 static int x1eCpuFreqClusterKhzSysctl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req)
 {
     (void)arg1;
-    int idx = (arg2 >= 0 && arg2 < 3) ? arg2 : 0;
-    int val = static_cast<int>(__atomic_load_n(&gX1EClusterCurKhz[idx], __ATOMIC_RELAXED));
+    int val = 0;
+    if (arg2 >= 0 && static_cast<uint32_t>(arg2) < kX1ENumDomains)
+        val = static_cast<int>(__atomic_load_n(&gX1EClusterCurKhz[arg2], __ATOMIC_RELAXED));
     return sysctl_handle_int(oidp, &val, 0, req);
 }
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, x1e_cpufreq_c0_khz, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_ANYBODY | CTLFLAG_LOCKED,
@@ -4437,9 +4481,17 @@ static int32_t gX1ELidReportedState = -1;
 static int32_t gX1ELidCandState = -1;
 static uint32_t gX1ELidCandStreak = 0u;
 static bool gX1ELidSysctlRegistered = false;
+static bool gX1ELidEnabled =
+#ifdef X1E_BOARD_ASUS_X1407QA
+    false;
+#else
+    true;
+#endif
 
 static int x1eReadLidOpenRaw()
 {
+    if (!gX1ELidEnabled)
+        return 1; // lid GPIO poll disabled on this board/boot-args; fail-open without touching TLMM
     if (!gX1ELidReg) {
         if (IODeviceMemory *m = IODeviceMemory::withRange(kX1ELidGpioPhys, 0x1000ULL)) {
             gX1ELidMap = m->map(kIOMapAnywhere | kIOMapInhibitCache);
@@ -4544,7 +4596,7 @@ static IOReturn x1eSystemSleepWakeHandler(void *, void *, UInt32 messageType, IO
         __atomic_store_n(&gX1ECpuGovSleeping, 0, __ATOMIC_RELEASE);
         const int gov = __atomic_load_n(&gX1ECpuFreqGov, __ATOMIC_ACQUIRE);
         if (gX1ECpuFreqReady && gov >= 1)
-            (void)x1eCpuFreqSetAllClustersKhz(gov == 2 ? gX1ECpuMaxKhz : 2515200u);
+            (void)x1eCpuFreqSetAllClustersKhz(gov == 2 ? gX1ECpuMaxKhz : x1e_cpufreq::kBalancedKhz);
         if (shared) {
             if (auto gpuFn = __atomic_load_n(&shared->gpuPostWakeFn, __ATOMIC_ACQUIRE))
                 gpuFn();
@@ -4679,13 +4731,26 @@ static void x1eRegisterCursorSysctls(thread_call_param_t, thread_call_param_t)
     x1eAlsPublishStart();
     sysctl_register_oid(&sysctl__debug_x1e_lid_open);
     gX1ELidSysctlRegistered = true;
-    (void)x1eReadLidOpenRaw();
+    {
+#ifdef X1E_BOARD_ASUS_X1407QA
+        uint32_t lidEn = x1e_sleep_enabled() ? 1u : 0u;
+#else
+        uint32_t lidEn = 1u;
+#endif
+        PE_parse_boot_argn("x1e-lid", &lidEn, sizeof(lidEn));
+        gX1ELidEnabled = (lidEn != 0u);
+    }
     if (!gX1ESleepNotifier)
         gX1ESleepNotifier = registerPrioritySleepWakeInterest(x1eSystemSleepWakeHandler, nullptr, nullptr);
-    if (!gX1ELidPollCall)
-        gX1ELidPollCall = thread_call_allocate(x1eLidPollTick, nullptr);
-    if (gX1ELidPollCall)
-        x1eLidPollTick(nullptr, nullptr);
+    if (gX1ELidEnabled) {
+        (void)x1eReadLidOpenRaw();
+        if (!gX1ELidPollCall)
+            gX1ELidPollCall = thread_call_allocate(x1eLidPollTick, nullptr);
+        if (gX1ELidPollCall)
+            x1eLidPollTick(nullptr, nullptr);
+    } else {
+        IOLog("[x1e-lid] disabled at boot (x1e-lid=0)\n");
+    }
     {
         uint32_t battMode = 0;
         uint32_t qrtrProbe = 0;
@@ -4749,12 +4814,12 @@ static void x1eRegisterCursorSysctls(thread_call_param_t, thread_call_param_t)
     {
         uint32_t mlMode = 0u;
         PE_parse_boot_argn("x1e-memlat", &mlMode, sizeof(mlMode));
-        if (!gX1ECpuFreqLock) gX1ECpuFreqLock = IOLockAlloc();
-        if (gX1ECpuFreqLock) IOLockLock(gX1ECpuFreqLock);
-        int mlrc = 0;
-        char mlBuf[384] = {};
-        if (x1eCpuFreqEnsureMappedLocked()) {
-            if (mlMode >= 1u) {
+        if (mlMode >= 1u) {
+            if (!gX1ECpuFreqLock) gX1ECpuFreqLock = IOLockAlloc();
+            if (gX1ECpuFreqLock) IOLockLock(gX1ECpuFreqLock);
+            int mlrc = 0;
+            char mlBuf[384] = {};
+            if (x1eCpuFreqEnsureMappedLocked()) {
                 mlrc = x1e_memlat::startHamoa(gX1ECpucpTxBase, gX1EScmiShmemBase,
                                               gX1EScmiToken, x1eAuxDelayUs, gX1EMemlatState);
                 if (mlrc == 0) {
@@ -4762,16 +4827,15 @@ static void x1eRegisterCursorSysctls(thread_call_param_t, thread_call_param_t)
                                                        gX1EScmiToken, x1eAuxDelayUs, gX1EMemlatState);
                 }
             } else {
-                mlrc = x1e_memlat::probeVersion(gX1ECpucpTxBase, gX1EScmiShmemBase,
-                                                gX1EScmiToken, x1eAuxDelayUs, gX1EMemlatState);
+                mlrc = ENOMEM;
             }
+            x1eMemlatFormatStatusLocked(mlBuf, sizeof(mlBuf));
+            if (gX1ECpuFreqLock) IOLockUnlock(gX1ECpuFreqLock);
+            if (gX1EDisplay) gX1EDisplay->setProperty("X1EMemlat", mlBuf);
+            IOLog("X1EMemlat: boot-init mode=%u rc=%d %s\n", mlMode, mlrc, mlBuf);
         } else {
-            mlrc = ENOMEM;
+            IOLog("X1EMemlat: disabled at boot (x1e-memlat=0)\n");
         }
-        x1eMemlatFormatStatusLocked(mlBuf, sizeof(mlBuf));
-        if (gX1ECpuFreqLock) IOLockUnlock(gX1ECpuFreqLock);
-        if (gX1EDisplay) gX1EDisplay->setProperty("X1EMemlat", mlBuf);
-        IOLog("X1EMemlat: boot-init mode=%u rc=%d %s\n", mlMode, mlrc, mlBuf);
     }
     gX1ECursorSysctlsRegistered = true;
     IOLog("XnuDisplay: R1 cursor sysctls registered (debug.x1e_cursor_model / _test / _regs / x1e_dpu_90hz)\n");
@@ -4790,10 +4854,15 @@ bool XnuDisplay::start(IOService *provider)
 {
     if (fPanel) return startExternalHead(provider);
     (void)x1ePlatformSharedInit();
-    fRefreshHz = 90;
+#ifdef X1E_BOARD_ASUS_X1407QA
+    static constexpr uint32_t kDefaultRefreshHz = 60u;
+#else
+    static constexpr uint32_t kDefaultRefreshHz = 90u;
+#endif
+    fRefreshHz = kDefaultRefreshHz;
     PE_parse_boot_argn("droidvm-display-hz", &fRefreshHz, sizeof(fRefreshHz));
     if (fRefreshHz < 30 || fRefreshHz > 240)
-        fRefreshHz = 90;
+        fRefreshHz = kDefaultRefreshHz;
     fHostMaxHz = fRefreshHz;
     PE_parse_boot_argn("x1e-dpu-90hz", &fDpu90HzMode, sizeof(fDpu90HzMode));
     PE_parse_boot_argn("x1e-dpu-90hz-min-mhz", &fDpu90HzMinMilliHz, sizeof(fDpu90HzMinMilliHz));
@@ -7601,6 +7670,9 @@ void XnuDisplay::initDpuVsync()
                   p, kPipes[p], sz, sxy, osz, addr, stride, fmt);
         }
     }
+    // Auto-detect dual-LM (VIG_0 + VIG_1) vs single-LM (VIG_0 only, e.g. 1920x1200 panel).
+    fDpuDualLm = (rd(0x6000u + 0x00u) != 0u && rd(0x6000u + 0x14u) != 0u);
+    IOLog("XnuDisplay: DPU topology: %s\n", fDpuDualLm ? "dual-LM (VIG0+VIG1)" : "single-LM (VIG0)");
     for (uint32_t c = 0; c < 6; c++) {
         const uint32_t cb = 0x15000u + c * 0x1000u;
         const uint32_t intfAct = rd(cb + 0xF4u), fetchAct = rd(cb + 0xFCu), top = rd(cb + 0x14u);
@@ -8068,11 +8140,12 @@ static bool dpuCbTlbFlush(volatile uint32_t *cb)
 
 void XnuDisplay::revertDpuSmmuToBypass(const char *reason, uint32_t fsr)
 {
-    // Restore VIG_0 / VIG_1 back to boot GOP scanout and detach DMA_0/DMA_1 hw cursor first.
+    // Restore VIG_0 (/ VIG_1) back to boot GOP scanout and detach DMA_0 (/ DMA_1) hw cursor first.
     if (fDpuMdp) {
         if (fDpuCursorReady) {
             fDpuMdp[(0x15000u + 0x00u) / 4u] = fDpuCtlLayer0Orig;
-            fDpuMdp[(0x15000u + 0x04u) / 4u] = fDpuCtlLayer1Orig;
+            if (fDpuDualLm)
+                fDpuMdp[(0x15000u + 0x04u) / 4u] = fDpuCtlLayer1Orig;
             fDpuMdp[(0x15000u + 0xFCu) / 4u] = fDpuCtlFetchActOrig;
             fDpuCtlLayer0Cur = fDpuCtlLayer0Orig;
             fDpuCtlLayer1Cur = fDpuCtlLayer1Orig;
@@ -8083,8 +8156,11 @@ void XnuDisplay::revertDpuSmmuToBypass(const char *reason, uint32_t fsr)
         programVig01LinearLocked(fDpuBootAddr, fDpuBootStride);
         fDpuVigIsUbwc = false;
         __asm__ volatile("dsb sy" ::: "memory");
-        // CTL_0 FLUSH VIG_0|VIG_1|VIG_2|LM_0|LM_1|DMA_0|DMA_1 and the CTL itself (bit 17), so the restored CTL_LAYER takes effect
-        fDpuMdp[(0x15000u + 0x18u) / 4u] = 0x7u | (1u << 6) | (1u << 7) | (1u << 11) | (1u << 12) | (1u << 17);
+        // CTL_0 FLUSH active VIG/LM/DMA pipes and the CTL itself (bit 17), so the restored CTL_LAYER takes effect
+        const uint32_t revertFlush = fDpuDualLm
+            ? (0x7u | (1u << 6) | (1u << 7) | (1u << 11) | (1u << 12) | (1u << 17))
+            : (0x1u | (1u << 6) | (1u << 11) | (1u << 17));
+        fDpuMdp[(0x15000u + 0x18u) / 4u] = revertFlush;
         __asm__ volatile("dsb sy" ::: "memory");
     }
     if (fDpuCb) {
@@ -8327,7 +8403,7 @@ void XnuDisplay::initDpuSmmuStage1()
 
     if (fDpuFlipMode >= 2u && fDpuCursorVa && fDpuCursorPa) {
         fDpuCtlLayer0Orig   = fDpuMdp[(0x15000u + 0x00u) / 4u];
-        fDpuCtlLayer1Orig   = fDpuMdp[(0x15000u + 0x04u) / 4u];
+        fDpuCtlLayer1Orig   = fDpuDualLm ? fDpuMdp[(0x15000u + 0x04u) / 4u] : 0u;
         fDpuCtlFetchActOrig = fDpuMdp[(0x15000u + 0xFCu) / 4u];
         fDpuCtlLayer0Cur    = fDpuCtlLayer0Orig;
         fDpuCtlLayer1Cur    = fDpuCtlLayer1Orig;
@@ -8335,17 +8411,20 @@ void XnuDisplay::initDpuSmmuStage1()
         fDpuCursorFmt       = fDpuMdp[(0x4000u + 0x30u) / 4u] | (1u << 8); // ensure ALPHA_ENABLE bit 8
         fDpuCursorUnpack    = fDpuMdp[(0x4000u + 0x34u) / 4u];
         const uint32_t lm0Out = fDpuMdp[(0x44000u + 0x04u) / 4u];
-        const uint32_t lm1Out = fDpuMdp[(0x45000u + 0x04u) / 4u];
-        // UEFI GOP places VIG_0/VIG_1 at Stage 3 (ctlL0=0x100002d -> 5|(5<<3)), so put DMA_0/DMA_1 cursor at Stage 4 (6).
-        // Configure LM_0 and LM_1 Stage 4 (0x20 + 4*0x18 = 0x80) for premultiplied BGRA over: FG * 1 + BG * (1 - FG_alpha).
+        const uint32_t lm1Out = fDpuDualLm ? fDpuMdp[(0x45000u + 0x04u) / 4u] : 0u;
+        // UEFI GOP places VIG_0(/VIG_1) at Stage 3 (ctlL0=0x100002d -> 5|(5<<3)), so put DMA_0(/DMA_1) cursor at Stage 4 (6).
+        // Configure LM_0 (and LM_1 if dual-LM) Stage 4 (0x20 + 4*0x18 = 0x80) for premultiplied BGRA over: FG * 1 + BG * (1 - FG_alpha).
         fDpuMdp[(0x44000u + 0x80u) / 4u] = 0x00000600u; // LM_0 BLEND4_OP
         fDpuMdp[(0x44000u + 0x84u) / 4u] = 0x00FF0000u; // LM_0 BLEND4_CONST_ALPHA
-        fDpuMdp[(0x45000u + 0x80u) / 4u] = 0x00000600u; // LM_1 BLEND4_OP
-        fDpuMdp[(0x45000u + 0x84u) / 4u] = 0x00FF0000u; // LM_1 BLEND4_CONST_ALPHA
+        if (fDpuDualLm) {
+            fDpuMdp[(0x45000u + 0x80u) / 4u] = 0x00000600u; // LM_1 BLEND4_OP
+            fDpuMdp[(0x45000u + 0x84u) / 4u] = 0x00FF0000u; // LM_1 BLEND4_CONST_ALPHA
+        }
         __asm__ volatile("dsb sy" ::: "memory");
         fDpuCursorReady = true;
         setProperty("X1EDpuHwCursorReady", kOSBooleanTrue);
-        IOLog("XnuDisplay: *** G4c HW CURSOR READY (DMA0/DMA1 @0x18000000 ctlL0=%#x ctlL1=%#x fetch=%#x fmt=%#x unpack=%#x lm0=%#x lm1=%#x) ***\n",
+        IOLog("XnuDisplay: *** G4c HW CURSOR READY (%s @0x18000000 ctlL0=%#x ctlL1=%#x fetch=%#x fmt=%#x unpack=%#x lm0=%#x lm1=%#x) ***\n",
+              fDpuDualLm ? "DMA0/DMA1" : "DMA0",
               fDpuCtlLayer0Orig, fDpuCtlLayer1Orig, fDpuCtlFetchActOrig,
               fDpuCursorFmt, fDpuCursorUnpack, lm0Out, lm1Out);
     }
@@ -8444,7 +8523,7 @@ void XnuDisplay::dpuUpdateHwCursorLocked()
 
     const int32_t screenW = static_cast<int32_t>(fVideo.v_width);
     const int32_t screenH = static_cast<int32_t>(fVideo.v_height);
-    const int32_t halfW   = screenW / 2; // 1472: LM_0 covers [0..1471], LM_1 covers [1472..2943]
+    const int32_t halfW   = fDpuDualLm ? (screenW / 2) : screenW; // dual-LM: [0..halfW-1]/[halfW..screenW-1]; single-LM: [0..screenW-1]
 
     int32_t cx = 0, cy = 0;
     cursorOriginLocked(cx, cy);
@@ -8532,10 +8611,10 @@ void XnuDisplay::dpuUpdateHwCursorLocked()
         const uint32_t shift = vig2 ? 6u : 18u, flushBit = vig2 ? 2u : 11u, fetchBit = vig2 ? 18u : 0u;
         const uint32_t clear = (7u << 18) | (7u << 21) | (7u << 6);
         uint32_t l0 = fDpuCtlLayer0Orig & ~clear;
-        uint32_t l1 = fDpuCtlLayer1Orig & ~clear;
-        uint32_t fa = fDpuCtlFetchActOrig & ~(0x3u | (1u << 18));
-        uint32_t fl = (1u << 6) | (1u << 7) | (1u << 11) | (1u << 2);   // both mixers, and whichever pipe leaves
-        if (fDpuCursorRightOn)
+        uint32_t l1 = fDpuDualLm ? (fDpuCtlLayer1Orig & ~clear) : fDpuCtlLayer1Orig;
+        uint32_t fa = fDpuCtlFetchActOrig & ~(fDpuDualLm ? (0x3u | (1u << 18)) : (0x1u | (1u << 18)));
+        uint32_t fl = (1u << 6) | (fDpuDualLm ? (1u << 7) : 0u) | (1u << 11) | (1u << 2);   // active mixer(s), and whichever pipe leaves
+        if (fDpuDualLm && fDpuCursorRightOn)
             fl |= 1u << 12;   // DMA_1 leaves
         if (vis) {
             const uint32_t w = static_cast<uint32_t>(x1 - x0);
@@ -8553,7 +8632,8 @@ void XnuDisplay::dpuUpdateHwCursorLocked()
             fDpuMdp[(kDma0s + 0x34u) / 4u] = fDpuCursorUnpack;
             dpuCursorPipeExtrasLocked(kDma0s, w, h);
             l0 |= 6u << shift;
-            l1 |= 6u << shift;
+            if (fDpuDualLm)
+                l1 |= 6u << shift;
             fa |= 1u << fetchBit;
             fl |= 1u << flushBit;
         }
@@ -8573,8 +8653,8 @@ void XnuDisplay::dpuUpdateHwCursorLocked()
     }
 
     uint32_t layer0   = fDpuCtlLayer0Orig & ~(7u << 18); // clear DMA_0 field (bits 20:18)
-    uint32_t layer1   = fDpuCtlLayer1Orig & ~(7u << 21); // clear DMA_1 field (bits 23:21)
-    uint32_t fetchAct = fDpuCtlFetchActOrig & ~0x3u;     // clear DMA_0 (bit 0) & DMA_1 (bit 1)
+    uint32_t layer1   = fDpuDualLm ? (fDpuCtlLayer1Orig & ~(7u << 21)) : fDpuCtlLayer1Orig; // clear DMA_1 field if dual-LM
+    uint32_t fetchAct = fDpuCtlFetchActOrig & ~(fDpuDualLm ? 0x3u : 0x1u); // clear DMA_0 (bit 0) [& DMA_1 (bit 1)]
     uint32_t flush    = 0u;
 
     if (wantL) {
@@ -8650,7 +8730,8 @@ void XnuDisplay::checkPresentLatch_gated(uint64_t hwTs)
             ready = true;
         } else {
             const uint32_t control = fPanel ? x1e_typec_dp::kMdpCtl1 : x1e_typec_dp::kMdpCtl0;
-            const uint32_t pipes = fPanel ? x1e_typec_dp::mirrorPipeFlush(x1e_typec_dp::kMirOptDualFetch) : 3u;
+            const uint32_t pipes = fPanel ? x1e_typec_dp::mirrorPipeFlush(x1e_typec_dp::kMirOptDualFetch)
+                                          : (fDpuDualLm ? 3u : 1u);
             ready = !fDpuMdp || !(fDpuMdp[(control + x1e_typec_dp::kCtlFlush) / 4u] & pipes);
             if (ready)
                 adrenoScanMark(0, 2u);   // F0-1: the previous buffer is off screen now
@@ -8681,18 +8762,20 @@ void XnuDisplay::checkPresentLatch_gated(uint64_t hwTs)
 uint32_t XnuDisplay::dpuCursorCtlLocked(uint32_t layer0, uint32_t layer1, uint32_t fetchAct)
 {
     const uint32_t fix = static_cast<uint32_t>(gX1ECursorFix);
-    const bool changed = layer0 != fDpuCtlLayer0Cur || layer1 != fDpuCtlLayer1Cur || fetchAct != fDpuCtlFetchActCur;
+    const bool changed = layer0 != fDpuCtlLayer0Cur || (fDpuDualLm && layer1 != fDpuCtlLayer1Cur) || fetchAct != fDpuCtlFetchActCur;
     if (!changed && !(fix & 32u))
         return 0u;
     fDpuMdp[(0x15000u + 0x00u) / 4u] = layer0;
-    fDpuMdp[(0x15000u + 0x04u) / 4u] = layer1;
+    if (fDpuDualLm)
+        fDpuMdp[(0x15000u + 0x04u) / 4u] = layer1;
     fDpuMdp[(0x15000u + 0xFCu) / 4u] = fetchAct;
     __asm__ volatile("dsb sy" ::: "memory");
     fDpuCtlLayer0Cur = layer0;
-    fDpuCtlLayer1Cur = layer1;
+    if (fDpuDualLm)
+        fDpuCtlLayer1Cur = layer1;
     fDpuCtlFetchActCur = fetchAct;
     fDpuCtlFlushes++;
-    return (1u << 17) | ((fix & 64u) ? 0x3u : 0u);
+    return (1u << 17) | ((fix & 64u) ? (fDpuDualLm ? 0x3u : 0x1u) : 0u);
 }
 
 // The MDP's VBIF (X1E80100 DT mdss_mdp reg "vbif": 0x0aeb0000, 0x2008), mapped on first use.
@@ -8740,11 +8823,12 @@ void XnuDisplay::dpuCursorPipeExtrasLocked(uint32_t base, uint32_t w, uint32_t h
             uint32_t nlim0 = lim0, nlim1 = lim1;
             if (!(lim0 & 0xFF00u))
                 nlim0 |= (lim0 & 0xFFu) << 8;                // xin 1 (DMA_0) <- xin 0 (VIG_0)
-            if (!(lim1 & 0xFF00u))
+            if (fDpuDualLm && !(lim1 & 0xFF00u))
                 nlim1 |= (lim1 & 0xFFu) << 8;                // xin 5 (DMA_1) <- xin 4 (VIG_1)
             v[0xB0u / 4u] = nlim0;
-            v[0xB4u / 4u] = nlim1;
-            v[0x200u / 4u] = halt & ~((1u << 1) | (1u << 5));
+            if (fDpuDualLm)
+                v[0xB4u / 4u] = nlim1;
+            v[0x200u / 4u] = halt & ~(fDpuDualLm ? ((1u << 1) | (1u << 5)) : (1u << 1));
             __asm__ volatile("dsb sy" ::: "memory");
             IOLog("XnuDisplay: R1 VBIF fix: HALT_CTRL0 %#x -> %#x, IN_RD_LIM_CONF0 %#x -> %#x, CONF1 %#x -> %#x\n",
                   halt, v[0x200u / 4u], lim0, v[0xB0u / 4u], lim1, v[0xB4u / 4u]);
@@ -8758,7 +8842,8 @@ void XnuDisplay::programVig01LinearLocked(uint32_t iova, uint32_t stride, uint32
     const uint32_t fmt = srcFmt ? srcFmt : fDpuVigOrigFmt;
     const uint32_t unp = unpack ? unpack : fDpuVigOrigUnpack;
     static constexpr uint32_t kPipes[2] = {0x4000u, 0x6000u};
-    for (uint32_t i = 0u; i < 2u; ++i) {
+    const uint32_t pipeCount = (!fPanel && !fDpuDualLm) ? 1u : 2u;
+    for (uint32_t i = 0u; i < pipeCount; ++i) {
         const uint32_t pipe = kPipes[i] + (fPanel ? 0x4000u : 0u);
         fDpuMdp[(pipe + 0x14u) / 4u] = iova;
         fDpuMdp[(pipe + 0x1Cu) / 4u] = 0u;
@@ -8850,16 +8935,17 @@ int XnuDisplay::runDpu10BitSelfTest(int mode)
 
     uint32_t rbFmt0 = 0, rbFmt1 = 0, rbUnp0 = 0, rbPccR = 0, rbPccC = 0;
     bool pccOk = true;
+    const uint32_t vigFlush = fDpuDualLm ? 0x3u : 0x1u;
     if (fDpuCtlLock) IOLockLock(fDpuCtlLock);
     programVig01LinearLocked(savedAddr0, savedStride0, testFmt, testUnp);
     if (testXr10) {
-        pccOk = x1e_pcc::programBothHalves(fDpuMdp, fPccMat, true, &rbPccR, true, &rbPccC);
+        pccOk = x1e_pcc::programBothHalves(fDpuMdp, fPccMat, true, &rbPccR, true, &rbPccC, fDpuDualLm);
     }
     __asm__ volatile("dsb sy" ::: "memory");
-    fDpuMdp[(0x15000u + 0x18u) / 4u] = 0x3u;
+    fDpuMdp[(0x15000u + 0x18u) / 4u] = vigFlush;
     __asm__ volatile("dsb sy" ::: "memory");
     rbFmt0 = fDpuMdp[(0x4000u + 0x30u) / 4u];
-    rbFmt1 = fDpuMdp[(0x6000u + 0x30u) / 4u];
+    rbFmt1 = fDpuDualLm ? fDpuMdp[(0x6000u + 0x30u) / 4u] : rbFmt0;
     rbUnp0 = fDpuMdp[(0x4000u + 0x34u) / 4u];
     if (fDpuCtlLock) IOLockUnlock(fDpuCtlLock);
 
@@ -8869,10 +8955,10 @@ int XnuDisplay::runDpu10BitSelfTest(int mode)
     programVig01LinearLocked(savedAddr0, savedStride0, savedFmt, savedUnp);
     fDpuVigIsXr10 = savedXr10;
     if (testXr10) {
-        x1e_pcc::programBothHalves(fDpuMdp, fPccMat, fPccActive, nullptr, savedXr10);
+        x1e_pcc::programBothHalves(fDpuMdp, fPccMat, fPccActive, nullptr, savedXr10, nullptr, fDpuDualLm);
     }
     __asm__ volatile("dsb sy" ::: "memory");
-    fDpuMdp[(0x15000u + 0x18u) / 4u] = 0x3u;
+    fDpuMdp[(0x15000u + 0x18u) / 4u] = vigFlush;
     __asm__ volatile("dsb sy" ::: "memory");
     if (fDpuCtlLock) IOLockUnlock(fDpuCtlLock);
 
@@ -8897,7 +8983,8 @@ void XnuDisplay::programVig01UbwcLocked(uint32_t iova, uint32_t pixelOffset, uin
     const uint32_t ubwcOp    = fDpuVigOrigOp | 1u;                          // 0x80000001 (BWC_EN)
     const uint32_t ubwcFetch = (fDpuVigOrigFetch & ~(7u << 18)) | (4u << 18); // HBB=16 -> 16-12=4 -> 0x00100087
     static constexpr uint32_t kPipes[2] = {0x4000u, 0x6000u};
-    for (uint32_t i = 0u; i < 2u; ++i) {
+    const uint32_t pipeCount = fDpuDualLm ? 2u : 1u;
+    for (uint32_t i = 0u; i < pipeCount; ++i) {
         const uint32_t pipe = kPipes[i];
         fDpuMdp[(pipe + 0x14u) / 4u] = iova + pixelOffset;
         fDpuMdp[(pipe + 0x1Cu) / 4u] = iova;
@@ -8978,10 +9065,10 @@ void XnuDisplay::dpuShowBootFbForCopy(uint32_t srcW, uint32_t srcH)
     fDpuVigIsUbwc = false;
     if (fDpuVigIsXr10) {
         fDpuVigIsXr10 = false;
-        x1e_pcc::programBothHalves(fDpuMdp, fPccMat, fPccActive, nullptr, false);
+        x1e_pcc::programBothHalves(fDpuMdp, fPccMat, fPccActive, nullptr, false, nullptr, fDpuDualLm);
     }
     __asm__ volatile("dsb sy" ::: "memory");
-    fDpuMdp[(0x15000u + 0x18u) / 4u] = 0x3u; // CTL_0 FLUSH: VIG_0 | VIG_1
+    fDpuMdp[(0x15000u + 0x18u) / 4u] = fDpuDualLm ? 0x3u : 0x1u; // CTL_0 FLUSH: VIG_0 (| VIG_1 if dual-LM)
     __asm__ volatile("dsb sy" ::: "memory");
     if (const uint32_t mirror = __atomic_load_n(&gX1EDp0Mirror, __ATOMIC_ACQUIRE))
         x1e_typec_dp::dpuMirrorSyncFetch(fDpuMdp, mirror);
@@ -9292,12 +9379,14 @@ bool XnuDisplay::dpuDirectFlip(IOSurface *surface, bool refresh, const x1e_gpu::
         } else {
             fDpuMdp[(0x4000u + 0x14u) / 4u] = iova;
             fDpuMdp[(0x4000u + 0x24u) / 4u] = static_cast<uint32_t>(rowBytes);
-            fDpuMdp[(0x6000u + 0x14u) / 4u] = iova;
-            fDpuMdp[(0x6000u + 0x24u) / 4u] = static_cast<uint32_t>(rowBytes);
+            if (fDpuDualLm) {
+                fDpuMdp[(0x6000u + 0x14u) / 4u] = iova;
+                fDpuMdp[(0x6000u + 0x24u) / 4u] = static_cast<uint32_t>(rowBytes);
+            }
         }
         if (wantXr10 != fDpuVigIsXr10) {
             fDpuVigIsXr10 = wantXr10;
-            x1e_pcc::programBothHalves(fDpuMdp, fPccMat, fPccActive, nullptr, fDpuVigIsXr10);
+            x1e_pcc::programBothHalves(fDpuMdp, fPccMat, fPccActive, nullptr, fDpuVigIsXr10, nullptr, fDpuDualLm);
         }
         fDpuLinearFlips++;
         if (fmtInfo.kind == x1e_10bit::kScan10Bit) fDpu10BitFlips++;
@@ -9305,7 +9394,7 @@ bool XnuDisplay::dpuDirectFlip(IOSurface *surface, bool refresh, const x1e_gpu::
         else if (fmtInfo.kind == x1e_10bit::kScanFp16To10) fDpuFp16Flips++;
     }
     __asm__ volatile("dsb sy" ::: "memory");
-    fDpuMdp[(0x15000u + 0x18u) / 4u] = 0x3u; // CTL_0 FLUSH: BIT(0)=VIG_0 | BIT(1)=VIG_1
+    fDpuMdp[(0x15000u + 0x18u) / 4u] = fDpuDualLm ? 0x3u : 0x1u; // CTL_0 FLUSH: BIT(0)=VIG_0 (| BIT(1)=VIG_1 if dual-LM)
     __asm__ volatile("dsb sy" ::: "memory");
     if (const uint32_t mirror = __atomic_load_n(&gX1EDp0Mirror, __ATOMIC_ACQUIRE))
         x1e_typec_dp::dpuMirrorSyncFetch(fDpuMdp, mirror);
@@ -10292,6 +10381,24 @@ bool XnuDisplay::createDisplayAttributes()
         }
         if (!timingsOk)
             break;
+#ifdef X1E_BOARD_ASUS_X1407QA
+        if (!(appendString(product, "ManufacturerID", fPanel ? "CYS" : "APP") &&
+              appendNumber(product, "ProductID", fPanel ? 0xbc5a : 0xa068) &&
+              appendNumber(product, "SerialNumber", displaySerial) &&
+              appendString(product, "ProductName", fPanel ? "TYPEC" : "Built-in LCD Display") &&
+              appendNumber(product, "WeekOfManufacture", fPanel ? 5 : 42) &&
+              appendNumber(product, "YearOfManufacture", fPanel ? 2023 : 2026)))
+            break;
+        // Standard sRGB / Rec.709 chromaticity for ASUS Vivobook 14 X1407QA 1920x1200@60 SDR LCD panel:
+        //   R=(0.6400, 0.3300), G=(0.3000, 0.6000), B=(0.1500, 0.0600), W=D65, gamma=2.20
+        if (!(appendDictionary(chromaticity, "Red", point(41943, 21627)) && appendDictionary(chromaticity, "Green", point(19661, 39322)) &&
+              appendDictionary(chromaticity, "Blue", point(9830, 3932))))
+            break;
+        if (!appendNumber(whitePoint, "Gamma", 144179))   // 2.2
+            break;
+        if (!(attributes->setObject("SupportsPQEOTF", kOSBooleanFalse) && attributes->setObject("ProductAttributes", product) &&
+              attributes->setObject("Chromaticity", chromaticity) && attributes->setObject("DefaultColorSpaceIsSRGB", kOSBooleanTrue) &&
+#else
         if (!(appendString(product, "ManufacturerID", fPanel ? "CYS" : "APP") &&
               appendNumber(product, "ProductID", fPanel ? 0xbc5a : 0xa068) &&
               appendNumber(product, "SerialNumber", displaySerial) &&
@@ -10309,6 +10416,7 @@ bool XnuDisplay::createDisplayAttributes()
             break;
         if (!(attributes->setObject("SupportsPQEOTF", kOSBooleanFalse) && attributes->setObject("ProductAttributes", product) &&
               attributes->setObject("Chromaticity", chromaticity) && attributes->setObject("DefaultColorSpaceIsSRGB", kOSBooleanFalse) &&
+#endif
               attributes->setObject("DefaultWhitePoint", whitePoint) && attributes->setObject("SupportsStandby", kOSBooleanTrue) &&
               appendNumber(attributes, "ContinuousFrequencySupport", 3) &&
               appendNumber(attributes, "MaxHorizontalImageSize", fPanel ? 34u : (kWidthMM + 5) / 10) &&
@@ -10526,7 +10634,7 @@ void XnuDisplay::applyPccLocked(bool enable)
 {
     if (!fDpuMdp) return;
     uint32_t rb0 = 0;
-    bool ok = x1e_pcc::programBothHalves(fDpuMdp, fPccMat, enable, &rb0, fDpuVigIsXr10);
+    bool ok = x1e_pcc::programBothHalves(fDpuMdp, fPccMat, enable, &rb0, fDpuVigIsXr10, nullptr, fDpuDualLm);
     fPccActive = enable && ok;
     char buf[160];
     snprintf(buf, sizeof(buf), "en=%d mode=%u ok=%d lin=%05x/%05x/%05x diag=%05x/%05x/%05x rb0=%05x",

@@ -238,6 +238,11 @@ private:
     static X1ENVMeBlock *s_instance_;
     friend void x1e_klog_flush_now(void);
     bool is_write_allowed(uint64_t lba, uint64_t nblks) const {
+#ifdef X1E_NVME_READONLY
+        (void)lba;
+        (void)nblks;
+        return false;
+#else
         if (!write_enabled_ || nblks == 0) {
             return false;
         }
@@ -248,6 +253,7 @@ private:
             }
         }
         return false;
+#endif
     }
     bool wait_ready(bool ready);
     uint32_t doorbell(uint16_t qid, bool cq) const { return 0x1000u + (2u * qid + (cq ? 1u : 0u)) * (4u << dstrd_); }
@@ -261,13 +267,19 @@ OSDefineMetaClassAndStructors(X1ENVMeBlock, IOBlockStorageDevice)
 
 X1ENVMeBlock *X1ENVMeBlock::s_instance_ = nullptr;
 
+#ifndef X1E_NVME_READONLY
 // Per-machine disk layout (config/machine.env -> -D flags). The build refuses to run without them.
 #if !defined(X1E_NVME_SAFE_FIRST) || !defined(X1E_NVME_SAFE_LAST) || !defined(X1E_NVME_LOG_RING_LBA) || !defined(X1E_APFS_CONTAINER_UUID)
 #error "X1E_NVME_SAFE_FIRST / X1E_NVME_SAFE_LAST / X1E_NVME_LOG_RING_LBA / X1E_APFS_CONTAINER_UUID must be set (config/machine.env)"
 #endif
+#endif
 
 namespace {
+#ifdef X1E_NVME_READONLY
+constexpr uint64_t kLogRingFirstLba = 0ULL;
+#else
 constexpr uint64_t kLogRingFirstLba = X1E_NVME_LOG_RING_LBA;  // last 1 MiB of the iSC partition (tail slack after the 500 MiB container)
+#endif
 constexpr uint32_t kLogRingTotalBytes = 512 * 1024;   // 1024 LBAs = 512 KiB
 constexpr uint32_t kLogRingHdrBytes = 64;
 constexpr uint32_t kLogRingBodyCap = kLogRingTotalBytes - kLogRingHdrBytes;
@@ -276,6 +288,10 @@ constexpr uint32_t kLogRingBodyCap = kLogRingTotalBytes - kLogRingHdrBytes;
 void
 X1ENVMeBlock::setup_klog_ring()
 {
+#ifdef X1E_NVME_READONLY
+    klog_ready_ = false;
+    return;
+#else
     if (!is_write_allowed(kLogRingFirstLba, kLogRingTotalBytes / 512)) {
         return;
     }
@@ -314,6 +330,7 @@ X1ENVMeBlock::setup_klog_ring()
             log_timer_->setTimeoutMS(3000);
         }
     }
+#endif
 }
 
 void
@@ -590,6 +607,12 @@ out:
 void
 X1ENVMeBlock::discover_apfs_write_whitelist()
 {
+#ifdef X1E_NVME_READONLY
+    write_range_count_ = 0;
+    write_enabled_ = false;
+    IOLog("[x1e-nvme] X1E_NVME_READONLY enabled: write whitelist disabled; staying strictly READ-ONLY\n");
+    return;
+#else
     // Apple APFS GPT partition type GUID: 7C3457EF-0000-11AA-AA11-00306543ECAC
     static const uint8_t kAppleApfsGuid[16] = {
         0xEF, 0x57, 0x34, 0x7C, 0x00, 0x00, 0xAA, 0x11,
@@ -654,6 +677,7 @@ X1ENVMeBlock::discover_apfs_write_whitelist()
     if (!write_enabled_) {
         IOLog("[x1e-nvme] write whitelist DISABLED (no qualifying Apple partitions); staying READ-ONLY\n");
     }
+#endif
 }
 
 int
@@ -797,6 +821,7 @@ X1ENVMeBlock::publishAfterBSD(void *arg, wait_result_t)
     IOLog("[x1e-nvme] X1ENVMeBlock published to IOStorageFamily after IOBSD\n");
     self->release();
 
+#ifndef X1E_NVME_READONLY
     uint32_t grow = 0;
     if (PE_parse_boot_argn("x1e-apfs-grow", &grow, sizeof(grow)) && grow != 0) {
         IOSleep(25000);
@@ -862,6 +887,7 @@ X1ENVMeBlock::publishAfterBSD(void *arg, wait_result_t)
         }
         x1e_klog_flush_now();
     }
+#endif
 
     thread_terminate(current_thread());
 }

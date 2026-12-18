@@ -102,7 +102,11 @@ struct AddonEntry {
 
 struct BtState {
     uint32_t mode = 0;
+#ifdef X1E_BOARD_ASUS_X1407QA
+    uint32_t targetBaud = 3000000u;
+#else
     uint32_t targetBaud = 3200000u;
+#endif
     uint32_t runScan = 1u;
     uint32_t wantIrq = 1u;
     uint32_t wantVscShim = 1u;
@@ -493,7 +497,11 @@ void publishBluetoothService()
     }
     radio->setName("bluetooth");
     bool ok = radio->setProperty("device_type", "bluetooth") &&
+#ifdef X1E_BOARD_ASUS_X1407QA
+              radio->setProperty("compatible", "qcom,wcn6855-bt") &&
+#else
               radio->setProperty("compatible", "qcom,wcn7850-bt") &&
+#endif
               radio->setProperty("transport-encoding", &encoding, sizeof(encoding)) &&
               radio->setProperty("transport-speed", &speed, sizeof(speed)) &&
               radio->setProperty("local-mac-address", gBt.localBdaddr, sizeof(gBt.localBdaddr)) &&

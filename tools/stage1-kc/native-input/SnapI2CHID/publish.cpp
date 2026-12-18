@@ -52,18 +52,21 @@ void SnapI2CHIDBus::publish()
             }
         }
     }
-    if (hid_rdesc_report_bytes(&fDev->rinfo, HID_REPORT_INPUT, HID_KBD_REPORT_KEYS) != HID_KBD_KEYS_BYTES)
+    uint8_t kbdKeysRid = 0, kbdConsumerRid = 0, kbdVendorRid = 0;
+    if (!hid_kbd_detect_layout(&fDev->rinfo, &kbdKeysRid, &kbdConsumerRid, &kbdVendorRid))
         kbd = nullptr;
     else
         kbd = OSTypeAlloc(SnapI2CHIDKeyboard);
     if (!kbd) {
         /* not this device's layout */
-    } else if (kbd->initWithBus(this) && kbd->attach(this)) {
+    } else if (kbd->initWithBus(this, kbdKeysRid, kbdConsumerRid) && kbd->attach(this)) {
         if (kbd->start(this)) {
             if (!(kbd->getState() & kIOServiceRegisteredState))
                 kbd->registerService();
-            IOLog(LOG_PREFIX "keyboard event service started: %s, primary %u/%u, transport I2C, state 0x%x\n",
-                  kbd->getMetaClass()->getClassName(), 1u, 6u, (unsigned)kbd->getState());
+            IOLog(LOG_PREFIX "keyboard event service started: %s, primary %u/%u, transport I2C, "
+                  "rid keys=0x%02x consumer=0x%02x vendor=0x%02x, state 0x%x\n",
+                  kbd->getMetaClass()->getClassName(), 1u, 6u,
+                  kbdKeysRid, kbdConsumerRid, kbdVendorRid, (unsigned)kbd->getState());
             fKeyboardStarted = kbd;              /* keeps the allocation's reference */
         } else {
             IOLog(LOG_PREFIX "keyboard event service start failed\n");

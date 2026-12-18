@@ -18,28 +18,54 @@
 #define SNAP_HID_KEYBOARD_H
 
 #include <stdint.h>
+#include "hid-rdesc.h"
+
+#ifndef SNAP_I2C_HID_FNKEYS
+#ifdef X1E_BOARD_ASUS_X1407QA
+#define SNAP_I2C_HID_FNKEYS 1
+#else
+#define SNAP_I2C_HID_FNKEYS 0
+#endif
+#endif
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/* Lenovo Yoga Slim 7x ITE 048D:8987 report descriptor (176 bytes, verified via Linux sysfs):
+/* Lenovo Yoga Slim 7x ITE 048D:8987 default report IDs (176-byte descriptor):
  *   report 0x32 (50): 9 bytes (ID, modifiers E0..E7, reserved, 6 key usages 0..0xDD)
- *   report 0x33 (51): 3 bytes (ID, 16-bit Consumer usage 0..0x023C) */
-#define HID_KBD_REPORT_KEYS      0x32u
-#define HID_KBD_REPORT_CONSUMER  0x33u
-#define HID_KBD_KEYS_BYTES       9u
-#define HID_KBD_CONSUMER_BYTES   3u
-#define HID_KBD_PAGE_KEYBOARD    0x07u
-#define HID_KBD_PAGE_CONSUMER    0x0cu
-#define HID_KBD_MAX_KEY          0xddu   /* the array's logical maximum */
-#define HID_KBD_ROLLOVER         0x01u   /* ErrorRollOver: the whole report is unusable */
+ *   report 0x33 (51): 3 bytes (ID, 16-bit Consumer usage 0..0x023C)
+ * ASUS Vivobook 14 X1407QA 0B05:4543 report IDs (196-byte descriptor):
+ *   report 0x36 (54): 9 bytes (ID, modifiers E0..E7, reserved, 6 key usages 0..0xDD; 2-byte output LEDs)
+ *   report 0x37 (55): 3 bytes (ID, 16-bit Consumer usage 0..0x023C)
+ *   report 0x5A (90): 6 bytes (ID, 5x ASUS 0xFF31 hotkey bytes) */
+#define HID_KBD_REPORT_KEYS          0x32u
+#define HID_KBD_REPORT_CONSUMER      0x33u
+#define HID_KBD_REPORT_KEYS_ASUS     0x36u
+#define HID_KBD_REPORT_CONSUMER_ASUS 0x37u
+#define HID_KBD_KEYS_BYTES           9u
+#define HID_KBD_CONSUMER_BYTES       3u
+#define HID_KBD_PAGE_KEYBOARD        0x07u
+#define HID_KBD_PAGE_CONSUMER        0x0cu
+#define HID_KBD_MAX_KEY              0xddu   /* the array's logical maximum */
+#define HID_KBD_ROLLOVER             0x01u   /* ErrorRollOver: the whole report is unusable */
 
 struct hid_kbd_state {
     uint8_t modifiers;
     uint8_t keys[6];
     uint16_t consumer;
+    uint8_t report_keys;       /* 0 -> default HID_KBD_REPORT_KEYS (0x32) */
+    uint8_t report_consumer;   /* 0 -> default HID_KBD_REPORT_CONSUMER (0x33) */
 };
+
+/* Detect standard 9-byte keyboard and optional 3-byte consumer / 6-byte ASUS vendor report IDs
+ * from a parsed HID report descriptor. Returns 1 when a compatible keyboard collection is found,
+ * 0 otherwise. Output pointers may be NULL. */
+int hid_kbd_detect_layout(const struct hid_rdesc_info *info, uint8_t *keys_rid,
+                          uint8_t *consumer_rid, uint8_t *vendor_rid);
+
+/* Initialize keyboard state for explicit report IDs (0 falls back to the 83ED defaults). */
+void hid_kbd_init(struct hid_kbd_state *state, uint8_t keys_rid, uint8_t consumer_rid);
 
 /* One key transition: down 1 or 0. */
 typedef void (*hid_kbd_emit_fn)(void *ctx, uint32_t page, uint32_t usage, uint32_t down);

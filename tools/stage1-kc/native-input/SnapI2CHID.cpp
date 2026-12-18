@@ -657,7 +657,8 @@ class SnapI2CHIDKeyboard : public IOHIDEventService {
     OSDeclareDefaultStructors(SnapI2CHIDKeyboard)
 
 public:
-    bool initWithBus(SnapI2CHIDBus *bus);
+    bool initWithBus(SnapI2CHIDBus *bus, uint8_t keysRid = HID_KBD_REPORT_KEYS,
+                     uint8_t consumerRid = HID_KBD_REPORT_CONSUMER);
     void free() override;
     IOWorkLoop *getWorkLoop() const override;
     void handleReport(const uint8_t *report, uint32_t len);   /* bus work loop */
@@ -696,6 +697,8 @@ private:
     SnapI2CHIDBus *fBus = nullptr;
     OSString *fProductName = nullptr;
     struct hid_kbd_state fState;
+    uint8_t fKeysRid = HID_KBD_REPORT_KEYS;
+    uint8_t fConsumerRid = HID_KBD_REPORT_CONSUMER;
     uint64_t fNow = 0;
     uint32_t fReports = 0, fTransitions = 0, fNextLog = 1, fLeds = 0, fLedRequests = 0;
     uint32_t fYieldedReports = 0, fNextYieldLog = 1;

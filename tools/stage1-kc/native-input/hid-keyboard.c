@@ -18,12 +18,106 @@ static int key(uint8_t usage)
     return usage >= 0x04u && usage <= HID_KBD_MAX_KEY;
 }
 
+static uint8_t kbd_keys_rid(const struct hid_kbd_state *s)
+{
+    return (s && s->report_keys) ? s->report_keys : (uint8_t)HID_KBD_REPORT_KEYS;
+}
+
+static uint8_t kbd_consumer_rid(const struct hid_kbd_state *s)
+{
+    return (s && s->report_consumer) ? s->report_consumer : (uint8_t)HID_KBD_REPORT_CONSUMER;
+}
+
+static int has_app(const struct hid_rdesc_info *info, uint16_t page, uint16_t usage)
+{
+    for (uint32_t i = 0; i < info->napps; i++)
+        if (info->apps[i].page == page && info->apps[i].usage == usage)
+            return 1;
+    return 0;
+}
+
+int hid_kbd_detect_layout(const struct hid_rdesc_info *info, uint8_t *keys_rid,
+                          uint8_t *consumer_rid, uint8_t *vendor_rid)
+{
+    uint8_t k_rid = 0, c_rid = 0, v_rid = 0;
+    if (keys_rid)
+        *keys_rid = 0;
+    if (consumer_rid)
+        *consumer_rid = 0;
+    if (vendor_rid)
+        *vendor_rid = 0;
+    if (!info || !info->numbered || !has_app(info, 0x0001u, 0x0006u))
+        return 0;
+
+    /* Prefer known Lenovo 83ED (0x32/0x33) and ASUS (0x36/0x37) numbered pairs when declared. */
+    if (hid_rdesc_report_bytes(info, HID_REPORT_INPUT, HID_KBD_REPORT_KEYS) == HID_KBD_KEYS_BYTES) {
+        k_rid = (uint8_t)HID_KBD_REPORT_KEYS;
+        if (hid_rdesc_report_bytes(info, HID_REPORT_INPUT, HID_KBD_REPORT_CONSUMER) == HID_KBD_CONSUMER_BYTES)
+            c_rid = (uint8_t)HID_KBD_REPORT_CONSUMER;
+    } else if (hid_rdesc_report_bytes(info, HID_REPORT_INPUT, HID_KBD_REPORT_KEYS_ASUS) == HID_KBD_KEYS_BYTES) {
+        k_rid = (uint8_t)HID_KBD_REPORT_KEYS_ASUS;
+        if (hid_rdesc_report_bytes(info, HID_REPORT_INPUT, HID_KBD_REPORT_CONSUMER_ASUS) == HID_KBD_CONSUMER_BYTES)
+            c_rid = (uint8_t)HID_KBD_REPORT_CONSUMER_ASUS;
+    } else {
+        /* Fallback: first 9-byte numbered keyboard input report (preferring one that also has a 2-byte LED output). */
+        for (uint32_t i = 0; i < info->nreports; i++) {
+            const struct hid_report_shape *r = &info->reports[i];
+            if (r->type == HID_REPORT_INPUT && r->id &&
+                hid_rdesc_report_bytes(info, HID_REPORT_INPUT, r->id) == HID_KBD_KEYS_BYTES) {
+                if (!k_rid || hid_rdesc_report_bytes(info, HID_REPORT_OUTPUT, r->id) == 2u) {
+                    k_rid = r->id;
+                    if (hid_rdesc_report_bytes(info, HID_REPORT_OUTPUT, r->id) == 2u)
+                        break;
+                }
+            }
+        }
+    }
+    if (!k_rid)
+        return 0;
+
+    if (!c_rid && has_app(info, HID_KBD_PAGE_CONSUMER, 0x0001u)) {
+        for (uint32_t i = 0; i < info->nreports; i++) {
+            const struct hid_report_shape *r = &info->reports[i];
+            if (r->type == HID_REPORT_INPUT && r->id && r->id != k_rid &&
+                hid_rdesc_report_bytes(info, HID_REPORT_INPUT, r->id) == HID_KBD_CONSUMER_BYTES) {
+                c_rid = r->id;
+                break;
+            }
+        }
+    }
+
+    if (has_app(info, HID_FNKEYS_PAGE_ASUS, 0x0076u) &&
+        hid_rdesc_report_bytes(info, HID_REPORT_INPUT, HID_KBD_REPORT_VENDOR) == HID_KBD_VENDOR_BYTES) {
+        v_rid = (uint8_t)HID_KBD_REPORT_VENDOR;
+    }
+
+    if (keys_rid)
+        *keys_rid = k_rid;
+    if (consumer_rid)
+        *consumer_rid = c_rid;
+    if (vendor_rid)
+        *vendor_rid = v_rid;
+    return 1;
+}
+
+void hid_kbd_init(struct hid_kbd_state *s, uint8_t keys_rid, uint8_t consumer_rid)
+{
+    if (!s)
+        return;
+    memset(s, 0, sizeof(*s));
+    s->report_keys = keys_rid;
+    s->report_consumer = consumer_rid;
+}
+
 int hid_kbd_translate(struct hid_kbd_state *s, const uint8_t *r, uint32_t len,
                       hid_kbd_emit_fn emit, void *ctx)
 {
+    uint8_t keys_id, consumer_id;
     if (!s || !r || !len || !emit)
         return HID_KBD_BAD_LENGTH;
-    if (r[0] == HID_KBD_REPORT_KEYS) {
+    keys_id = kbd_keys_rid(s);
+    consumer_id = kbd_consumer_rid(s);
+    if (r[0] == keys_id) {
         uint8_t mods, keys[6];
         if (len != HID_KBD_KEYS_BYTES)
             return HID_KBD_BAD_LENGTH;
@@ -53,7 +147,7 @@ int hid_kbd_translate(struct hid_kbd_state *s, const uint8_t *r, uint32_t len,
         memcpy(s->keys, keys, sizeof(keys));
         return HID_KBD_EVENTS;
     }
-    if (r[0] == HID_KBD_REPORT_CONSUMER) {
+    if (r[0] == consumer_id) {
         uint16_t usage;
         if (len != HID_KBD_CONSUMER_BYTES)
             return HID_KBD_BAD_LENGTH;
@@ -72,6 +166,7 @@ int hid_kbd_translate(struct hid_kbd_state *s, const uint8_t *r, uint32_t len,
 
 void hid_kbd_release_all(struct hid_kbd_state *s, hid_kbd_emit_fn emit, void *ctx)
 {
+    uint8_t rk, rc;
     if (!s || !emit)
         return;
     for (unsigned b = 0; b < 8; b++)
@@ -82,7 +177,11 @@ void hid_kbd_release_all(struct hid_kbd_state *s, hid_kbd_emit_fn emit, void *ct
             emit(ctx, HID_KBD_PAGE_KEYBOARD, s->keys[i], 0);
     if (s->consumer)
         emit(ctx, HID_KBD_PAGE_CONSUMER, s->consumer, 0);
+    rk = s->report_keys;
+    rc = s->report_consumer;
     memset(s, 0, sizeof(*s));
+    s->report_keys = rk;
+    s->report_consumer = rc;
 }
 
 #ifndef SNAP_I2C_HID_FNKEYS
@@ -136,7 +235,9 @@ struct fn_call {
     void *ctx;
     hid_fnkeys_note_fn note;
     void *note_ctx;
-    uint8_t mods;                      /* report 54's modifier byte, for the notes */
+    uint8_t mods;                      /* keyboard report's modifier byte, for the notes */
+    uint8_t keys_rid;
+    uint8_t consumer_rid;
 };
 
 static int contains(const uint8_t *a, unsigned n, uint8_t v)
@@ -328,25 +429,25 @@ static void through(void *ctx, uint32_t page, uint32_t usage, uint32_t down)
     else
         release(c, (uint16_t)page, (uint16_t)usage, &op, &ou);
     if (page == HID_KBD_PAGE_CONSUMER)
-        note(c, HID_FNKEYS_NOTE_CONSUMER, HID_KBD_REPORT_CONSUMER, (uint8_t)down, (uint16_t)usage, op, ou, NULL, 0);
+        note(c, HID_FNKEYS_NOTE_CONSUMER, c->consumer_rid, (uint8_t)down, (uint16_t)usage, op, ou, NULL, 0);
     else if (usage >= BAND_FIRST && usage <= BAND_LAST)
-        note(c, HID_FNKEYS_NOTE_KEY, HID_KBD_REPORT_KEYS, (uint8_t)down, (uint16_t)usage, op, ou, NULL, 0);
+        note(c, HID_FNKEYS_NOTE_KEY, c->keys_rid, (uint8_t)down, (uint16_t)usage, op, ou, NULL, 0);
 }
 
 /* The device's own transitions, on fn->shadow: the raw log's source while an event driver
- * dispatches reports 54 and 55 (out 0/0: not ours to dispatch). */
+ * dispatches keyboard and consumer reports (out 0/0: not ours to dispatch). */
 static void observe(void *ctx, uint32_t page, uint32_t usage, uint32_t down)
 {
     struct fn_call *c = ctx;
     if (!c->fn->yielded)
         return;
     if (page == HID_KBD_PAGE_CONSUMER)
-        note(c, HID_FNKEYS_NOTE_CONSUMER, HID_KBD_REPORT_CONSUMER, (uint8_t)down, (uint16_t)usage, 0, 0, NULL, 0);
+        note(c, HID_FNKEYS_NOTE_CONSUMER, c->consumer_rid, (uint8_t)down, (uint16_t)usage, 0, 0, NULL, 0);
     else if (page == HID_KBD_PAGE_KEYBOARD && usage >= BAND_FIRST && usage <= BAND_LAST)
-        note(c, HID_FNKEYS_NOTE_KEY, HID_KBD_REPORT_KEYS, (uint8_t)down, (uint16_t)usage, 0, 0, NULL, 0);
+        note(c, HID_FNKEYS_NOTE_KEY, c->keys_rid, (uint8_t)down, (uint16_t)usage, 0, 0, NULL, 0);
 }
 
-/* What hid_kbd_translate drops from report 54 and the raw log still names: F13-F24 (past the
+/* What hid_kbd_translate drops from the keyboard report and the raw log still names: F13-F24 (past the
  * descriptor's logical maximum 0x65; Windows' Copilot key is Shift+GUI+F23) and a GUI modifier
  * going down with a new key in one report, which is how firmware sends Win+P or Win+Shift+S. */
 static void observe_keys(struct fn_call *c, const uint8_t *r, uint32_t len)
@@ -361,16 +462,16 @@ static void observe_keys(struct fn_call *c, const uint8_t *r, uint32_t len)
             range[n++] = r[3 + i];
     for (unsigned i = 0; i < 6; i++)
         if (fn->range[i] && !contains(range, n, fn->range[i]))
-            note(c, HID_FNKEYS_NOTE_RANGE, HID_KBD_REPORT_KEYS, 0, fn->range[i], 0, 0, NULL, 0);
+            note(c, HID_FNKEYS_NOTE_RANGE, c->keys_rid, 0, fn->range[i], 0, 0, NULL, 0);
     for (unsigned i = 0; i < n; i++)
         if (!contains(fn->range, 6, range[i]))
-            note(c, HID_FNKEYS_NOTE_RANGE, HID_KBD_REPORT_KEYS, 1, range[i], 0, 0, NULL, 0);
+            note(c, HID_FNKEYS_NOTE_RANGE, c->keys_rid, 1, range[i], 0, 0, NULL, 0);
     memcpy(fn->range, range, sizeof(range));
     if (!((uint32_t)r[1] & MODS_GUI & ~(uint32_t)fn->shadow.modifiers))
         return;
     for (unsigned i = 0; i < 6; i++)
         if (r[3 + i] >= 0x04u && r[3 + i] <= HID_KBD_MAX_KEY && !contains(fn->shadow.keys, 6, r[3 + i]))
-            note(c, HID_FNKEYS_NOTE_CHORD, HID_KBD_REPORT_KEYS, 1, r[3 + i], 0, 0, NULL, 0);
+            note(c, HID_FNKEYS_NOTE_CHORD, c->keys_rid, 1, r[3 + i], 0, 0, NULL, 0);
 }
 
 /* Report 90: an array of codes down now; codes that left are released, then new ones pressed.
@@ -418,18 +519,31 @@ static int vendor_report(struct fn_call *c, const uint8_t *r, uint32_t len)
 int hid_fnkeys_translate(struct hid_fnkeys *fn, struct hid_kbd_state *kbd, const uint8_t *r, uint32_t len,
                          hid_kbd_emit_fn emit, void *ctx, hid_fnkeys_note_fn note_fn, void *note_ctx)
 {
-    struct fn_call c = {fn, emit, ctx, note_fn, note_ctx, 0};
+    uint8_t keys_id, consumer_id;
+    struct fn_call c;
     int result;
 
     if (!fn || !kbd || !r || !len || !emit)
         return HID_KBD_BAD_LENGTH;
+    keys_id = kbd_keys_rid(kbd);
+    consumer_id = kbd_consumer_rid(kbd);
+    fn->shadow.report_keys = keys_id;
+    fn->shadow.report_consumer = consumer_id;
+    memset(&c, 0, sizeof(c));
+    c.fn = fn;
+    c.emit = emit;
+    c.ctx = ctx;
+    c.note = note_fn;
+    c.note_ctx = note_ctx;
+    c.keys_rid = keys_id;
+    c.consumer_rid = consumer_id;
     if (r[0] == HID_KBD_REPORT_VENDOR)
         return vendor_report(&c, r, len);
-    if (r[0] != HID_KBD_REPORT_KEYS && r[0] != HID_KBD_REPORT_CONSUMER) {
+    if (r[0] != keys_id && r[0] != consumer_id) {
         note(&c, HID_FNKEYS_NOTE_REPORT, r[0], 0, (uint16_t)len, 0, 0, r, len);
         return HID_KBD_IGNORED;
     }
-    if (r[0] == HID_KBD_REPORT_KEYS && len >= 2u) {
+    if (r[0] == keys_id && len >= 2u) {
         c.mods = r[1];
         observe_keys(&c, r, len);
     }
@@ -441,14 +555,14 @@ int hid_fnkeys_translate(struct hid_fnkeys *fn, struct hid_kbd_state *kbd, const
 
 void hid_fnkeys_release_keyboard(struct hid_fnkeys *fn, struct hid_kbd_state *kbd, hid_kbd_emit_fn emit, void *ctx)
 {
-    struct fn_call c = {fn, emit, ctx, NULL, NULL, 0};
+    struct fn_call c = {fn, emit, ctx, NULL, NULL, 0, kbd_keys_rid(kbd), kbd_consumer_rid(kbd)};
     if (fn && kbd && emit)
         hid_kbd_release_all(kbd, through, &c);
 }
 
 void hid_fnkeys_release_all(struct hid_fnkeys *fn, struct hid_kbd_state *kbd, hid_kbd_emit_fn emit, void *ctx)
 {
-    struct fn_call c = {fn, emit, ctx, NULL, NULL, 0};
+    struct fn_call c = {fn, emit, ctx, NULL, NULL, 0, kbd_keys_rid(kbd), kbd_consumer_rid(kbd)};
     uint16_t op, ou;
     if (!fn || !kbd || !emit)
         return;

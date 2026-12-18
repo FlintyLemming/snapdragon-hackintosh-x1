@@ -50,11 +50,23 @@ struct X1EDwc3Desc {
     uint16_t smmuSid;
 };
 
+#ifdef X1E_BOARD_ASUS_X1407QA
+// ASUS Vivobook 14 X1407QA (qcom,x1p42100 Purwa): 0x0A000000 does not exist;
+// live DT defines four DWC3 controllers (usb@a200000, dwc3-mp@a400000, usb@a600000, usb@a800000).
+static constexpr X1EDwc3Desc kControllers[] = {
+    { "usb-host0", 0x0A200000ULL, 1, 0x14E0u },
+    { "usb-host1", 0x0A400000ULL, 2, 0x1400u },
+    { "usb-host2", 0x0A600000ULL, 3, 0x1420u },
+    { "usb-host3", 0x0A800000ULL, 4, 0x1460u },
+};
+#else
 static constexpr X1EDwc3Desc kControllers[] = {
     { "usb-host0", 0x0A000000ULL, 1, 0x14A0u },
     { "usb-host1", 0x0A600000ULL, 2, 0x1420u },
     { "usb-host2", 0x0A800000ULL, 3, 0x1460u },
 };
+#endif
+static constexpr uint32_t kNumControllers = static_cast<uint32_t>(sizeof(kControllers) / sizeof(kControllers[0]));
 
 static constexpr IOPhysicalAddress kAppsSmmuPhys = 0x15000000ULL;
 static constexpr uint32_t kAppsSmmuBytes = 0x100000u; // 1 MiB (qcom,x1e80100-smmu-500)
@@ -311,15 +323,20 @@ static uint32_t gSmmuPages = 0;
 // and without Apple Type-C PM resources the port remains stuck in PLS=3.
 //   - USB3 (port[2], index 1): write LWS=1, PLS=0 (U0) directly
 //   - USB2 (port[1], index 0): write LWS=1, PLS=15 (Resume), wait 20 ms, then LWS=1, PLS=0 (U0)
+static uint32_t gValidControllerMask = 0u;
+
 static void usbU3GuardianThread(void *, wait_result_t)
 {
-    IOMemoryMap *maps[3] = { nullptr, nullptr, nullptr };
-    volatile uint32_t *bases[3] = { nullptr, nullptr, nullptr };
-    uint32_t capLens[3] = { 0, 0, 0 };
-    uint32_t usb2ResumeCountdown[3] = { 0, 0, 0 };
+    IOMemoryMap *maps[kNumControllers] = {};
+    volatile uint32_t *bases[kNumControllers] = {};
+    uint32_t capLens[kNumControllers] = {};
+    uint32_t maxPortsArr[kNumControllers] = {};
+    uint32_t usb2ResumeCountdown[kNumControllers] = {};
     uint32_t wakeLogs = 0;
 
-    for (uint32_t i = 0; i < 3u; i++) {
+    const uint32_t mask = __atomic_load_n(&gValidControllerMask, __ATOMIC_ACQUIRE);
+    for (uint32_t i = 0; i < kNumControllers; i++) {
+        if (!(mask & (1u << i))) continue;
         IOMemoryDescriptor *md = IOMemoryDescriptor::withPhysicalAddress(
             kControllers[i].phys, kXhciWindowBytes, kIODirectionInOut);
         if (!md) continue;
@@ -329,12 +346,13 @@ static void usbU3GuardianThread(void *, wait_result_t)
         maps[i] = m;
         bases[i] = reinterpret_cast<volatile uint32_t *>(m->getVirtualAddress());
         capLens[i] = mmioRead32(bases[i], 0x00u) & 0xffu;
+        maxPortsArr[i] = (mmioRead32(bases[i], 0x04u) >> 24) & 0xffu;
     }
 
     for (;;) {
-        for (uint32_t i = 0; i < 3u; i++) {
+        for (uint32_t i = 0; i < kNumControllers; i++) {
             volatile uint32_t *base = bases[i];
-            if (!base || capLens[i] < 0x20u) continue;
+            if (!base || capLens[i] < 0x20u || maxPortsArr[i] == 0u) continue;
             uint32_t cmd = mmioRead32(base, capLens[i] + 0x00u);
             if (!(cmd & 1u)) {
                 usb2ResumeCountdown[i] = 0;
@@ -368,15 +386,17 @@ static void usbU3GuardianThread(void *, wait_result_t)
             }
 
             // Port 2 (USB3): direct LWS=1, PLS=0 (U0)
-            uint32_t p2Off = capLens[i] + 0x410u;
-            uint32_t p2 = mmioRead32(base, p2Off);
-            if ((p2 & 3u) == 3u && (((p2 >> 5) & 0xfu) == 3u)) {
-                uint32_t wr0 = (p2 & 0x0E000200u) | (1u << 16); // LWS=1, PLS=0 (U0)
-                mmioWrite32(base, p2Off, wr0);
-                if (wakeLogs < 24u) {
-                    wakeLogs++;
-                    IOLog("[x1e-usb] U3-WAKE %s port[2](USB3) PLS=3 -> U0 (after=%#x)\n",
-                          kControllers[i].name, mmioRead32(base, p2Off));
+            if (maxPortsArr[i] >= 2u) {
+                uint32_t p2Off = capLens[i] + 0x410u;
+                uint32_t p2 = mmioRead32(base, p2Off);
+                if ((p2 & 3u) == 3u && (((p2 >> 5) & 0xfu) == 3u)) {
+                    uint32_t wr0 = (p2 & 0x0E000200u) | (1u << 16); // LWS=1, PLS=0 (U0)
+                    mmioWrite32(base, p2Off, wr0);
+                    if (wakeLogs < 24u) {
+                        wakeLogs++;
+                        IOLog("[x1e-usb] U3-WAKE %s port[2](USB3) PLS=3 -> U0 (after=%#x)\n",
+                              kControllers[i].name, mmioRead32(base, p2Off));
+                    }
                 }
             }
         }
@@ -1445,16 +1465,22 @@ bool X1EUsbManager::start(IOService *provider)
     uint32_t enableSmmu = 1;
     PE_parse_boot_argn("x1e-usb-host", &enableHost, sizeof(enableHost));
     PE_parse_boot_argn("x1e-usb-smmu", &enableSmmu, sizeof(enableSmmu));
-    IOLog("[x1e-usb] X1EUsbManager starting (x1e-usb-host=%u x1e-usb-smmu=%u)\n", enableHost, enableSmmu);
+    IOLog("[x1e-usb] X1EUsbManager starting (x1e-usb-host=%u x1e-usb-smmu=%u controllers=%u)\n",
+          enableHost, enableSmmu, kNumControllers);
+    if (!enableHost && !enableSmmu) {
+        IOLog("[x1e-usb] X1EUsbManager disabled by boot-args; skipping all controller MMIO probes\n");
+        registerService();
+        return true;
+    }
 
-    bool validMask[3] = { false, false, false };
-    bool connectedMask[3] = { false, false, false };
-    uint16_t validSids[3] = { 0, 0, 0 };
+    bool validMask[kNumControllers] = {};
+    bool connectedMask[kNumControllers] = {};
+    uint16_t validSids[kNumControllers] = {};
     uint32_t validCount = 0;
 
-    // Pass 1: inspect, apply X1E80100 DWC3 host quirks, and cleanly halt all live controllers
+    // Pass 1: inspect, apply X1E/X1P DWC3 host quirks, and cleanly halt all live controllers
     // BEFORE reprogramming APPS SMMU stream routes.
-    for (uint32_t idx = 0; idx < (uint32_t)(sizeof(kControllers) / sizeof(kControllers[0])); idx++) {
+    for (uint32_t idx = 0; idx < kNumControllers; idx++) {
         const auto &desc = kControllers[idx];
         IOMemoryDescriptor *md = IOMemoryDescriptor::withPhysicalAddress(desc.phys, kDwc3ProbeBytes, kIODirectionInOut);
         if (!md) {
@@ -1553,7 +1579,7 @@ bool X1EUsbManager::start(IOService *provider)
     uint32_t runProbe = 0;
     PE_parse_boot_argn("x1e-usb-probe", &runProbe, sizeof(runProbe));
     if (enableHost && runProbe) {
-        for (uint32_t idx = 0; idx < (uint32_t)(sizeof(kControllers) / sizeof(kControllers[0])); idx++) {
+        for (uint32_t idx = 0; idx < kNumControllers; idx++) {
             if (validMask[idx] && connectedMask[idx]) {
                 runRawXhciProbe(kControllers[idx]);
                 break;
@@ -1561,8 +1587,14 @@ bool X1EUsbManager::start(IOService *provider)
         }
     }
 
-    // Start permanent U3-resume guardian for all 3 DWC3 controllers before AppleUSBXHCI attaches
+    // Start permanent U3-resume guardian for all valid DWC3 controllers before AppleUSBXHCI attaches
     if (enableHost && validCount > 0) {
+        uint32_t validBits = 0u;
+        for (uint32_t idx = 0; idx < kNumControllers; idx++) {
+            if (validMask[idx])
+                validBits |= (1u << idx);
+        }
+        __atomic_store_n(&gValidControllerMask, validBits, __ATOMIC_RELEASE);
         thread_t wth = THREAD_NULL;
         if (kernel_thread_start(usbU3GuardianThread, nullptr, &wth) == KERN_SUCCESS)
             thread_deallocate(wth);
@@ -1570,7 +1602,7 @@ bool X1EUsbManager::start(IOService *provider)
 
     // Pass 3: publish X1EUsbXhciNub for each valid controller
     uint32_t published = 0;
-    for (uint32_t idx = 0; idx < (uint32_t)(sizeof(kControllers) / sizeof(kControllers[0])); idx++) {
+    for (uint32_t idx = 0; idx < kNumControllers; idx++) {
         if (!validMask[idx])
             continue;
         const auto &desc = kControllers[idx];
@@ -1586,7 +1618,7 @@ bool X1EUsbManager::start(IOService *provider)
     }
 
     IOLog("[x1e-usb] X1EUsbManager done: %u/%u controllers published\n",
-          published, (unsigned)(sizeof(kControllers) / sizeof(kControllers[0])));
+          published, kNumControllers);
     if (published > 0) {
         retain();
         thread_t th = THREAD_NULL;

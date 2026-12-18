@@ -43,7 +43,33 @@ static constexpr uint8_t  kMsgDescLevels   = 0x05u;
 static constexpr uint8_t  kMsgLevelSet     = 0x07u;
 static constexpr uint8_t  kMsgLevelGet     = 0x08u;
 
+#ifdef X1E_BOARD_ASUS_X1407QA
+// ASUS Vivobook 14 X1407QA (qcom,x1p42100 Purwa): 2 active CPU clusters (CPUs 0-3, 4-7)
+// and 11 measured SCMI OPPs (710.4 .. 2956.8 MHz).
+static constexpr uint32_t kNumDomains      = 2u;
+static constexpr uint32_t kNumCpus         = 8u;
+static constexpr uint32_t kNumOpps         = 11u;
+static constexpr uint32_t kMaxOppLevel     = kNumOpps - 1u;
+static constexpr uint32_t kSoftThrottleLvl = 7u;       // 2188800 kHz
+static constexpr uint32_t kBalancedKhz     = 2188800u;
+static constexpr uint32_t kOppKhz[kNumOpps] = {
+    710400u,  806400u,  998400u,  1190400u, 1440000u,
+    1670400u, 1920000u, 2188800u, 2380800u, 2611200u,
+    2956800u
+};
+#else
 static constexpr uint32_t kNumDomains      = 3u;
+static constexpr uint32_t kNumCpus         = 12u;
+static constexpr uint32_t kNumOpps         = 13u;
+static constexpr uint32_t kMaxOppLevel     = kNumOpps - 1u;
+static constexpr uint32_t kSoftThrottleLvl = 8u;       // 2515200 kHz
+static constexpr uint32_t kBalancedKhz     = 2515200u;
+static constexpr uint32_t kOppKhz[kNumOpps] = {
+    710400u,  806400u,  998400u,  1190400u, 1440000u,
+    1670400u, 1920000u, 2188800u, 2515200u, 2707200u,
+    2976000u, 3206400u, 3417600u
+};
+#endif
 
 struct XferResult {
     int rc;             // 0 = OK, negative = transport error, >0 = SCMI error (negated)

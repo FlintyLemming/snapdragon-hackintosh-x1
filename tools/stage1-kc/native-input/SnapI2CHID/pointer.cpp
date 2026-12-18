@@ -119,7 +119,11 @@ UInt32 SnapI2CHIDPointer::getVendorID() { return fBus->device()->desc.vendor_id;
 UInt32 SnapI2CHIDPointer::getProductID() { return fBus->device()->desc.product_id; }
 UInt32 SnapI2CHIDPointer::getVersion() { return fBus->device()->desc.device_version; }
 UInt32 SnapI2CHIDPointer::getCountryCode() { return 0; }
+#ifdef X1E_BOARD_ASUS_X1407QA
+OSString *SnapI2CHIDPointer::getManufacturer() { return OSString::withCString("ASUS"); }
+#else
 OSString *SnapI2CHIDPointer::getManufacturer() { return OSString::withCString("Lenovo"); }
+#endif
 OSString *SnapI2CHIDPointer::getProduct()
 {
     fProductName->retain();
