@@ -14,8 +14,8 @@ diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
 index 389c5ce..de8cedd 100644
 --- a/osfmk/arm/arm_init.c
 +++ b/osfmk/arm/arm_init.c
-@@ -355,7 +355,7 @@ static volatile uint32_t *x1e_early_fb_va = NULL;
- static uint64_t x1e_fb_pa = 0;
+@@ -356,7 +356,7 @@ static volatile uint32_t *x1e_early_fb_va = NULL;
+ uint64_t x1e_fb_pa = 0;
  static uint32_t x1e_fb_stride_px = 0;
  static volatile bool x1e_vm_done = false;
 -static volatile bool x1e_console_ready = false;
@@ -23,7 +23,7 @@ index 389c5ce..de8cedd 100644
  
  static volatile uint32_t *
  x1e_get_fb_ptr(void)
-@@ -819,7 +819,6 @@ arm_init(
+@@ -826,7 +826,6 @@ arm_init(
  	}
  	PE_create_console();
  #if defined(BCM2837)
