@@ -25,8 +25,10 @@ X1_NVME_READONLY="${X1_NVME_READONLY:-${X1E_NVME_READONLY:-0}}"
 export X1_WINDOW_GIB X1_NO_I2C_HID X1_NVME_READONLY
 
 if [ "$X1_BOARD" = "asus-x1407qa" ]; then
-  # WCN6855 cannot use the Ath12kWifi WCN7850 addon; default WIFI_ADDON=0 unless explicitly overridden.
+  # WCN6855 uses the GPL-separated ath11k backend; default WIFI_ADDON=0 unless explicitly overridden
+  # (WIFI_ADDON=1 builds ath11k objects + WCN6855 Wi-Fi/BT addon; WIFI_ADDON=0 BT_ADDON=1 builds BT-only addon).
   WIFI_ADDON="${WIFI_ADDON:-0}"
+  WIFI_BACKEND="${WIFI_BACKEND:-ath11k}"
   # Default BT_ADDON=1 on asus-x1407qa when WCN6855 BT firmware exists locally (or explicitly overridden).
   BT_FW_DIR="${BT_FW_DIR:-/lib/firmware/qca}"
   if [ -z "${BT_ADDON+x}" ]; then
@@ -40,10 +42,11 @@ if [ "$X1_BOARD" = "asus-x1407qa" ]; then
   X1_DISPLAY_GAMUT="${X1_DISPLAY_GAMUT:-${X1E_DISPLAY_GAMUT:-sRGB}}"
 else
   WIFI_ADDON="${WIFI_ADDON:-1}"
+  WIFI_BACKEND="${WIFI_BACKEND:-ath12k}"
   BT_ADDON="${BT_ADDON:-0}"
   X1_DISPLAY_GAMUT="${X1_DISPLAY_GAMUT:-${X1E_DISPLAY_GAMUT:-}}"
 fi
-export WIFI_ADDON BT_ADDON X1_DISPLAY_GAMUT
+export WIFI_ADDON WIFI_BACKEND BT_ADDON X1_DISPLAY_GAMUT
 
 # 每台机器自己的序列号、MAC 前缀与磁盘布局（tools/gen-identity.py + tools/detect-disk-layout.py 生成）
 MACHINE_ENV="${X1_MACHINE_ENV:-${X1E_MACHINE_ENV:-$ROOT/config/machine.env}}"
@@ -191,8 +194,8 @@ if [[ -n "${X1_CAMERA_LINUX:-}" ]]; then
   python3 "$CAMERA_DIR/gen-ov02c10-regs.py" "$sensor" "$CAMERA_OUT/X1CameraOv02c10Regs.h"
   python3 "$CAMERA_DIR/gen-csiphy-x1-lanes.py" "$phy" "$CAMERA_OUT/X1CameraCsiphyLanes.h"
 fi
-# Stage 5 W4: Ath12kWifi (GPL-2.0, independent component) objects; prepared once in build/ath12k/src
-python3 -I "$ROOT/tools/stage5-wifi/build-ath12k-objs.py" --incremental-awdl
+# Stage 5 W4: Ath12kWifi / Ath11k backend (GPL-2.0, independent component) objects; prepared once in build/ath12k/src
+python3 -I "$ROOT/tools/stage5-wifi/build-ath12k-objs.py" --backend "$WIFI_BACKEND" --incremental-awdl
 SDK_KERN_INC="$DVM/toolchains/sdks/MacOSX26.1.sdk/System/Library/Frameworks/Kernel.framework/Headers"
 NET_INC="$WORK/inc-net"
 mkdir -p "$AES_OUT" "$STANDIN_OUT" "$NVME_OUT" "$DISP_OUT" "$METAL_OUT" "$EAN_OUT" "$NET_OUT" "$HID_OUT" "$USB_OUT" "$GPU_PROBE_OUT" "$WIFI_PROBE_OUT" "$NET_INC/IOKit"
@@ -874,7 +877,8 @@ compile_obj(wsrc / "X1Apple80211.cpp", a80211_obj, extra_flags=[f"-I{root}/build
 # AirDrop A2: software AWDL (awdl0) bridge; ported from UniXNU sheng WifiAwdl.cpp (BSD-2-Clause-Patent)
 awdl_obj = wout / "X1WifiAwdl.o"
 compile_obj(wsrc / "X1WifiAwdl.cpp", awdl_obj, extra_flags=[f"-I{root}/build/ath12k/src/include"])
-ath = json.loads((root / "build/ath12k/obj/objects.json").read_text())
+wifi_backend = os.environ.get("WIFI_BACKEND", "ath12k")
+ath = json.loads((root / "build" / wifi_backend / "obj/objects.json").read_text())
 (wout / "objects.json").write_text(json.dumps([str(wobj), str(a80211_obj), str(awdl_obj), *ath], indent=2) + "\n")
 (wout / "X1Wifi.json").write_text(json.dumps({
     "name": "X1Wifi",
@@ -901,7 +905,7 @@ ath = json.loads((root / "build/ath12k/obj/objects.json").read_text())
         }
     }
 }, indent=2) + "\n")
-print(f"  X1Wifi: {len(ath)} Ath12kWifi objects + board (firmware comes from the DarwinBoot addon)")
+print(f"  X1Wifi: {len(ath)} {wifi_backend} objects + board (firmware comes from the DarwinBoot addon)")
 
 # stage 5 P2.1 (B0+B1+B2): X1Bluetooth (clean-room BSD GENI UART SE6 + WCN7850 QCA BT + /dev/cu.BLTH + H4)
 bt_dir = Path(os.environ["BT_DIR"]).resolve()
@@ -1104,7 +1108,7 @@ rm -f "$OUT_EFI/kc-x1${KCONF_SUFFIX}.macho.gpuaddon"
 if [ "$WIFI_ADDON" = "1" ]; then
   # W5: wpa_supplicant + launchd job + install script ride in the addon (served by X1Wifi as sysctl debug.x1_wifi_*)
   bash "$ROOT/tools/stage5-wifi/build-supplicant-macos.sh" > "$WORK/supplicant-build.log" 2>&1 || { cat "$WORK/supplicant-build.log"; exit 1; }
-  python3 -I "$ROOT/tools/stage5-wifi/make-wifi-addon.py" --board "$X1_BOARD" "$OUT_EFI/kc-x1${KCONF_SUFFIX}.macho.gpuaddon"
+  python3 -I "$ROOT/tools/stage5-wifi/make-wifi-addon.py" --board "$X1_BOARD" --bt-fw-dir "${BT_FW_DIR:-/lib/firmware/qca}" "$OUT_EFI/kc-x1${KCONF_SUFFIX}.macho.gpuaddon"
   ADT_EXTRA+=(--addon)
 elif [ "$BT_ADDON" = "1" ]; then
   # Stage 5 BT-only addon (e.g. WCN6855 wcnhpbtfw21.tlv + wcnhpnv21g.b10c on asus-x1407qa without WCN7850 Wi-Fi blobs)

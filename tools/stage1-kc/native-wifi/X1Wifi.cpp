@@ -93,6 +93,19 @@ static constexpr uint32_t kMsiCap      = 0x50u;
 static constexpr uint32_t kPcieCap     = 0x70u;
 static constexpr int      kIrqBase     = 32;
 static constexpr uint32_t kWifiMsiSpi  = 141u;   // PCIe4 DWC iMSI msi0: SPI 141 -> GIC INTID 173, level-triggered
+#ifdef X1_BOARD_ASUS_X1407QA
+static constexpr uint32_t    kExpectedPciId      = 0x110317cbu;
+static constexpr uint16_t    kExpectedDeviceId   = 0x1103u;
+static constexpr const char *kExpectedChipName   = "WCN6855";
+static constexpr const char *kCalibrationVariant = "F1706QA";
+static constexpr uint32_t    kDefaultWifiEnable  = 0u;
+#else
+static constexpr uint32_t    kExpectedPciId      = 0x110717cbu;
+static constexpr uint16_t    kExpectedDeviceId   = 0x1107u;
+static constexpr const char *kExpectedChipName   = "WCN7850";
+static constexpr const char *kCalibrationVariant = nullptr;
+static constexpr uint32_t    kDefaultWifiEnable  = 1u;
+#endif
 
 struct Map {
     IOMemoryMap *map = nullptr;
@@ -635,14 +648,14 @@ void pPoll()
         const uint32_t pending = __atomic_exchange_n(&gMsiPending, 0u, __ATOMIC_ACQ_REL);
         if (pending) {
             gMsiSeen++;
-            nw_wifi_irq_pending(pending & 0xffffu);
+            nw_wifi_irq_pending(pending);
         }
     } else {
         const uint32_t sts = gDbi.r32(0x830);
         if (sts) {
             gDbi.w32(0x830, sts); // W1C
             gMsiSeen++;
-            nw_wifi_irq_pending(sts & 0xffffu);
+            nw_wifi_irq_pending(sts);
         }
     }
     nw_wifi_poll();
@@ -661,8 +674,8 @@ bool hwSetup()
     uint32_t lnk = gDbi.r32(0x80) >> 16; // RP PCIe cap @0x70, LNKSTA at +0x12
     uint32_t id = gCfg.r32(0x0);
     xlog("RP LNKSTA=%#x EP id=%#x\n", lnk, id);
-    if (!(lnk & 0x2000u) || id != 0x110717cbu) {
-        xlog("link down or not WCN7850; giving up\n");
+    if (!(lnk & 0x2000u) || id != kExpectedPciId) {
+        xlog("link down or not %s; giving up\n", kExpectedChipName);
         return false;
     }
     // iATU ob0 = MEM identity window (W3 verified)
@@ -771,8 +784,7 @@ nw_wifi_events gEvents;
 volatile bool gScanDoneFlag = false;
 void evScanDoneFlag() { gScanDoneFlag = true; evScanDone(); }
 
-// nw_wifi.c is compiled with -Dath12k_debug_mask=nw_board_debug_mask_sink (build-ath12k-objs.py).
-extern "C" unsigned int ath12k_debug_mask;
+// nw_wifi.c (ath12k) is compiled with -Dath12k_debug_mask=nw_board_debug_mask_sink (build-ath12k-objs.py).
 extern "C" { unsigned int nw_board_debug_mask_sink; }
 
 // ---------------------------------------------------------------- BHIe experiment hooks (W4e)
@@ -1399,8 +1411,7 @@ void worker(void *, wait_result_t)
     gCtl.wake = ctlWake;
     int t = nw_wifi_control_transport_set(&gCtl);
     xlog("control transport (kern-control socket, board self-client %s) -> %d\n", gSelfScan ? "on" : "off", t);
-    if (gDebug)
-        ath12k_debug_mask = 0x20u | 0x40u | 0x1000u | 0x4u | 0x10u | 0x200u; // BOOT QMI PCI HTC MAC REG
+    nw_wifi_set_debug_mask(gDebug ? (0x20u | 0x40u | 0x1000u | 0x4u | 0x10u | 0x200u) : 0u); // BOOT QMI PCI HTC MAC REG
     uint64_t t0 = pNowMs();
     int r = nw_wifi_start(&gPlat, &gBoard);
     xlog("nw_wifi_start -> %d after %llu ms (stage=%u err=%d)\n", r, pNowMs() - t0,
@@ -1605,7 +1616,7 @@ bool X1Wifi::start(IOService *provider)
 {
     if (!IOService::start(provider))
         return false;
-    uint32_t enable = 1, mib = 128;
+    uint32_t enable = kDefaultWifiEnable, mib = 128;
     PE_parse_boot_argn("x1-wifi", &enable, sizeof(enable));
     PE_parse_boot_argn("x1-wifi-dma-mib", &mib, sizeof(mib));
     PE_parse_boot_argn("x1-wifi-bufpool-mib", &gBufPoolMib, sizeof(gBufPoolMib));
@@ -1649,13 +1660,14 @@ bool X1Wifi::start(IOService *provider)
     gPlat.preempt_enable = _enable_preemption;
     gBoard.bar = const_cast<uint8_t *>(gBar.va);
     gBoard.bar_len = kBarLen;
-    gBoard.device_id = 0x1107;
+    gBoard.device_id = kExpectedDeviceId;
     gBoard.msi_cap = kMsiCap;
     gBoard.irq_base = kIrqBase;
     gBoard.cfg_read = bCfgRead;
     gBoard.cfg_write = bCfgWrite;
     gBoard.msi_target = bMsiTarget;
     gBoard.map_phys = bMapPhys;
+    gBoard.calibration_variant = kCalibrationVariant;
     gEvents.scan_done = evScanDoneFlag;
     gEvents.connect_done = evConnectDone;
     gEvents.link_lost = evLinkLost;

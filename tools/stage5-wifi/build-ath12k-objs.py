@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-# Stage 5 W4: compile UniXNU Ath12kWifi (Linux ath12k + mac80211 + cfg80211 + MHI + QRTR; GPL-2.0, used as an
+# Stage 5 W4: compile UniXNU Ath12kWifi (Linux ath12k or ath11k + mac80211 + cfg80211 + MHI + QRTR; GPL-2.0, used as an
 # independent component under its own license) into XNU arm64e kernel objects on the Linux host.
 #
 # Input : build/ath12k/src = copy of refs/UniXNU_Ath12kWifi after tools/fetch-sources.py + tools/prepare.sh
 #         (kernel.org timed out here: the copy's source-lock.json points Linux at the GitHub stable mirror;
 #          the locked commit is still verified).
-# Output: build/ath12k/obj/*.o, objects.json, undefined.txt (symbols the board / XNU must still provide).
+# Output: build/<backend>/obj/*.o, objects.json, undefined.txt (symbols the board / XNU must still provide).
 #
 # Source prefixes follow upstream tools/test-mainline-runtime.py: mac80211/cfg80211/crypto -> out/<tree>/,
-# generated -> out/, ath12k -> out/ath12k-src/, mhi -> out/mhi-src/, qmi -> out/os-src/.
+# generated -> out/, ath12k -> out/ath12k-src/, ath11k -> out/ath11k-src/, mhi -> out/mhi-src/, qmi -> out/os-src/.
 import argparse
 import fcntl
 import hashlib
@@ -22,28 +22,53 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "build/ath12k/src"
-OBJ = ROOT / "build/ath12k/obj"
 CLANG = os.environ.get("CLANG", "clang-23")
 AWDL_UNIT = "src/nw_awdl_bridge.c"
 AWDL_FIX = ROOT / "patches/drivers/Ath12kWifi-awdl-ba-deadline.patch"
 AWDL_SESSION = ROOT / "patches/drivers/Ath12kWifi-awdl-ba-session.patch"
-
-resource = subprocess.check_output([CLANG, "-print-resource-dir"], text=True).strip()
-FLAGS = [
-    "--target=arm64e-apple-ios26.0", "-mkernel", "-march=armv8.5a+crypto", "-O2",
-    "-fno-builtin", "-fno-common", "-fno-strict-aliasing", "-fwrapv", "-ffunction-sections",
-    "-fptrauth-function-pointer-type-discrimination",
-    "-nostdinc", "-isystem", str(SRC / "shim/libc"), "-isystem", f"{resource}/include",
-    "-std=gnu11", "-w", "-g0", "-Wno-incompatible-pointer-types", "-Wno-pointer-sign", "-Wno-macro-redefined",
-    "-DCONFIG_CFG80211=1", "-DCONFIG_MAC80211=1", "-DCONFIG_MAC80211_STA_HASH_MAX_SIZE=0",
-    '-DCONFIG_MAC80211_RC_DEFAULT=""', "-DCONFIG_ATH12K_DEBUG",
-    "-include", "lx_pci.h",
-]
-for d in ("shim/include", "include", "src", "out/pinned", "out"):
-    FLAGS += ["-I", str(SRC / d)]
+ATH11K_BACKEND_PATCH = ROOT / "patches/drivers/Ath12kWifi-ath11k-backend.patch"
 
 
-def job(line):
+def backend_obj_dir(backend):
+    return ROOT / "build" / backend / "obj"
+
+
+def make_flags(backend):
+    resource = subprocess.check_output([CLANG, "-print-resource-dir"], text=True).strip()
+    debug_define = "-DCONFIG_ATH11K_DEBUG" if backend == "ath11k" else "-DCONFIG_ATH12K_DEBUG"
+    flags = [
+        "--target=arm64e-apple-ios26.0", "-mkernel", "-march=armv8.5a+crypto", "-O2",
+        "-fno-builtin", "-fno-common", "-fno-strict-aliasing", "-fwrapv", "-ffunction-sections",
+        "-fptrauth-function-pointer-type-discrimination",
+        "-nostdinc", "-isystem", str(SRC / "shim/libc"), "-isystem", f"{resource}/include",
+        "-std=gnu11", "-w", "-g0", "-Wno-incompatible-pointer-types", "-Wno-pointer-sign", "-Wno-macro-redefined",
+        "-DCONFIG_CFG80211=1", "-DCONFIG_MAC80211=1", "-DCONFIG_MAC80211_STA_HASH_MAX_SIZE=0",
+        '-DCONFIG_MAC80211_RC_DEFAULT=""', debug_define,
+        "-include", "lx_pci.h",
+    ]
+    for d in ("shim/include", "include", "src", "out/pinned", "out"):
+        flags += ["-I", str(SRC / d)]
+    return flags
+
+
+def ensure_ath11k_backend_patch():
+    abi = SRC / "include/nw_abi.h"
+    prep = SRC / "tools/prepare-ath11k.sh"
+    if prep.is_file() and abi.is_file() and "nw_wifi_set_debug_mask" in abi.read_text():
+        return False
+    if not ATH11K_BACKEND_PATCH.is_file():
+        raise FileNotFoundError(ATH11K_BACKEND_PATCH)
+    if (SRC / ".git").exists():
+        subprocess.run(["git", "-C", str(SRC), "apply", "--whitespace=nowarn", str(ATH11K_BACKEND_PATCH)], check=True)
+    else:
+        subprocess.run(["patch", "-d", str(SRC), "-p1", "--batch", "--forward", "--no-backup-if-mismatch",
+                        "-i", str(ATH11K_BACKEND_PATCH)], check=True)
+    prep.chmod(0o755)
+    print(f"applied {ATH11K_BACKEND_PATCH.name} to {SRC}")
+    return True
+
+
+def job(line, backend, obj_dir):
     tree, _, name = line.partition(":") if ":" in line else ("", "", line)
     extra = []
     if tree in ("mac80211", "cfg80211", "crypto"):
@@ -53,6 +78,9 @@ def job(line):
     elif tree == "ath12k":
         source = SRC / "out/ath12k-src" / name
         extra += ["-I", str(SRC / "out/ath12k-src"), "-I", str(SRC / "out/ath12k-src/wifi7")]
+    elif tree == "ath11k":
+        source = SRC / "out/ath11k-src" / name
+        extra += ["-I", str(SRC / "out/ath11k-src")]
     elif tree == "mhi":
         source = SRC / "out/mhi-src" / name
         extra += ["-I", str(SRC / "out/mhi-src")]
@@ -75,11 +103,14 @@ def job(line):
         # enable BOOT/QMI/PCI/HTC/MAC debug lines during bring-up (x1-wifi-debug).
         extra += ["-Dath12k_debug_mask=nw_board_debug_mask_sink"]
     if name.startswith("src/") and not name.startswith("src/nw_cfg80211_") and name not in ("src/nw_awdl_bridge.c", "src/nw_fils.c", "src/nw_crypto_mac80211.c"):
-        extra += ["-I", str(SRC / "out/ath12k-src"), "-I", str(SRC / "out/ath12k-src/wifi7")]
+        if backend == "ath11k":
+            extra += ["-I", str(SRC / "out/ath11k-src")]
+        else:
+            extra += ["-I", str(SRC / "out/ath12k-src"), "-I", str(SRC / "out/ath12k-src/wifi7")]
     if tree == "crypto" and name == "aes-siv.c":
         extra += ["-Daes_siv_encrypt=nw_aes_siv_encrypt", "-Daes_siv_decrypt=nw_aes_siv_decrypt"]
     stem = name.replace("/", "_").removesuffix(".c")
-    dest = OBJ / ((tree + "_" if tree else "") + stem + ".o")
+    dest = obj_dir / ((tree + "_" if tree else "") + stem + ".o")
     return source, dest, extra
 
 
@@ -87,7 +118,7 @@ def patched_bridge(source):
     return source.read_text()
 
 
-def compile_one(j):
+def compile_one(j, flags):
     source, dest, extra = j
     unit = [str(source)]
     contents = None
@@ -97,7 +128,7 @@ def compile_one(j):
         except ValueError as error:
             return str(error)
         unit = ["-x", "c", "-"]
-    cmd = [CLANG, "-c", *extra, *FLAGS, *unit, "-o", str(dest)]
+    cmd = [CLANG, "-c", *extra, *flags, *unit, "-o", str(dest)]
     r = subprocess.run(cmd, input=contents, capture_output=True, text=True, cwd=SRC)
     if r.returncode:
         return f"{source.relative_to(SRC)}:\n" + "\n".join(l for l in r.stderr.splitlines() if "error" in l)[:1500]
@@ -165,29 +196,29 @@ def patch_dp_peer_id_zero():
     p.write_text(s)
 
 
-def bridge_signature(source, extra):
+def bridge_signature(source, extra, flags):
     digest = hashlib.sha256()
-    digest.update(json.dumps([CLANG, *extra, *FLAGS]).encode())
+    digest.update(json.dumps([CLANG, *extra, *flags]).encode())
     digest.update(subprocess.check_output([CLANG, "--version"]))
     for path in (source, AWDL_FIX, AWDL_SESSION, Path(__file__)):
         digest.update(hashlib.sha256(path.read_bytes()).digest())
     return digest.hexdigest()
 
 
-def refresh_bridge():
-    source, dest, extra = job(AWDL_UNIT)
-    signature = bridge_signature(source, extra)
+def refresh_bridge(backend, obj_dir, flags):
+    source, dest, extra = job(AWDL_UNIT, backend, obj_dir)
+    signature = bridge_signature(source, extra, flags)
     stamp = dest.with_suffix(".sha256")
     if dest.is_file() and stamp.is_file():
         if stamp.read_text().split() == [signature, hashlib.sha256(dest.read_bytes()).hexdigest()]:
             return 0
-    with tempfile.TemporaryDirectory(dir=OBJ) as directory:
+    with tempfile.TemporaryDirectory(dir=obj_dir) as directory:
         candidate = Path(directory) / dest.name
-        error = compile_one((source, candidate, extra))
+        error = compile_one((source, candidate, extra), flags)
         if error:
             print(error, file=sys.stderr)
             return 1
-        if signature != bridge_signature(source, extra):
+        if signature != bridge_signature(source, extra, flags):
             raise RuntimeError("编译期间 AWDL 输入改变，保留旧对象")
         updated = Path(directory) / stamp.name
         updated.write_text(f"{signature} {hashlib.sha256(candidate.read_bytes()).hexdigest()}\n")
@@ -197,25 +228,35 @@ def refresh_bridge():
     return 0
 
 
-def build(incremental):
-    lines = [line.strip() for line in (SRC / "tools/sources.txt").read_text().splitlines()]
-    jobs = [job(line) for line in lines if line and not line.startswith("#")]
-    manifest = OBJ / "objects.json"
+def build(backend, incremental, obj_dir):
+    patch_applied = ensure_ath11k_backend_patch()
+    patch_hash = hashlib.sha256(ATH11K_BACKEND_PATCH.read_bytes()).hexdigest()
+    patch_stamp = obj_dir / ".backend-patch.sha256"
+    if patch_applied or not patch_stamp.is_file() or patch_stamp.read_text().strip() != patch_hash:
+        incremental = False
+    flags = make_flags(backend)
+    sources_path = SRC / ("tools/sources-ath11k.txt" if backend == "ath11k" else "tools/sources.txt")
+    lines = [line.strip() for line in sources_path.read_text().splitlines()]
+    jobs = [job(line, backend, obj_dir) for line in lines if line and not line.startswith("#")]
+    manifest = obj_dir / "objects.json"
     objects = [str(dest) for _, dest, _ in jobs]
     if incremental and manifest.is_file() and json.loads(manifest.read_text()) == objects:
         if all(dest.is_file() or source == SRC / AWDL_UNIT for source, dest, _ in jobs):
-            return refresh_bridge()
+            return refresh_bridge(backend, obj_dir, flags)
+    if backend == "ath11k":
+        subprocess.run(["bash", str(SRC / "tools/prepare-ath11k.sh")], cwd=SRC, check=True)
     patch_bhie_hooks()
-    patch_reg_freq_range()
-    patch_dp_peer_id_zero()
-    with tempfile.TemporaryDirectory(dir=OBJ) as directory:
+    if backend == "ath12k":
+        patch_reg_freq_range()
+        patch_dp_peer_id_zero()
+    with tempfile.TemporaryDirectory(dir=obj_dir) as directory:
         staging = Path(directory)
         staged = [(source, staging / dest.name, extra) for source, dest, extra in jobs]
         with ThreadPoolExecutor(os.cpu_count() or 8) as pool:
-            errors = [error for error in pool.map(compile_one, staged) if error]
+            errors = [error for error in pool.map(lambda item: compile_one(item, flags), staged) if error]
         for error in errors:
             print(error, file=sys.stderr)
-        print(f"compiled {len(jobs) - len(errors)}/{len(jobs)} units, {len(errors)} failed")
+        print(f"[{backend}] compiled {len(jobs) - len(errors)}/{len(jobs)} units, {len(errors)} failed")
         if errors:
             return 1
         missing = missing_symbols([dest for _, dest, _ in staged])
@@ -223,9 +264,10 @@ def build(incremental):
         (staging / "objects.json").write_text(json.dumps(objects, indent=2) + "\n")
         for _, dest, _ in jobs:
             (staging / dest.name).replace(dest)
-        (staging / "undefined.txt").replace(OBJ / "undefined.txt")
+        (staging / "undefined.txt").replace(obj_dir / "undefined.txt")
         (staging / "objects.json").replace(manifest)
-    print(f"{len(missing)} symbols left for board / XNU -> {OBJ / 'undefined.txt'}")
+        patch_stamp.write_text(patch_hash + "\n")
+    print(f"[{backend}] {len(missing)} symbols left for board / XNU -> {obj_dir / 'undefined.txt'}")
     return 0
 
 
@@ -244,12 +286,14 @@ def missing_symbols(objs):
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--backend", choices=("ath12k", "ath11k"), default="ath12k")
     parser.add_argument("--incremental-awdl", action="store_true")
     args = parser.parse_args()
-    OBJ.mkdir(parents=True, exist_ok=True)
-    with (OBJ / ".build.lock").open("a") as lock:
+    obj_dir = backend_obj_dir(args.backend)
+    obj_dir.mkdir(parents=True, exist_ok=True)
+    with (obj_dir / ".build.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        return build(args.incremental_awdl)
+        return build(args.backend, args.incremental_awdl, obj_dir)
 
 
 if __name__ == "__main__":

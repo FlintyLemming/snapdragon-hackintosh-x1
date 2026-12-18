@@ -1047,7 +1047,11 @@ int apple80211(bool set, apple80211req &rq)
     case kRate: return answer_value(rq, st.state == NW_STA_UP ? st.tx_rate_100kbps / 10 : 0);
     case kTxPower: return answer_value(rq, 15);
     case kDriverVersion: case kHardwareVersion:
+#ifdef X1_BOARD_ASUS_X1407QA
+        strlcpy(reinterpret_cast<char *>(out.raw), type == kDriverVersion ? "X1Wifi (Ath11kWifi)" : "Qualcomm WCN6855", 256);
+#else
         strlcpy(reinterpret_cast<char *>(out.raw), type == kDriverVersion ? "X1Wifi (Ath12kWifi)" : "Qualcomm WCN7850", 256);
+#endif
         return copy_out(rq, out.raw, 256);
     case kCountryCode: { char cc[3]; country(cc); return answer_bytes(rq, cc, 3); }
     case kAssociateResult: return answer_value(rq, static_cast<uint32_t>(gAssocResult));

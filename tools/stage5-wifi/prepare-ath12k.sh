@@ -4,8 +4,10 @@
 #
 # Ath12kWifi (UniXNU, GPL-2.0) is built as an independent component under its own license. This repository
 # only carries our changes as a patch against a pinned upstream commit:
-#   patches/drivers/Ath12kWifi-x1-overlay.patch  (AWDL / AirDrop engine, WCN7850 datapath and RX fixes,
-#                                                  cfg80211 control, tests; against UniXNU/Ath12kWifi 61c3fac)
+#   patches/drivers/Ath12kWifi-x1-overlay.patch    (AWDL / AirDrop engine, WCN7850 datapath and RX fixes,
+#                                                    cfg80211 control, tests; against UniXNU/Ath12kWifi 61c3fac)
+#   patches/drivers/Ath12kWifi-ath11k-backend.patch (GPL-separated ath11k WCN6855 backend, 32-bit MSI & DT
+#                                                    calibration-variant shim, prepare-ath11k.sh, sources-ath11k.txt)
 # The three Ath12kWifi-awdl-*.patch files are applied later by build-ath12k-objs.py, not here.
 #
 # Usage: tools/stage5-wifi/prepare-ath12k.sh [--force]
@@ -16,6 +18,7 @@ SRC="$ROOT/build/ath12k/src"
 REPO="${ATH12K_REPO:-https://github.com/UniXNU/Ath12kWifi.git}"
 BASE=61c3fac122ccfdc54c4adc70eae93c545918928c
 PATCH="$ROOT/patches/drivers/Ath12kWifi-x1-overlay.patch"
+ATH11K_PATCH="$ROOT/patches/drivers/Ath12kWifi-ath11k-backend.patch"
 
 if [ -e "$SRC" ]; then
   if [ "${1:-}" = --force ]; then
@@ -30,11 +33,12 @@ mkdir -p "$(dirname "$SRC")"
 git clone -q "$REPO" "$SRC"
 git -C "$SRC" checkout -q "$BASE"
 git -C "$SRC" apply --whitespace=nowarn "$PATCH"
-chmod +x "$SRC/tools/test-awdl-proto.py" "$SRC/tools/test-p2p-awdl.py" 2>/dev/null || true
+git -C "$SRC" apply --whitespace=nowarn "$ATH11K_PATCH"
+chmod +x "$SRC/tools/test-awdl-proto.py" "$SRC/tools/test-p2p-awdl.py" "$SRC/tools/prepare-ath11k.sh" 2>/dev/null || true
 echo "$BASE" > "$SRC/.ref-revision"
 
 # Pinned Linux / mac80211 / MHI / wpa_supplicant sources (tools/source-lock.json; the Linux tree comes from the
 # GitHub stable mirror because kernel.org often times out; the locked commit is still verified), then the
 # generated include trees under out/.
-(cd "$SRC" && python3 tools/fetch-sources.py && bash tools/prepare.sh)
-echo "build/ath12k/src ready (UniXNU/Ath12kWifi ${BASE:0:7} + X1 overlay)"
+(cd "$SRC" && python3 tools/fetch-sources.py && bash tools/prepare.sh && bash tools/prepare-ath11k.sh)
+echo "build/ath12k/src ready (UniXNU/Ath12kWifi ${BASE:0:7} + X1 overlay + ath11k backend)"

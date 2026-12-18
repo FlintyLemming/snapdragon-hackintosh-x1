@@ -1,0 +1,821 @@
+diff --git a/include/nw_abi.h b/include/nw_abi.h
+index 0614979..d73403f 100644
+--- a/include/nw_abi.h
++++ b/include/nw_abi.h
+@@ -34,6 +34,7 @@ struct nw_board {
+   void *(*map_phys)(uint64_t pa, size_t n);
+   unsigned diagnostics;                              /* nonzero: also ask the firmware for its receive statistics while frames arrive */
+   uint16_t pci_mrrs;                                 /* PCIe Max Read Request Size in bytes (0 = default 512; 128..4096) */
++  const char *calibration_variant;                   /* optional DT qcom,calibration-variant (e.g. "F1706QA"), NULL if unused */
+ };
+ struct nw_wifi_stats { uint32_t stage, scans, frames, beacons, bss_seen; int last_err; };
+ /* Cumulative buffer counters; snapshots do not reset live ownership counts. */
+@@ -133,6 +134,7 @@ void nw_wifi_tx_reasons(char *text, int size);                          /* the d
+ void nw_wifi_link_state(char *text, int size); /* worker only; reads cached peer rates, no firmware request */
+ int nw_wifi_start(const struct lx_platform *p, const struct nw_board *b);
+ void nw_wifi_set_platform(const struct lx_platform *p); /* before exposing native socket callbacks */
++void nw_wifi_set_debug_mask(unsigned int mask); /* backend-agnostic debug mask (ath12k/ath11k) */
+ int nw_wifi_step(void);                                                   /* nonzero while frames move: call again without sleeping */
+ /* Board poll delivers observed MSI bits from the worker, including nested waits. */
+ void nw_wifi_irq_mode(int delivered);
+diff --git a/shim/include/linux/of_irq.h b/shim/include/linux/of_irq.h
+new file mode 100644
+index 0000000..760ed5f
+--- /dev/null
++++ b/shim/include/linux/of_irq.h
+@@ -0,0 +1,4 @@
++#ifndef LX_LINUX_OF_IRQ_H
++#define LX_LINUX_OF_IRQ_H
++#include "lx_ath.h"
++#endif
+diff --git a/shim/include/linux/suspend.h b/shim/include/linux/suspend.h
+new file mode 100644
+index 0000000..351f933
+--- /dev/null
++++ b/shim/include/linux/suspend.h
+@@ -0,0 +1,9 @@
++#ifndef LX_LINUX_SUSPEND_H
++#define LX_LINUX_SUSPEND_H
++#include "lx_ath.h"
++#define PM_HIBERNATION_PREPARE 0x0001
++#define PM_POST_HIBERNATION    0x0002
++#define PM_SUSPEND_PREPARE     0x0003
++#define PM_POST_SUSPEND        0x0004
++#define unregister_pm_notifier(n) 0
++#endif
+diff --git a/shim/include/lx_ath.h b/shim/include/lx_ath.h
+index e28a58c..bedb88c 100644
+--- a/shim/include/lx_ath.h
++++ b/shim/include/lx_ath.h
+@@ -4,9 +4,16 @@
+ #include "lx_skb.h"
+ /* names the driver's message prototypes mention before its own headers declare them */
+ struct ath12k_base; struct ath12k; struct ath12k_hw; struct ath12k_pci;
++struct ath11k_base; struct ath11k; struct ath11k_pci;
+ typedef struct { u8 b[16]; } guid_t;
+ typedef guid_t uuid_t;
+ #define GUID_INIT(a, b, c, d0, d1, d2, d3, d4, d5, d6, d7) { { (a) & 0xff, ((a) >> 8) & 0xff, ((a) >> 16) & 0xff, ((a) >> 24) & 0xff, (b) & 0xff, ((b) >> 8) & 0xff, (c) & 0xff, ((c) >> 8) & 0xff, d0, d1, d2, d3, d4, d5, d6, d7 } }
++static inline void guid_gen(guid_t *u) {
++  for (int i = 0; i < 4; i++) {
++    u32 r = lx_random_u32();
++    memcpy(u->b + i * 4, &r, 4);
++  }
++}
+ struct lock_class_key { int unused; };
+ #define lockdep_register_key(k)
+ #define lockdep_unregister_key(k)
+@@ -81,6 +88,23 @@ bool lx_napi_schedule_prep(struct napi_struct *n);
+ #define alloc_netdev_dummy(n) alloc_netdev_mqs(n, "dummy%d", NET_NAME_ENUM, NULL, 1, 1)
+ 
+ struct dmi_header { u8 type, length; u16 handle; };
++enum dmi_field {
++  DMI_NONE, DMI_BIOS_VENDOR, DMI_BIOS_VERSION, DMI_BIOS_DATE, DMI_BIOS_RELEASE,
++  DMI_EC_FIRMWARE_RELEASE, DMI_SYS_VENDOR, DMI_PRODUCT_NAME, DMI_PRODUCT_VERSION,
++  DMI_PRODUCT_SERIAL, DMI_PRODUCT_UUID, DMI_PRODUCT_SKU, DMI_PRODUCT_FAMILY,
++  DMI_BOARD_VENDOR, DMI_BOARD_NAME, DMI_BOARD_VERSION, DMI_BOARD_SERIAL,
++  DMI_BOARD_ASSET_TAG, DMI_CHASSIS_VENDOR, DMI_CHASSIS_TYPE, DMI_CHASSIS_VERSION,
++  DMI_CHASSIS_SERIAL, DMI_CHASSIS_ASSET_TAG, DMI_OEM_STRING, DMI_STRING_MAX
++};
++struct dmi_strmatch { u8 slot; char substr[79]; };
++struct dmi_system_id {
++  int (*callback)(const struct dmi_system_id *);
++  const char *ident;
++  struct dmi_strmatch matches[4];
++  void *driver_data;
++};
++#define DMI_MATCH(a, b) { .slot = (a), .substr = (b) }
++#define dmi_first_match(list) ((const struct dmi_system_id *)0)
+ struct notifier_block { int (*notifier_call)(struct notifier_block *, unsigned long, void *); struct notifier_block *next; int priority; };
+ #define NOTIFY_DONE 0
+ #define NOTIFY_OK 1
+@@ -95,16 +119,20 @@ struct atomic_notifier_head { int unused; };
+ extern struct atomic_notifier_head lx_panic_list;
+ #define register_pm_notifier(n) 0
+ struct device_node { int unused; };
+-#define of_property_read_string(np, n, out) (-ENOENT)
++int of_property_read_string(const struct device_node *np, const char *propname, const char **out_string);
+ #define of_property_read_u32(np, n, out) (-ENOENT)
+ #define of_property_read_bool(np, n) 0
++#define of_property_present(np, n) 0
+ #define of_device_is_compatible(np, c) 0
++#define of_machine_is_compatible(c) 0
++#define of_find_node_by_type(from, type) ((struct device_node *)0)
+ #define of_find_property(np, n, l) ((void *)0)
+ #define of_node_put(n) ((void)0)
+ #define of_get_child_by_name(n, c) ((struct device_node *)0)
+ #define of_get_property(np, n, l) ((const void *)0)
+ #define of_address_to_resource(np, i, r) (-ENOENT)
+ #define of_reserved_mem_lookup(n) ((void *)0)
++#define of_reserved_mem_region_to_resource(np, i, r) (-ENOENT)
+ #define of_parse_phandle(np, p, i) ((struct device_node *)0)
+ #define of_graph_get_remote_node(...) ((struct device_node *)0)
+ #define for_each_available_child_of_node_scoped(...) if (0)
+@@ -112,4 +140,5 @@ struct device_node { int unused; };
+ #define of_match_device(m, d) ((void *)0)
+ #define device_property_read_string(d, n, o) (-ENOENT)
+ #define device_property_read_u32(d, n, o) (-ENOENT)
++#define device_get_mac_address(d, a) (-ENOENT)
+ #endif
+diff --git a/shim/include/lx_os.h b/shim/include/lx_os.h
+index 416ae3c..ca97211 100644
+--- a/shim/include/lx_os.h
++++ b/shim/include/lx_os.h
+@@ -4,6 +4,19 @@
+ #include "lx.h"
+ #include <stdio.h>
+ typedef unsigned long ulong;
++typedef unsigned long kernel_ulong_t;
++struct timespec64 { time64_t tv_sec; long tv_nsec; };
++static inline void ktime_get_real_ts64(struct timespec64 *ts) {
++  u64 ns = lx_now_ns();
++  ts->tv_sec = (time64_t)(ns / 1000000000ULL);
++  ts->tv_nsec = (long)(ns % 1000000000ULL);
++}
++static inline void *memset32(u32 *s, u32 v, size_t count) {
++  for (size_t i = 0; i < count; i++) s[i] = v;
++  return s;
++}
++#define prefetch(x) __builtin_prefetch(x)
++#define swab32(x) __builtin_bswap32(x)
+ 
+ struct device; struct firmware; struct sk_buff; struct module; struct kobj_uevent_env; struct attribute_group;
+ void kernel_param_lock(struct module *module);
+@@ -305,6 +318,8 @@ dma_addr_t lx_dma_map(struct device *d, void *p, size_t n, int dir);
+ void lx_dma_sync(struct device *d, dma_addr_t bus, size_t n, int dir);
+ #define dma_alloc_coherent(d, n, h, f) lx_dma_alloc(d, n, h)
+ #define dma_free_coherent(d, n, p, h) lx_dma_free(d, n, p, h)
++#define dma_alloc_noncoherent(d, n, h, dir, f) ((void)(dir), lx_dma_alloc(d, n, h))
++#define dma_free_noncoherent(d, n, p, h, dir) ((void)(dir), lx_dma_free(d, n, p, h))
+ #define dma_map_single(d, p, n, dir) lx_dma_map(d, p, n, dir)
+ #define dma_unmap_single(d, h, n, dir) lx_dma_sync(d, h, n, dir)
+ #define dma_mapping_error(d, h) ((h) == 0)
+diff --git a/shim/include/lx_pci.h b/shim/include/lx_pci.h
+index 64fc1ef..7b38373 100644
+--- a/shim/include/lx_pci.h
++++ b/shim/include/lx_pci.h
+@@ -200,6 +200,7 @@ struct wiphy *lx_g_wiphy_enter(struct wiphy *w);
+ struct ethhdr { u8 h_dest[6]; u8 h_source[6]; __be16 h_proto; } __packed;
+ struct reserved_mem { phys_addr_t base, size; };
+ struct resource { phys_addr_t start, end; };
++static inline phys_addr_t resource_size(const struct resource *res) { return res->end - res->start + 1; }
+ #define IPV6_ADDR_SCOPE_LINKLOCAL 2
+ #define IPV6_ADDR_SCOPE_GLOBAL 14
+ struct inet6_ifaddr { int unused; }; struct inet6_dev { int unused; }; struct ifacaddr6 { int unused; };
+@@ -220,6 +221,7 @@ struct inet6_ifaddr { int unused; }; struct inet6_dev { int unused; }; struct if
+ void *lx_ioremap(phys_addr_t pa, size_t n);
+ #define ioremap(pa, n) lx_ioremap(pa, n)
+ #define ioremap_wc(pa, n) lx_ioremap(pa, n)
++#define devm_ioremap(dev, pa, n) ((void)(dev), lx_ioremap(pa, n))
+ #define memremap(pa, n, f) lx_ioremap(pa, n)
+ #define memunmap(p) ((void)(p))
+ #define MEMREMAP_WC 0
+diff --git a/src/nw_debug.c b/src/nw_debug.c
+index 3990410..10a2177 100644
+--- a/src/nw_debug.c
++++ b/src/nw_debug.c
+@@ -15,3 +15,4 @@ void ath12k_dbg_dump(struct ath12k_base *ab, enum ath12k_debug_mask mask, const
+   (void)ab; (void)prefix; if (!(ath12k_debug_mask & mask)) return; if (msg) lx_plat->log(7, msg);
+   const u8 *p = buf; char l[100];
+   for (size_t i = 0; i < len; i += 16) { int o = snprintf(l, sizeof l, "%04zx:", i); for (size_t k = i; k < i + 16 && k < len; k++) o += snprintf(l + o, sizeof l - o, " %02x", p[k]); lx_plat->log(7, l); } }
++void nw_wifi_set_debug_mask(unsigned int mask) { ath12k_debug_mask = mask; }
+diff --git a/src/nw_debug_ath11k.c b/src/nw_debug_ath11k.c
+new file mode 100644
+index 0000000..4cd2b50
+--- /dev/null
++++ b/src/nw_debug_ath11k.c
+@@ -0,0 +1,18 @@
++/* The ath11k driver's message functions, printing through the module log. */
++#include "lx_pci.h"
++#include "lx_plat.h"
++#include "core.h"
++#include "debug.h"
++
++static void emit(int level, const char *fmt, va_list ap) {
++  char b[300]; vsnprintf(b, sizeof b, fmt, ap); size_t n = strlen(b); if (n && b[n - 1] == '\n') b[n - 1] = 0;
++  lx_plat->log(level, b); if (lx_log_tap) lx_log_tap(level, b); }
++void ath11k_info(struct ath11k_base *ab, const char *fmt, ...) { (void)ab; va_list ap; va_start(ap, fmt); emit(6, fmt, ap); va_end(ap); }
++void ath11k_err(struct ath11k_base *ab, const char *fmt, ...) { (void)ab; va_list ap; va_start(ap, fmt); emit(3, fmt, ap); va_end(ap); }
++void ath11k_warn(struct ath11k_base *ab, const char *fmt, ...) { (void)ab; va_list ap; va_start(ap, fmt); emit(4, fmt, ap); va_end(ap); }
++void __ath11k_dbg(struct ath11k_base *ab, enum ath11k_debug_mask mask, const char *fmt, ...) { (void)ab; (void)mask; va_list ap; va_start(ap, fmt); emit(7, fmt, ap); va_end(ap); }
++void ath11k_dbg_dump(struct ath11k_base *ab, enum ath11k_debug_mask mask, const char *msg, const char *prefix, const void *buf, size_t len) {
++  (void)ab; (void)prefix; if (!(ath11k_debug_mask & mask)) return; if (msg) lx_plat->log(7, msg);
++  const u8 *p = buf; char l[100];
++  for (size_t i = 0; i < len; i += 16) { int o = snprintf(l, sizeof l, "%04zx:", i); for (size_t k = i; k < i + 16 && k < len; k++) o += snprintf(l + o, sizeof l - o, " %02x", p[k]); lx_plat->log(7, l); } }
++void nw_wifi_set_debug_mask(unsigned int mask) { ath11k_debug_mask = mask; }
+diff --git a/src/nw_pci.c b/src/nw_pci.c
+index 964064c..0a7bd40 100644
+--- a/src/nw_pci.c
++++ b/src/nw_pci.c
+@@ -8,6 +8,7 @@ const struct nw_board *nw_board;
+ struct atomic_notifier_head lx_panic_list;
+ static struct pci_driver *g_drv;
+ static struct pci_dev g_dev;
++static struct device_node g_of_node;
+ static struct msi_desc g_msi[32];
+ static struct pci_bus g_bus = { 1 };
+ 
+@@ -33,11 +34,11 @@ int pci_alloc_irq_vectors(struct pci_dev *d, unsigned int min, unsigned int max,
+   (void)flags; unsigned int n = max < 32 ? max : 32; if (n < min) return -ENOSPC;
+   u32 lo, hi, data;
+   if (nw_board->msi_target(&lo, &hi, &data)) return -ENOSPC;
+-  for (unsigned int i = 0; i < n; i++) { g_msi[i].msg.address_lo = lo; g_msi[i].msg.address_hi = hi; g_msi[i].msg.data = data + i; g_msi[i].pci.msi_attrib.is_64 = 1; }
+   /* program the endpoint's MSI capability: target address, base data, number of vectors enabled, enable */
+   int mme = 0; while ((1u << mme) < n) mme++;
+   u32 ctl; nw_board->cfg_read(nw_board->msi_cap, 4, &ctl);
+   int is64 = (ctl >> 23) & 1;
++  for (unsigned int i = 0; i < n; i++) { g_msi[i].msg.address_lo = lo; g_msi[i].msg.address_hi = hi; g_msi[i].msg.data = data + i; g_msi[i].pci.msi_attrib.is_64 = is64; }
+   nw_board->cfg_write(nw_board->msi_cap + 4, 4, lo);
+   if (is64) { nw_board->cfg_write(nw_board->msi_cap + 8, 4, hi); nw_board->cfg_write(nw_board->msi_cap + 12, 4, data); }
+   else nw_board->cfg_write(nw_board->msi_cap + 8, 4, data);
+@@ -48,12 +49,24 @@ void pci_free_irq_vectors(struct pci_dev *d) { d->nvec = 0; d->msi_enabled = 0;
+ int pci_irq_vector(struct pci_dev *d, unsigned int nr) { (void)d; return nw_board->irq_base + nr; }
+ struct msi_desc *irq_get_msi_desc(unsigned int irq) { unsigned int i = irq - nw_board->irq_base; return i < 32 ? &g_msi[i] : 0; }
+ 
++int of_property_read_string(const struct device_node *np, const char *propname, const char **out_string) {
++  if (!np || !propname || !out_string) return -EINVAL;
++  if (nw_board && nw_board->calibration_variant && nw_board->calibration_variant[0] &&
++      (!strcmp(propname, "qcom,calibration-variant") ||
++       !strcmp(propname, "qcom,ath11k-calibration-variant"))) {
++    *out_string = nw_board->calibration_variant;
++    return 0;
++  }
++  return -ENOENT;
++}
++
+ /* the driver is probed once, with the endpoint the board found */
+ static u32 sub_ctl_after;
+ int pci_register_driver(struct pci_driver *drv) {
+   g_drv = drv;
+   memset(&g_dev, 0, sizeof g_dev);
+   g_dev.vendor = 0x17cb; g_dev.device = nw_board->device_id; g_dev.dev.name = "wlan0pci"; g_dev.dev.dma_mask = 0xffffffffull;
++  if (nw_board->calibration_variant && nw_board->calibration_variant[0]) g_dev.dev.of_node = &g_of_node;
+   device_initialize(&g_dev.dev);
+   g_dev.msi_cap = nw_board->msi_cap; g_dev.bus = &g_bus;
+   { u32 sub = 0; if (!nw_board->cfg_read(0x2c, 4, &sub)) { g_dev.subsystem_vendor = sub & 0xffff; g_dev.subsystem_device = sub >> 16; } }   /* the board file is picked by these */
+diff --git a/src/nw_wifi_ath11k.c b/src/nw_wifi_ath11k.c
+new file mode 100644
+index 0000000..aec6766
+--- /dev/null
++++ b/src/nw_wifi_ath11k.c
+@@ -0,0 +1,311 @@
++/* Start the original cfg80211/mac80211 stack and the board's ath11k PCI transport (WCN6855). */
++#include "lx_pci.h"
++#include "lx_plat.h"
++#include <net/mac80211.h>
++#include "core.h"
++#include "debug.h"
++#include "peer.h"
++#include "pci.h"
++#include "nw_mhi.h"
++#include "nw_qrtr.h"
++#include "nw_mainline.h"
++#include "nw_awdl_bridge.h"
++#include "nw_wifi.h"
++#include "nw_board.h"
++#include "nw_events.h"
++#include "nw_control_endpoint.h"
++#include <linux/mhi.h>
++
++int ath11k_pci_init(void);
++void ath11k_pci_exit(void);
++int mhi_init_hook(void);
++
++struct nw_wifi_stats nw_wifi_stats;
++static struct ieee80211_hw *g_hw;
++void nw_wifi_hw_ready(struct ieee80211_hw *hw) { g_hw = hw; }
++int lx_init_cfg80211_init(void);
++int lx_init_ieee80211_init(void);
++void lx_exit_cfg80211_exit(void);
++void lx_exit_ieee80211_exit(void);
++static bool cfg_started, mac_started, pci_started, mhi_started, qrtr_started;
++extern const struct bus_type mhi_bus_type;
++
++static int has_text(const char *s, const char *w) {
++  for (; *s; s++) { const char *a = s, *b = w; while (*a && *b && *a == *b) { a++; b++; } if (!*b) return 1; }
++  return 0; }
++
++/* The first WMI command that times out: log copy-engine ring positions, WMI credits, PCI/AER state, and request RDDM. */
++static int g_wmi_stuck;
++static void ring_state(struct ath11k_base *ab, int p) {
++  struct ath11k_ce_pipe *pipe = &ab->ce.ce_pipe[p];
++  if (pipe->src_ring) {
++    struct hal_srng *s = &ab->hal.srng_list[pipe->src_ring->hal_ring_id];
++    lx_log(3, "stuck: ce%d src sw %u write %u hp %u reap %u cached-tp %u tp %u", p, pipe->src_ring->sw_index, pipe->src_ring->write_index,
++           s->u.src_ring.hp, s->u.src_ring.reap_hp, s->u.src_ring.cached_tp, s->u.src_ring.tp_addr ? *(volatile u32 *)s->u.src_ring.tp_addr : 0xffffffffu);
++  }
++  if (pipe->dest_ring) {
++    struct hal_srng *s = &ab->hal.srng_list[pipe->dest_ring->hal_ring_id];
++    lx_log(3, "stuck: ce%d buf sw %u write %u hp %u cached-tp %u tp %u needed %u", p, pipe->dest_ring->sw_index, pipe->dest_ring->write_index,
++           s->u.src_ring.hp, s->u.src_ring.cached_tp, s->u.src_ring.tp_addr ? *(volatile u32 *)s->u.src_ring.tp_addr : 0xffffffffu, pipe->rx_buf_needed);
++  }
++  if (pipe->status_ring) {
++    struct hal_srng *s = &ab->hal.srng_list[pipe->status_ring->hal_ring_id];
++    lx_log(3, "stuck: ce%d status sw %u tp %u cached-hp %u hp %u", p, pipe->status_ring->sw_index, s->u.dst_ring.tp, s->u.dst_ring.cached_hp,
++           s->u.dst_ring.hp_addr ? *s->u.dst_ring.hp_addr : 0xffffffffu);
++  }
++}
++
++static void ddr_check(struct ath11k_base *ab) {
++  const u8 *fw; size_t n;
++  if (lx_plat->fw_get("amss.bin", &fw, &n)) return;
++  for (u32 i = 0; i < ab->qmi.mem_seg_count; i++) {
++    struct target_mem_chunk *c = &ab->qmi.target_mem[i];
++    lx_log(3, "stuck: qmi segment %u type %u at %llx size %x", i, c->type, (unsigned long long)c->paddr, c->size);
++    if (c->type != HOST_DDR_REGION_TYPE || !c->vaddr) continue;
++    const u8 *p = (const u8 *)c->vaddr; size_t end = n < c->size ? n : c->size; if (end > 0x3b3000) end = 0x3b3000;
++    int bad = 0, shown = 0;
++    for (size_t off = 0xe9000; off < end; off += 4096) {
++      size_t m = end - off < 4096 ? end - off : 4096;
++      if (!memcmp(p + off, fw + off, m)) continue;
++      bad++;
++      if (shown < 16) {
++        size_t k = 0; while (k < m && p[off + k] == fw[off + k]) k++; k &= ~(size_t)15;
++        const u32 *q = (const u32 *)(p + off + k);
++        lx_log(3, "stuck: ddr page %zx differs at %zx: %08x %08x %08x %08x", off, off + k, q[0], q[1], q[2], q[3]); shown++;
++      }
++    }
++    lx_log(3, "stuck: ddr segment: %d read-only pages of %zu differ from the file", bad, end > 0xe9000 ? (end - 0xe9000) / 4096 : (size_t)0);
++  }
++}
++
++static void pci_state(void) {
++  u32 v, v2, v3, v4;
++  if (!nw_board->cfg_read(0x04, 4, &v)) lx_log(3, "stuck: pci command/status %08x", v);
++  if (!nw_board->cfg_read(0x80000008, 4, &v) && !nw_board->cfg_read(0x8000000c, 4, &v2) && !nw_board->cfg_read(0x80000010, 4, &v3))
++    lx_log(3, "stuck: pcie devctl/sta %08x linkcap %08x linkctl/sta %08x", v, v2, v3);
++  for (u32 at = 0x100, guard = 0; at >= 0x100 && at < 0x1000 && guard < 32; guard++) {
++    if (nw_board->cfg_read(at, 4, &v)) break;
++    if ((v & 0xffff) == 1) {
++      u32 ue = 0, uem = 0, ces = 0, cap = 0;
++      nw_board->cfg_read(at + 4, 4, &ue); nw_board->cfg_read(at + 8, 4, &uem); nw_board->cfg_read(at + 0x10, 4, &ces); nw_board->cfg_read(at + 0x18, 4, &cap);
++      lx_log(3, "stuck: aer at %x ue %08x mask %08x ce %08x cap %08x", at, ue, uem, ces, cap);
++      nw_board->cfg_read(at + 0x1c, 4, &v); nw_board->cfg_read(at + 0x20, 4, &v2); nw_board->cfg_read(at + 0x24, 4, &v3); nw_board->cfg_read(at + 0x28, 4, &v4);
++      lx_log(3, "stuck: aer header log %08x %08x %08x %08x", v, v2, v3, v4);
++      return;
++    }
++    at = v >> 20;
++  }
++  lx_log(3, "stuck: no aer capability");
++}
++
++static void wmi_stuck(void) {
++  if (g_wmi_stuck != 1 || !g_hw) return;
++  g_wmi_stuck = 2;
++  struct ath11k *ar = g_hw->priv; struct ath11k_base *ab = ar->ab;
++  for (int p = 1; p <= 4; p++) ring_state(ab, p);
++  lx_log(3, "stuck: wmi credits %d, mhi ee %d state %d", ab->htc.endpoint[ATH11K_HTC_EP_2].tx_credits,
++         ath11k_pci_priv(ab)->mhi_ctrl->ee, ath11k_pci_priv(ab)->mhi_ctrl->dev_state);
++  pci_state();
++  ddr_check(ab);
++  lx_log(3, "stuck: asking for the RAM dump: %d", mhi_force_rddm_mode(ath11k_pci_priv(ab)->mhi_ctrl));
++}
++
++void nw_wifi_tx_reasons(char *b, int n) {
++  b[0] = 0; if (!g_hw) return;
++  struct ath11k *ar = g_hw->priv; struct ath11k_base *ab = ar->ab;
++  struct ath11k_soc_dp_stats *st = &ab->soc_stats;
++  snprintf(b, n, "desc_na %u %u %u misc %d pending %d",
++           st->tx_err.desc_na[0], st->tx_err.desc_na[1], st->tx_err.desc_na[2],
++           atomic_read(&st->tx_err.misc_fail), atomic_read(&ar->dp.num_tx_pending));
++}
++
++void nw_wifi_link_state(char *text, int size) {
++  struct nw_wifi_status state; nw_wifi_status_get(&state);
++  text[0] = 0;
++  if (!g_hw || state.state != NW_STA_UP) return;
++  struct ath11k *ar = g_hw->priv; struct ath11k_base *ab = ar->ab;
++  struct rate_info txrate = {};
++  int rssi = 0;
++  spin_lock_bh(&ab->base_lock);
++  struct ath11k_peer *peer = ath11k_peer_find_by_addr(ab, state.bssid);
++  if (peer && peer->sta) {
++    struct ath11k_sta *arsta = ath11k_sta_to_arsta(peer->sta);
++    txrate = (arsta->txrate.legacy || arsta->txrate.nss) ? arsta->txrate : arsta->last_txrate;
++    rssi = arsta->rssi_comb ? (s8)arsta->rssi_comb : arsta->rssi_beacon;
++  }
++  spin_unlock_bh(&ab->base_lock);
++  u32 rate = cfg80211_calculate_bitrate(&txrate);
++  nw_mainline_rate_update(state.bssid, rate);
++  if (rssi) {
++    int signal = rssi;
++    if (!test_bit(WMI_TLV_SERVICE_HW_DB2DBM_CONVERSION_SUPPORT, ab->wmi_ab.svc_map))
++      signal += ATH11K_DEFAULT_NOISE_FLOOR;
++    nw_mainline_signal_update(state.bssid, signal);
++  }
++  struct nw_wifi_status updated; nw_wifi_status_get(&updated);
++  snprintf(text, size, "freq %u rssi %d tx %u.%u Mbps flags %x mcs %u nss %u bw-code %u gi %u",
++           state.freq_mhz, updated.signal_dbm, rate / 10, rate % 10, txrate.flags, txrate.mcs,
++           txrate.nss, txrate.bw, txrate.he_gi);
++}
++
++static int ring_count(struct ath11k_base *ab, struct dp_srng *r, int dst) {
++  if (!r->vaddr) return -1;
++  struct hal_srng *s = &ab->hal.srng_list[r->ring_id]; spin_lock_bh(&s->lock);
++  int n = dst ? ath11k_hal_srng_dst_num_free(ab, s, true) : ath11k_hal_srng_src_num_free(ab, s, true);
++  spin_unlock_bh(&s->lock); return n;
++}
++
++void nw_wifi_ring_state(char *b, int n) {
++  b[0] = 0; if (!g_hw) return;
++  struct ath11k *ar = g_hw->priv; struct ath11k_base *ab = ar->ab; struct ath11k_dp *dp = &ab->dp;
++  snprintf(b, n, "exc %d rel %d st %d dmaerr %d/%d txc %d/%d/%d; free mon %d mac %d/%d idle %d; inv_rbm %u",
++           ring_count(ab, &dp->reo_except_ring, 1), ring_count(ab, &dp->rx_rel_ring, 1), ring_count(ab, &dp->reo_status_ring, 1),
++           ring_count(ab, &ar->dp.rxdma_err_dst_ring[0], 1), ring_count(ab, &ar->dp.rxdma_err_dst_ring[1], 1),
++           ring_count(ab, &dp->tx_ring[0].tcl_comp_ring, 1), ring_count(ab, &dp->tx_ring[1].tcl_comp_ring, 1), ring_count(ab, &dp->tx_ring[2].tcl_comp_ring, 1),
++           ring_count(ab, &ar->dp.rx_mon_status_refill_ring[0].refill_buf_ring, 0),
++           ring_count(ab, &ar->dp.rx_mac_buf_ring[0], 0), ring_count(ab, &ar->dp.rx_mac_buf_ring[1], 0),
++           ring_count(ab, &dp->wbm_idle_ring, 0), ab->soc_stats.invalid_rbm);
++}
++
++void nw_wifi_rx_state(char *b, int n) {
++  b[0] = 0; if (!g_hw) return;
++  struct ath11k *ar = g_hw->priv; struct ath11k_base *ab = ar->ab; struct ath11k_dp *dp = &ab->dp;
++  struct ath11k_soc_dp_stats *st = &ab->soc_stats; int o = 0;
++  o += snprintf(b + o, n - o, "err %u push", st->err_ring_pkts);
++  for (int i = 0; i < DP_REO_DST_RING_MAX && o < n; i++) o += snprintf(b + o, n - o, " %u", st->hal_reo_error[i]);
++  for (int i = 0; i < HAL_REO_ENTR_RING_RXDMA_ECODE_MAX && o < n; i++) if (st->rxdma_error[i]) o += snprintf(b + o, n - o, " dma%d=%u", i, st->rxdma_error[i]);
++  for (int i = 0; i < HAL_REO_DEST_RING_ERROR_CODE_MAX && o < n; i++) if (st->reo_error[i]) o += snprintf(b + o, n - o, " reo%d=%u", i, st->reo_error[i]);
++  { int f = ring_count(ab, &ar->dp.rx_refill_buf_ring.refill_buf_ring, 0); if (o < n) o += snprintf(b + o, n - o, "; refill free %d; waiting", f); }
++  for (int i = 0; i < DP_REO_DST_RING_MAX && o < n; i++) {
++    if (!dp->reo_dst_ring[i].vaddr) continue;
++    struct hal_srng *s = &ab->hal.srng_list[dp->reo_dst_ring[i].ring_id];
++    spin_lock_bh(&s->lock); int w = ath11k_hal_srng_dst_num_free(ab, s, true); spin_unlock_bh(&s->lock);
++    o += snprintf(b + o, n - o, " %d", w);
++  }
++  if (o < n) snprintf(b + o, n - o, "; queued %u, dropped %u", nw_rx_backlog(), nw_rx_dropped());
++}
++
++static void log_tap(int level, const char *line) {
++  static int done; (void)level;
++  if (!g_wmi_stuck && has_text(line, "wmi command") && has_text(line, "timeout")) g_wmi_stuck = 1;
++  if (done || !has_text(line, "MHI_CB_EE_RDDM") || !nw_board || !nw_board->bar) return;
++  done = 1;
++  const volatile u8 *m = nw_board->bar; u32 bhi = readl(m + 0x28);
++  if (bhi >= nw_board->bar_len) bhi = 0x100;
++  lx_log(3, "rddm: mhistatus %08x mhictrl %08x ee %08x bhi-status %08x err %08x dbg %08x %08x %08x",
++         readl(m + 0x48), readl(m + 0x38), readl(m + bhi + 0x28), readl(m + bhi + 0x2c), readl(m + bhi + 0x30), readl(m + bhi + 0x34),
++         readl(m + bhi + 0x38), readl(m + bhi + 0x3c));
++}
++
++static int hexval(char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; }
++void nw_board_mac(u8 *a) {
++  static u8 made[6]; static int have;
++  const u8 *d; size_t n;
++  if (!have && lx_plat->fw_get && !lx_plat->fw_get("wlan_mac.bin", &d, &n)) {
++    size_t s = 0; for (size_t i = 0; i < n; i++) if (d[i] == '=') s = i + 1;
++    u8 m[6]; size_t k = 0;
++    for (size_t i = s; i < n && k < 12; i++) { int v = hexval((char)d[i]); if (v < 0) { if (k) break; continue; } m[k / 2] = (u8)(k & 1 ? m[k / 2] << 4 | v : v); k++; }
++    if (k == 12 && is_valid_ether_addr(m)) { memcpy(made, m, 6); have = 1; lx_log(6, "wifi: address from wlan_mac.bin"); }
++  }
++  if (!have) {
++    for (int i = 0; i < 6; i++) made[i] = (u8)(lx_random_u32() ^ lx_now_ms() >> (i * 3));
++    made[0] = (made[0] & 0xfe) | 0x02; have = 1; lx_log(4, "wifi: the firmware and the board give no address: a made-up one is used");
++  }
++  memcpy(a, made, 6);
++}
++
++void nw_wifi_irq_mode(int delivered) { lx_irq_polling(!delivered); }
++void nw_wifi_poll(void) { nw_mainline_poll(); nw_wifi_control_poll(); }
++void nw_wifi_irq_pending(uint32_t vectors) {
++  if (!nw_board) return;
++  while (vectors) {
++    unsigned bit = __builtin_ctz(vectors); vectors &= vectors - 1;
++    lx_irq_raise(nw_board->irq_base + bit);
++  }
++}
++unsigned nw_wifi_wait_ms(unsigned maximum) {
++  if (nw_mainline_pending() || nw_wifi_control_pending()) return 0;
++  unsigned bounded = nw_mainline_next_wait_ms(maximum);
++  return bounded == 0 ? 0 : lx_next_wait_ms(bounded);
++}
++void nw_wifi_set_platform(const struct lx_platform *p) { lx_plat = p; }
++
++static void sync_awdl_country(void) {
++  if (!g_hw) return;
++  struct ath11k *ar = g_hw->priv;
++  struct wiphy *wiphy = g_hw->wiphy;
++  if (!ar || !wiphy) return;
++  const struct ieee80211_regdomain *rd = rcu_dereference_rtnl(wiphy->regd);
++  const char *src = (rd && rd->alpha2[0] >= 'A' && rd->alpha2[0] <= 'Z' && rd->alpha2[1] >= 'A' && rd->alpha2[1] <= 'Z')
++                        ? rd->alpha2
++                        : ((ar->alpha2[0] >= 'A' && ar->alpha2[0] <= 'Z' && ar->alpha2[1] >= 'A' && ar->alpha2[1] <= 'Z')
++                               ? (const char *)ar->alpha2
++                               : NULL);
++  if (src) nw_awdl_bridge_notify_country(src);
++}
++
++int nw_wifi_start(const struct lx_platform *p, const struct nw_board *b) {
++  lx_plat = p; nw_board = b;
++  nw_wifi_buffer_pool_configure(12 * 1024 * 1024);
++  lx_root_init(); lx_log_tap = log_tap; nw_qrtr_init();
++  int r = nw_mainline_init(); if (r) goto fail;
++  r = lx_init_cfg80211_init(); if (r) goto fail;
++  cfg_started = true;
++  r = lx_init_ieee80211_init(); if (r) goto fail;
++  mac_started = true;
++  r = mhi_init_hook(); if (r) goto fail;
++  mhi_started = true;
++  r = nw_qrtr_mhi_register(); if (r) goto fail;
++  qrtr_started = true;
++  nw_wifi_stats.stage = 1;
++  r = ath11k_pci_init();
++  if (r) goto fail;
++  pci_started = true; nw_wifi_stats.stage = 2; return 0;
++fail:
++  nw_wifi_stats.last_err = r; nw_wifi_stop(); lx_log(3, "wifi: ath11k driver start failed: %d", r); return r;
++}
++
++static void log_counters(const char *prefix, const char *text) {
++  while (*text == ' ') text++;
++  while (*text) {
++    size_t n = strlen(text);
++    if (n > 80) { n = 80; while (n > 1 && text[n] != ' ') n--; }
++    lx_log(6, "%s %.*s", prefix, (int)n, text);
++    text += n; while (*text == ' ') text++;
++  }
++}
++
++static void receive_report(void) {
++  static u64 next; static unsigned reported;
++  u64 now = lx_now_ms(); if (now < next) return;
++  next = now + 30000;
++  struct nw_wifi_status state; nw_wifi_status_get(&state);
++  unsigned frames = nw_wifi_stats.frames, moved = frames - reported; reported = frames;
++  if (state.state != NW_STA_UP || !moved) return;
++  char text[240]; nw_wifi_rx_state(text, sizeof text);
++  char *rings = strchr(text, ';'); if (rings) *rings++ = 0;
++  log_counters("wifi: rx", text); if (rings) log_counters("wifi: rx rings", rings);
++}
++
++int nw_wifi_step(void) {
++  static unsigned last_frames; nw_wifi_control_poll(); lx_pump(); nw_mainline_run(); wmi_stuck();
++  static u64 next_signal;
++  if (g_hw && lx_now_ms() >= next_signal) {
++    next_signal = lx_now_ms() + 1000;
++    char link[128]; nw_wifi_link_state(link, sizeof(link));
++    sync_awdl_country();
++    receive_report();
++  }
++  const unsigned f = nw_wifi_stats.frames; const int moved = f != last_frames; last_frames = f;
++  return moved || nw_mainline_pending() || nw_wifi_control_pending() || lx_next_wait_ms(1000) == 0;
++}
++
++void nw_wifi_stop(void) {
++  nw_mainline_shutdown(); nw_wifi_control_shutdown();
++  if (pci_started) { ath11k_pci_exit(); pci_started = false; }
++  if (qrtr_started) { nw_qrtr_mhi_unregister(); qrtr_started = false; }
++  if (mhi_started) { bus_unregister(&mhi_bus_type); mhi_started = false; }
++  if (mac_started) { lx_exit_ieee80211_exit(); mac_started = false; }
++  if (cfg_started) { lx_exit_cfg80211_exit(); cfg_started = false; }
++  g_hw = NULL; nw_wifi_buffer_pool_configure(0);
++}
+diff --git a/tools/prepare-ath11k.sh b/tools/prepare-ath11k.sh
+new file mode 100755
+index 0000000..8b27585
+--- /dev/null
++++ b/tools/prepare-ath11k.sh
+@@ -0,0 +1,124 @@
++#!/bin/bash
++set -euo pipefail
++# Stage out/ath11k-src from the locked Linux v7.0.14 tree with four surgical patches:
++#   1. trace.h: empty stub macros (*_enabled -> 0, others -> ((void)0))
++#   2. pci.c: un-static ath11k_pci_init / ath11k_pci_exit (module_init is empty in lx_os.h)
++#   3. wmi.c: wait_event_timeout -> wait_event_timeout_once in ath11k_wmi_cmd_send
++#   4. dp_rx.c + mac.c: keep RX refill running when !total_msdu_reaped, and add nw_board_mac fallback
++cd "$(dirname "$0")/.."
++L="$PWD/deps/linux"
++A="$L/drivers/net/wireless/ath/ath11k"
++O="out/ath11k-src"
++
++rm -rf "$O"
++mkdir -p "$O"
++for f in "$A"/*.c "$A"/*.h; do
++  ln -s "$f" "$O/"
++done
++ln -sf "$L/drivers/net/wireless/ath/spectral_common.h" out/spectral_common.h
++
++# 1. trace.h stub macros
++rm -f "$O/trace.h"
++{
++  echo '#ifndef LX_ATH11K_TRACE_H'
++  echo '#define LX_ATH11K_TRACE_H'
++  grep -ohE 'trace_ath11k_[a-z_0-9]+' "$A"/*.c "$A"/*.h | sort -u | while IFS= read -r sym; do
++    case "$sym" in
++      *_enabled) echo "#define ${sym}(...) (0)" ;;
++      *)         echo "#define ${sym}(...) ((void)0)" ;;
++    esac
++  done
++  echo '#endif'
++} > "$O/trace.h"
++
++# 2. pci.c: un-static ath11k_pci_init / ath11k_pci_exit
++python3 - "$A/pci.c" "$O/pci.c" <<'PY'
++import os, sys
++src, dst = sys.argv[1], sys.argv[2]
++s = open(src).read()
++for old, new in (
++    ("static int ath11k_pci_init(void)", "int ath11k_pci_init(void)"),
++    ("static void ath11k_pci_exit(void)", "void ath11k_pci_exit(void)"),
++):
++    assert s.count(old) == 1, f"pci.c mark missing: {old}"
++    s = s.replace(old, new, 1)
++if os.path.lexists(dst):
++    os.remove(dst)
++open(dst, "w").write(s)
++PY
++
++# 3. wmi.c: wait_event_timeout -> wait_event_timeout_once inside ath11k_wmi_cmd_send
++python3 - "$A/wmi.c" "$O/wmi.c" <<'PY'
++import os, sys
++src, dst = sys.argv[1], sys.argv[2]
++s = open(src).read()
++start = s.index("int ath11k_wmi_cmd_send(")
++end = s.index("\n}\n", start) + 3
++fn = s[start:end]
++assert fn.count("wait_event_timeout(") == 2, f"unexpected wait_event_timeout count in ath11k_wmi_cmd_send: {fn.count('wait_event_timeout(')}"
++fn = fn.replace("wait_event_timeout(", "wait_event_timeout_once(")
++s = s[:start] + fn + s[end:]
++if os.path.lexists(dst):
++    os.remove(dst)
++open(dst, "w").write(s)
++PY
++
++# 4a. dp_rx.c: always replenish RXDMA buffers reaped even when !total_msdu_reaped
++python3 - "$A/dp_rx.c" "$O/dp_rx.c" <<'PY'
++import os, sys
++src, dst = sys.argv[1], sys.argv[2]
++s = open(src).read()
++old = (
++    "\tif (unlikely(!total_msdu_reaped))\n"
++    "\t\tgoto exit;\n"
++    "\n"
++    "\tfor (i = 0; i < ab->num_radios; i++) {\n"
++    "\t\tif (!num_buffs_reaped[i])\n"
++    "\t\t\tcontinue;\n"
++    "\n"
++    "\t\tath11k_dp_rx_process_received_packets(ab, napi, &msdu_list[i], i);\n"
++    "\n"
++    "\t\tar = ab->pdevs[i].ar;\n"
++    "\t\trx_ring = &ar->dp.rx_refill_buf_ring;\n"
++    "\n"
++    "\t\tath11k_dp_rxbufs_replenish(ab, i, rx_ring, num_buffs_reaped[i],\n"
++    "\t\t\t\t\t   ab->hw_params.hal_params->rx_buf_rbm);\n"
++    "\t}\n"
++    "exit:\n"
++    "\treturn total_msdu_reaped;"
++)
++assert s.count(old) == 1, "dp_rx.c RX refill mark missing"
++new = old.replace("\tif (unlikely(!total_msdu_reaped))\n\t\tgoto exit;\n\n", "", 1)
++new = new.replace("exit:\n\treturn total_msdu_reaped;", "\treturn total_msdu_reaped;", 1)
++s = s.replace(old, new, 1)
++if os.path.lexists(dst):
++    os.remove(dst)
++open(dst, "w").write(s)
++PY
++
++# 4b. mac.c: fall back to nw_board_mac() when firmware reports invalid or 00:03:7f:* address
++python3 - "$A/mac.c" "$O/mac.c" <<'PY'
++import os, sys
++src, dst = sys.argv[1], sys.argv[2]
++s = open(src).read()
++inc_mark = '#include "mac.h"\n'
++assert s.count(inc_mark) == 1, "mac.c include mark missing"
++s = s.replace(inc_mark, inc_mark + "void nw_board_mac(u8 *a);\n", 1)
++addr_mark = "\t\t\tar->mac_addr[4] += i;\n\t\t}\n"
++assert s.count(addr_mark) == 1, "mac.c address mark missing"
++s = s.replace(
++    addr_mark,
++    addr_mark
++    + "\t\tif (!is_valid_ether_addr(ar->mac_addr) ||\n"
++    + "\t\t    (!ar->mac_addr[0] && ar->mac_addr[1] == 0x03 && ar->mac_addr[2] == 0x7f)) {\n"
++    + "\t\t\tnw_board_mac(ar->mac_addr);\n"
++    + "\t\t\tar->mac_addr[4] += i;\n"
++    + "\t\t}\n",
++    1,
++)
++if os.path.lexists(dst):
++    os.remove(dst)
++open(dst, "w").write(s)
++PY
++
++echo "out/ath11k-src ready (4 surgical patches applied)"
+diff --git a/tools/sources-ath11k.txt b/tools/sources-ath11k.txt
+new file mode 100644
+index 0000000..820ba18
+--- /dev/null
++++ b/tools/sources-ath11k.txt
+@@ -0,0 +1,114 @@
++# source files of the ath11k module (WCN6855), relative to the module directory; "ath11k:" and "mhi:" prefixes name the generated trees
++src/nw_crypto_mac80211.c
++src/nw_control_wire.c
++src/nw_control.c
++src/nw_cfg80211_os.c
++src/nw_cfg80211_native.c
++src/nw_cfg80211_control.c
++src/nw_cfg80211_encoding.c
++src/nw_crc32.c
++src/nw_debug_ath11k.c
++src/nw_device.c
++src/nw_drop_reasons.c
++src/nw_events.c
++src/nw_mainline.c
++src/nw_p2p_awdl.c
++src/nw_awdl_proto.c
++src/nw_awdl_bridge.c
++src/nw_fils.c
++src/nw_mhi.c
++src/nw_net.c
++src/nw_netdev.c
++src/nw_pci.c
++src/nw_qrtr.c
++src/nw_qrtr_mhi.c
++src/nw_rfkill.c
++src/nw_wifi_ath11k.c
++shim/src/lx_rt.c
++deps/linux/lib/rbtree.c
++deps/linux/lib/crypto/arc4.c
++generated:cfg80211-native-protocol.c
++generated:cfg80211-native-events.c
++crypto:aes-internal.c
++crypto:aes-internal-enc.c
++crypto:aes-ccm.c
++crypto:aes-gcm.c
++crypto:aes-omac1.c
++crypto:aes-ctr.c
++crypto:aes-siv.c
++mac80211:main.c
++mac80211:driver-ops.c
++mac80211:sta_info.c
++mac80211:scan.c
++mac80211:offchannel.c
++mac80211:ht.c
++mac80211:agg-tx.c
++mac80211:agg-rx.c
++mac80211:vht.c
++mac80211:he.c
++mac80211:eht.c
++mac80211:iface.c
++mac80211:link.c
++mac80211:rate.c
++mac80211:cfg.c
++mac80211:rx.c
++mac80211:tx.c
++mac80211:key.c
++mac80211:util.c
++mac80211:parse.c
++mac80211:wme.c
++mac80211:chan.c
++mac80211:mlme.c
++mac80211:status.c
++mac80211:s1g.c
++mac80211:ibss.c
++mac80211:michael.c
++mac80211:tkip.c
++mac80211:wep.c
++mac80211:wpa.c
++mac80211:spectmgmt.c
++mac80211:tdls.c
++mac80211:ocb.c
++mac80211:airtime.c
++mac80211:uhr.c
++mac80211:wbrf.c
++cfg80211:core.c
++cfg80211:scan.c
++cfg80211:chan.c
++cfg80211:util.c
++cfg80211:mlme.c
++cfg80211:sme.c
++cfg80211:reg.c
++cfg80211:radiotap.c
++cfg80211:ibss.c
++cfg80211:mesh.c
++cfg80211:ap.c
++cfg80211:ocb.c
++shim/src/mhi_hook.c
++mhi:init.c
++mhi:main.c
++mhi:pm.c
++mhi:boot.c
++qmi:qmi_interface.c
++qmi:qmi_encdec.c
++ath11k:ce.c
++ath11k:core.c
++ath11k:dbring.c
++ath11k:dp.c
++ath11k:dp_rx.c
++ath11k:dp_tx.c
++ath11k:fw.c
++ath11k:hal.c
++ath11k:hal_rx.c
++ath11k:hal_tx.c
++ath11k:htc.c
++ath11k:hw.c
++ath11k:mac.c
++ath11k:mhi.c
++ath11k:p2p.c
++ath11k:pci.c
++ath11k:pcic.c
++ath11k:peer.c
++ath11k:qmi.c
++ath11k:reg.c
++ath11k:wmi.c
