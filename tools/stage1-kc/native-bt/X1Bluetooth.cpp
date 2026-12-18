@@ -112,6 +112,7 @@ struct BtState {
     uint32_t wantVscShim = 1u;
     uint32_t wantLeMask = 1u;
     uint32_t wantCoex = 1u;
+    uint32_t wantIbs = 1u;
     int status = 0;          // 0=idle, 1=running, 2=ready, -1=error
     int lastError = 0;
     int loopbackErr = -999;
@@ -170,7 +171,7 @@ IOSimpleLock *gVscLock = nullptr;
 void x1bt_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void x1bt_log(const char *fmt, ...)
 {
-    char line[256];
+    char line[320];
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(line, sizeof(line), fmt, ap);
@@ -586,6 +587,35 @@ void runB0Survey()
     }
 }
 
+void logB2Telemetry(const char *reason)
+{
+    const auto &s = gBt.h4.stats;
+    x1bt_log("B2 stats[%s] gen=%u tx_cmds=%llu rx_evts=%llu adv=%llu irq=%llu "
+             "ibs(slp=%llu wrx=%llu atx=%llu wtx=%llu arx=%llu hld=%llu ret=%llu tmo=%llu asleep=%u) "
+             "resync=%llu/%llu scan=%u(ext=%u) hci_err=%llu(evt=%#x op=%#x st=%#x)\n",
+             reason ? reason : "?",
+             gBt.lastOpenGen,
+             static_cast<unsigned long long>(s.tx_cmds),
+             static_cast<unsigned long long>(s.rx_evts),
+             static_cast<unsigned long long>(s.rx_le_adv),
+             static_cast<unsigned long long>(__atomic_load_n(&gBt.irqCount, __ATOMIC_RELAXED)),
+             static_cast<unsigned long long>(s.ibs_sleep_ind_rx),
+             static_cast<unsigned long long>(s.ibs_wake_ind_rx),
+             static_cast<unsigned long long>(s.ibs_wake_ack_tx),
+             static_cast<unsigned long long>(s.ibs_wake_ind_tx),
+             static_cast<unsigned long long>(s.ibs_wake_ack_rx),
+             static_cast<unsigned long long>(s.ibs_wake_held),
+             static_cast<unsigned long long>(s.ibs_wake_retries),
+             static_cast<unsigned long long>(s.ibs_wake_timeouts),
+             gBt.h4.peer_asleep ? 1u : 0u,
+             static_cast<unsigned long long>(s.tx_resyncs),
+             static_cast<unsigned long long>(s.rx_resyncs),
+             gBt.h4.scan_active ? 1u : 0u,
+             gBt.h4.scan_is_ext ? 1u : 0u,
+             static_cast<unsigned long long>(s.hci_err_count),
+             s.last_err_evt, s.last_err_opcode, s.last_err_status);
+}
+
 void runB2Loop()
 {
     x1_geni_uart_set_rx_irq(&gBt.uart, false);
@@ -609,14 +639,19 @@ void runB2Loop()
     };
     x1_bt_h4_init(&gBt.h4, &h4ops, gBt.wantLeMask != 0, gBt.wantVscShim != 0, true);
     x1_bt_h4_set_coex_enabled(&gBt.h4, gBt.wantCoex != 0);
+    x1_bt_h4_set_ibs_enabled(&gBt.h4, gBt.wantIbs != 0);
     gBt.lastOpenGen = x1_bt_tty_open_gen();
 
     x1_bt_tty_set_ready(0, gBt.uart.baud);
-    x1bt_log("B2 /dev/cu.BLTH ready (irq=%u vsc_shim=%u lemask=%u coex=%u)\n",
-              gBt.irqAttached ? 1u : 0u, gBt.wantVscShim, gBt.wantLeMask, gBt.wantCoex);
+    x1bt_log("B2 /dev/cu.BLTH ready (irq=%u vsc_shim=%u lemask=%u coex=%u ibs=%u)\n",
+              gBt.irqAttached ? 1u : 0u, gBt.wantVscShim, gBt.wantLeMask, gBt.wantCoex, gBt.wantIbs);
 
     uint8_t rxChunk[512];
     uint8_t txChunk[512];
+    bool wasOpen = false;
+    uint64_t openAtMs = 0ULL;
+    bool logged20s = false;
+    uint64_t lastErrLoggedCount = 0ULL;
 
     for (;;) {
         bool didWork = false;
@@ -632,10 +667,15 @@ void runB2Loop()
 
         uint32_t openGen = x1_bt_tty_open_gen();
         if (openGen != gBt.lastOpenGen) {
+            if (wasOpen)
+                logB2Telemetry("close");
             gBt.lastOpenGen = openGen;
             gBt.hostPendingOff = 0;
             gBt.hostPendingLen = 0;
             x1_bt_h4_reset(&gBt.h4);
+            wasOpen = x1_bt_tty_is_open();
+            openAtMs = btNowMs(nullptr);
+            logged20s = false;
             x1bt_log("B2 /dev/cu.BLTH reopen gen=%u peer_asleep=%u\n",
                       openGen, gBt.h4.peer_asleep ? 1u : 0u);
         }
@@ -643,7 +683,7 @@ void runB2Loop()
         flushPendingHostRx();
 
         // Always drain hardware RX FIFO and feed H4/IBS state machine even when /dev/cu.BLTH is closed,
-        // so WCN7850 WAKE_IND (0xFD) receives WAKE_ACK (0xFC) and never stalls.
+        // so controller WAKE_IND (0xFD) receives WAKE_ACK (0xFC) and WAKE_ACK (0xFC) releases held TX.
         for (;;) {
             bool open = x1_bt_tty_is_open();
             if (open && (gBt.hostPendingLen > 0u || x1_bt_tty_rx_space() < 1024u))
@@ -655,8 +695,14 @@ void runB2Loop()
             x1_bt_h4_feed_rx(&gBt.h4, rxChunk, got);
         }
 
-        // Drain host TX FIFO -> H4 adapter -> GENI UART
+        // Advance IBS TX wake retry/timeout state machine
+        if (x1_bt_h4_tick(&gBt.h4))
+            didWork = true;
+
+        // Drain host TX FIFO -> H4 adapter -> GENI UART (pause popping while waiting for IBS WAKE_ACK)
         for (;;) {
+            if (x1_bt_h4_ibs_tx_waiting(&gBt.h4))
+                break;
             size_t n = x1_bt_tty_tx_pop(txChunk, sizeof(txChunk));
             if (!n)
                 break;
@@ -666,21 +712,47 @@ void runB2Loop()
 
         flushPendingHostRx();
 
+        const bool curOpen = x1_bt_tty_is_open();
+        const uint64_t nowMs = btNowMs(nullptr);
+        if (wasOpen && !curOpen) {
+            wasOpen = false;
+            logB2Telemetry("close");
+        } else if (!wasOpen && curOpen) {
+            wasOpen = true;
+            openAtMs = nowMs;
+            logged20s = false;
+        } else if (wasOpen && !logged20s && (nowMs - openAtMs) >= 20000ULL) {
+            logged20s = true;
+            logB2Telemetry("t+20s");
+        }
+        if (gBt.h4.stats.hci_err_count > lastErrLoggedCount) {
+            lastErrLoggedCount = gBt.h4.stats.hci_err_count;
+            if (lastErrLoggedCount <= 8ULL) {
+                x1bt_log("B2 hci_err #%llu evt=%#x op=%#x st=%#x\n",
+                         static_cast<unsigned long long>(lastErrLoggedCount),
+                         gBt.h4.stats.last_err_evt,
+                         gBt.h4.stats.last_err_opcode,
+                         gBt.h4.stats.last_err_status);
+            }
+        }
+
         if (didWork)
             continue;
 
         if (gBt.irqAttached && !__atomic_load_n(&gBt.irqStormFallback, __ATOMIC_ACQUIRE)) {
             x1_geni_uart_set_rx_irq(&gBt.uart, true);
+            const bool ibsWaking = x1_bt_h4_ibs_tx_waiting(&gBt.h4);
             if (x1_geni_uart_hw_rx_pending(&gBt.uart) > 0u ||
-                x1_bt_tty_tx_pending() > 0u ||
+                (!ibsWaking && x1_bt_tty_tx_pending() > 0u) ||
                 __atomic_exchange_n(&gBt.workerPending, 0u, __ATOMIC_ACQ_REL)) {
                 x1_geni_uart_set_rx_irq(&gBt.uart, false);
                 continue;
             }
-            assert_wait_timeout(reinterpret_cast<event_t>(&gBt.workerPending), THREAD_UNINT, 200u, NSEC_PER_MSEC);
+            const uint32_t waitMs = ibsWaking ? 15u : 200u;
+            assert_wait_timeout(reinterpret_cast<event_t>(&gBt.workerPending), THREAD_UNINT, waitMs, NSEC_PER_MSEC);
             // 严禁在 assert_wait_timeout 与 thread_block 之间调用任何可能拿互斥锁的函数；x1_bt_tty_tx_pending() 必须无锁。
             if (x1_geni_uart_hw_rx_pending(&gBt.uart) > 0u ||
-                x1_bt_tty_tx_pending() > 0u ||
+                (!ibsWaking && x1_bt_tty_tx_pending() > 0u) ||
                 __atomic_exchange_n(&gBt.workerPending, 0u, __ATOMIC_ACQ_REL)) {
                 clear_wait(current_thread(), THREAD_AWAKENED);
                 x1_geni_uart_set_rx_irq(&gBt.uart, false);
@@ -690,7 +762,7 @@ void runB2Loop()
             x1_geni_uart_set_rx_irq(&gBt.uart, false);
             __atomic_store_n(&gBt.workerPending, 0u, __ATOMIC_RELEASE);
         } else {
-            IOSleep(x1_bt_tty_is_open() ? 2u : 50u);
+            IOSleep((x1_bt_tty_is_open() || x1_bt_h4_ibs_tx_waiting(&gBt.h4)) ? 2u : 50u);
         }
     }
 }
@@ -904,7 +976,7 @@ int statsSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
         "le_scan: reports=%u unique=%u hw_err=%u ibs_skip=%u\n"
         "irq: want=%u attached=%u storm_fallback=%u intid=%u rb=%#x count=%llu empty=%llu\n"
         "tty: node=%u open=%u boot=%d gen=%u opens=%llu closes=%llu rx_push=%llu rx_drop=%llu tx_pop=%llu ioctls=%llu unk=%#x\n"
-        "h4: tx_cmd=%llu tx_acl=%llu tx_sco=%llu tx_iso=%llu rx_evt=%llu rx_acl=%llu rx_sco=%llu rx_iso=%llu ibs=%llu ibs_tx=%llu/%llu edl_blk=%llu vsc_shim=%llu(last=%#x) lemask=%llu rand_inj=%llu asleep=%u pacfix=%llu trace_data=%u resync=%llu/%llu coex_en=%u coex_2g=%u clamp=%llu reconf=%llu scan_eff=%u/%u(raw=%u/%u)\n",
+        "h4: tx_cmd=%llu tx_acl=%llu tx_sco=%llu tx_iso=%llu rx_evt=%llu rx_acl=%llu rx_sco=%llu rx_iso=%llu le_adv=%llu ibs=%llu(slp=%llu wrx=%llu atx=%llu wtx=%llu arx=%llu hld=%llu ret=%llu tmo=%llu) edl_blk=%llu vsc_shim=%llu(last=%#x) lemask=%llu rand_inj=%llu asleep=%u waking=%u pacfix=%llu trace_data=%u resync=%llu/%llu hci_err=%llu(evt=%#x op=%#x st=%#x) coex_en=%u coex_2g=%u clamp=%llu reconf=%llu scan_eff=%u/%u(raw=%u/%u)\n",
         gBt.mode, gBt.status, gBt.lastError, gBt.loopbackErr, gBt.uart.baud, gBt.radioPublished ? 1u : 0u,
         gBt.gpll0Vote, gBt.vote2Before, gBt.vote2After,
         gBt.qupHwVer, gBt.seFwRev, (gBt.seFwRev >> 8) & 0xFFu, gBt.geniIos,
@@ -928,13 +1000,19 @@ int statsSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
         ts.opens, ts.closes, ts.rx_pushed, ts.rx_dropped, ts.tx_popped, ts.ioctls, ts.last_unknown_ioctl,
         gBt.h4.stats.tx_cmds, gBt.h4.stats.tx_acls, gBt.h4.stats.tx_scos, gBt.h4.stats.tx_isos,
         gBt.h4.stats.rx_evts, gBt.h4.stats.rx_acls, gBt.h4.stats.rx_scos, gBt.h4.stats.rx_isos,
-        gBt.h4.stats.ibs_stripped, gBt.h4.stats.ibs_wake_ack_tx, gBt.h4.stats.ibs_wake_ind_tx,
+        gBt.h4.stats.rx_le_adv,
+        gBt.h4.stats.ibs_stripped, gBt.h4.stats.ibs_sleep_ind_rx, gBt.h4.stats.ibs_wake_ind_rx,
+        gBt.h4.stats.ibs_wake_ack_tx, gBt.h4.stats.ibs_wake_ind_tx, gBt.h4.stats.ibs_wake_ack_rx,
+        gBt.h4.stats.ibs_wake_held, gBt.h4.stats.ibs_wake_retries, gBt.h4.stats.ibs_wake_timeouts,
         gBt.h4.stats.edl_blocked, gBt.h4.stats.vsc_shimmed,
         gBt.h4.stats.last_vsc_opcode, gBt.h4.stats.lemask_patched,
         gBt.h4.stats.rand_addr_injected, gBt.h4.peer_asleep ? 1u : 0u,
+        gBt.h4.ibs_tx_waking ? 1u : 0u,
         __atomic_load_n(&x1_bt_h4_pacfix_count, __ATOMIC_RELAXED),
         gBt.h4.trace_data ? 1u : 0u,
         gBt.h4.stats.tx_resyncs, gBt.h4.stats.rx_resyncs,
+        gBt.h4.stats.hci_err_count, gBt.h4.stats.last_err_evt,
+        gBt.h4.stats.last_err_opcode, gBt.h4.stats.last_err_status,
         gBt.h4.coex_enabled ? 1u : 0u, gBt.h4.coex_2g_active ? 1u : 0u,
         gBt.h4.stats.coex_scan_clamped, gBt.h4.stats.coex_reconfigs,
         gBt.h4.stats.last_scan_int_eff, gBt.h4.stats.last_scan_win_eff,
@@ -984,6 +1062,7 @@ public:
         PE_parse_boot_argn("x1-bt-vsc-shim", &gBt.wantVscShim, sizeof(gBt.wantVscShim));
         PE_parse_boot_argn("x1-bt-lemask", &gBt.wantLeMask, sizeof(gBt.wantLeMask));
         PE_parse_boot_argn("x1-bt-coex", &gBt.wantCoex, sizeof(gBt.wantCoex));
+        PE_parse_boot_argn("x1-bt-ibs", &gBt.wantIbs, sizeof(gBt.wantIbs));
 
         gBt.runScan = (gBt.mode >= 4) ? 0u : 1u;
         PE_parse_boot_argn("x1-bt-scan", &gBt.runScan, sizeof(gBt.runScan));

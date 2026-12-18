@@ -1255,6 +1255,56 @@ static int runIsolatedStep(int step)
     return EINVAL;
 }
 
+// Early-boot x1-adsp-pas=2 runs before launchd mounts APFS Data (/private/var).
+// Poll until both adsp_dtbs.elf and qcadsp8380.mbn are readable (zero delay if already mounted).
+static void waitForFirmwareMount()
+{
+    char fwDir[96], dtbPath[160], adspPath[160];
+    getFwDir(fwDir, sizeof(fwDir));
+    snprintf(dtbPath, sizeof(dtbPath), "%s/adsp_dtbs.elf", fwDir);
+    snprintf(adspPath, sizeof(adspPath), "%s/qcadsp8380.mbn", fwDir);
+
+    constexpr unsigned kMaxTries = 120u; // 120 * 250 ms = 30 s max wait
+    constexpr uint32_t kPollMs   = 250u;
+    const uint64_t tStart = mach_absolute_time();
+
+    int rcDtb = ENOENT, rcAdsp = ENOENT;
+    for (unsigned tries = 0u; tries <= kMaxTries; ++tries) {
+        void *hDtb = nullptr, *hAdsp = nullptr;
+        uint64_t szDtb = 0u, szAdsp = 0u;
+        rcDtb = x1_adsp_fw_open(dtbPath, &hDtb, &szDtb);
+        if (rcDtb == 0)
+            x1_adsp_fw_close(hDtb);
+        rcAdsp = x1_adsp_fw_open(adspPath, &hAdsp, &szAdsp);
+        if (rcAdsp == 0)
+            x1_adsp_fw_close(hAdsp);
+
+        if (rcDtb == 0 && rcAdsp == 0) {
+            if (tries > 0u) {
+                uint64_t dtNs = 0u;
+                absolutetime_to_nanoseconds(mach_absolute_time() - tStart, &dtNs);
+                IOLog("[x1-adsp-pas] firmware blobs readable after %llu ms (%u tries, dir=%s)\n",
+                      static_cast<unsigned long long>(dtNs / 1000000ULL), tries, fwDir);
+            }
+            return;
+        }
+        if (rcDtb != ENOENT && rcAdsp != ENOENT)
+            break;
+        if (tries == 0u) {
+            IOLog("[x1-adsp-pas] waiting for APFS Data firmware mount (dtb_rc=%d adsp_rc=%d dir=%s)\n",
+                  rcDtb, rcAdsp, fwDir);
+        }
+        if (tries == kMaxTries)
+            break;
+        IOSleep(kPollMs);
+    }
+
+    uint64_t dtNs = 0u;
+    absolutetime_to_nanoseconds(mach_absolute_time() - tStart, &dtNs);
+    IOLog("[x1-adsp-pas] firmware mount wait ended after %llu ms (dtb_rc=%d adsp_rc=%d dir=%s)\n",
+          static_cast<unsigned long long>(dtNs / 1000000ULL), rcDtb, rcAdsp, fwDir);
+}
+
 static inline int triggerMode(int mode)
 {
     if (mode != 1 && mode != 2 && !(mode >= 10 && mode <= 15))
@@ -1278,6 +1328,7 @@ static inline int triggerMode(int mode)
     thread_t thr = THREAD_NULL;
     kern_return_t kr = kernel_thread_start([](void *, wait_result_t) {
         thread_set_thread_name(current_thread(), "x1-adsp-pas");
+        waitForFirmwareMount();
         (void)runSurveyOnly();
         const int seq[5] = { 10, 11, 13, 14, 15 };
         for (unsigned i = 0; i < 5u; ++i) {

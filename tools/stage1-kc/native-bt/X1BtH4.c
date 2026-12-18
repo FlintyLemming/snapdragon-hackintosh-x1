@@ -218,15 +218,72 @@ static void load_default_vsc_rules_locked(struct x1_bt_h4 *h4)
     (void)set_vsc_rule_locked(h4, HCI_OP_WRITE_DEF_ERR_DATA_REPORT, X1_BT_VSC_ACT_SYNTH, 0x00u, NULL, 0u);
 }
 
+static void flush_ibs_txq(struct x1_bt_h4 *h4)
+{
+    if (!h4)
+        return;
+    while (h4->ibs_txq_off + 2u <= h4->ibs_txq_len) {
+        const size_t flen = (size_t)get_le16(h4->ibs_txq + h4->ibs_txq_off);
+        const size_t data_off = h4->ibs_txq_off + 2u;
+        if (flen == 0u || data_off + flen > h4->ibs_txq_len) {
+            h4->ibs_txq_off = 0u;
+            h4->ibs_txq_len = 0u;
+            break;
+        }
+        h4->ibs_txq_off = data_off + flen;
+        if (h4->ops.emit_to_uart)
+            (void)h4->ops.emit_to_uart(h4->ops.ctx, h4->ibs_txq + data_off, flen);
+    }
+    if (h4->ibs_txq_off >= h4->ibs_txq_len) {
+        h4->ibs_txq_off = 0u;
+        h4->ibs_txq_len = 0u;
+    }
+}
+
+static bool enqueue_ibs_txq(struct x1_bt_h4 *h4, const uint8_t *frame, size_t len)
+{
+    if (!h4 || !frame || len == 0u || len > 0xFFFFu)
+        return false;
+    if (h4->ibs_txq_off > 0u) {
+        const size_t rem = (h4->ibs_txq_len > h4->ibs_txq_off) ? (h4->ibs_txq_len - h4->ibs_txq_off) : 0u;
+        if (rem > 0u)
+            memmove(h4->ibs_txq, h4->ibs_txq + h4->ibs_txq_off, rem);
+        h4->ibs_txq_off = 0u;
+        h4->ibs_txq_len = rem;
+    }
+    if (h4->ibs_txq_len + 2u + len > sizeof(h4->ibs_txq))
+        return false;
+    put_le16(h4->ibs_txq + h4->ibs_txq_len, (uint16_t)len);
+    memcpy(h4->ibs_txq + h4->ibs_txq_len + 2u, frame, len);
+    h4->ibs_txq_len += 2u + len;
+    return true;
+}
+
 static void send_frame_to_uart(struct x1_bt_h4 *h4, const uint8_t *frame, size_t len)
 {
     if (!h4 || !h4->ops.emit_to_uart || !frame || !len)
         return;
-    if (h4->peer_asleep) {
-        const uint8_t wake_ind = H4_IBS_WAKE_IND;
-        (void)h4->ops.emit_to_uart(h4->ops.ctx, &wake_ind, 1u);
-        h4->stats.ibs_wake_ind_tx++;
+    if (h4->ibs_enabled && (h4->peer_asleep || h4->ibs_tx_waking)) {
+        if (enqueue_ibs_txq(h4, frame, len)) {
+            h4->stats.ibs_wake_held++;
+            if (!h4->ibs_tx_waking) {
+                const uint64_t now = h4->ops.now_ms ? h4->ops.now_ms(h4->ops.ctx) : 0ULL;
+                h4->ibs_tx_waking = true;
+                h4->ibs_wake_start_ms = now;
+                h4->ibs_last_wake_tx_ms = now;
+                const uint8_t wake_ind = H4_IBS_WAKE_IND;
+                (void)h4->ops.emit_to_uart(h4->ops.ctx, &wake_ind, 1u);
+                h4->stats.ibs_wake_ind_tx++;
+                h4_trace(h4, "IBS TX WAKE_IND (0xFD) -> holding %zu B frame\n", len);
+            }
+            return;
+        }
+        // Queue full fail-safe: flush queued frames and emit current frame immediately.
+        h4->stats.ibs_wake_timeouts++;
+        h4->ibs_tx_waking = false;
         h4->peer_asleep = false;
+        h4_trace(h4, "IBS TXQ overflow -> fail-safe flush\n");
+        flush_ibs_txq(h4);
     }
     (void)h4->ops.emit_to_uart(h4->ops.ctx, frame, len);
 }
@@ -679,12 +736,30 @@ static void handle_rx_frame(struct x1_bt_h4 *h4, uint8_t *frame, size_t len)
         char hex[64];
         format_hex(frame + 3, plen, 16u, hex, sizeof(hex));
         if (evt == 0x0Eu && plen >= 4u) {
+            const uint16_t cc_op = get_le16(frame + 4);
+            const uint8_t cc_st = frame[6];
+            if (cc_st != 0x00u) {
+                h4->stats.hci_err_count++;
+                h4->stats.last_err_evt = 0x0Eu;
+                h4->stats.last_err_opcode = cc_op;
+                h4->stats.last_err_status = cc_st;
+            }
             h4_trace(h4, "RX EVT 0x0e (CC op=0x%04x st=0x%02x) len=%u [%s]\n",
-                     get_le16(frame + 4), frame[6], plen, hex);
+                     cc_op, cc_st, plen, hex);
         } else if (evt == 0x0Fu && plen >= 4u) {
+            const uint8_t cs_st = frame[3];
+            const uint16_t cs_op = get_le16(frame + 5);
+            if (cs_st != 0x00u) {
+                h4->stats.hci_err_count++;
+                h4->stats.last_err_evt = 0x0Fu;
+                h4->stats.last_err_opcode = cs_op;
+                h4->stats.last_err_status = cs_st;
+            }
             h4_trace(h4, "RX EVT 0x0f (CS op=0x%04x st=0x%02x) len=%u [%s]\n",
-                     get_le16(frame + 5), frame[3], plen, hex);
+                     cs_op, cs_st, plen, hex);
         } else {
+            if (evt == 0x3Eu && plen >= 1u && (frame[3] == 0x02u || frame[3] == 0x0Du))
+                h4->stats.rx_le_adv++;
             h4_trace(h4, "RX EVT 0x%02x len=%u [%s]\n", evt, plen, hex);
         }
     } else if (pkt_type == H4_PKT_ACL) {
@@ -719,6 +794,7 @@ void x1_bt_h4_init(struct x1_bt_h4 *h4, const struct x1_bt_h4_ops *ops,
     h4->vsc_shim = vsc_shim;
     h4->trace_enabled = trace_enabled;
     h4->trace_data = false;
+    h4->ibs_enabled = true;
     h4->coex_enabled = true;
     // Default Static Random Address (LSB-first; MSB top two bits = 11)
     static const uint8_t kDefaultRand[6] = {0x03u, 0x00u, 0x45u, 0x31u, 0x58u, 0xC2u};
@@ -757,6 +833,54 @@ void x1_bt_h4_set_coex_2g(struct x1_bt_h4 *h4, bool active)
     }
 }
 
+void x1_bt_h4_set_ibs_enabled(struct x1_bt_h4 *h4, bool enabled)
+{
+    if (!h4)
+        return;
+    h4->ibs_enabled = enabled;
+    if (!enabled && h4->ibs_tx_waking) {
+        h4->ibs_tx_waking = false;
+        h4->peer_asleep = false;
+        flush_ibs_txq(h4);
+    }
+}
+
+bool x1_bt_h4_ibs_tx_waiting(const struct x1_bt_h4 *h4)
+{
+    return h4 ? h4->ibs_tx_waking : false;
+}
+
+bool x1_bt_h4_tick(struct x1_bt_h4 *h4)
+{
+    if (!h4 || !h4->ibs_tx_waking || !h4->ops.now_ms)
+        return false;
+    const uint64_t now = h4->ops.now_ms(h4->ops.ctx);
+    const uint64_t elapsed = (now >= h4->ibs_wake_start_ms) ? (now - h4->ibs_wake_start_ms) : 0ULL;
+    if (elapsed >= X1_BT_H4_IBS_WAKE_TIMEOUT_MS) {
+        h4->stats.ibs_wake_timeouts++;
+        h4->ibs_tx_waking = false;
+        h4->peer_asleep = false;
+        h4_trace(h4, "IBS TX WAKE TIMEOUT (%llu ms) -> fail-safe flush (%zu B)\n",
+                 (unsigned long long)elapsed,
+                 (h4->ibs_txq_len >= h4->ibs_txq_off) ? (h4->ibs_txq_len - h4->ibs_txq_off) : 0u);
+        flush_ibs_txq(h4);
+        return true;
+    }
+    const uint64_t since_tx = (now >= h4->ibs_last_wake_tx_ms) ? (now - h4->ibs_last_wake_tx_ms) : 0ULL;
+    if (since_tx >= X1_BT_H4_IBS_WAKE_RETRY_MS) {
+        h4->ibs_last_wake_tx_ms = now;
+        if (h4->ops.emit_to_uart) {
+            const uint8_t wake_ind = H4_IBS_WAKE_IND;
+            (void)h4->ops.emit_to_uart(h4->ops.ctx, &wake_ind, 1u);
+            h4->stats.ibs_wake_ind_tx++;
+            h4->stats.ibs_wake_retries++;
+        }
+        h4_trace(h4, "IBS TX WAKE_IND retry (%llu ms)\n", (unsigned long long)elapsed);
+        return true;
+    }
+    return false;
+}
+
 void x1_bt_h4_reset(struct x1_bt_h4 *h4)
 {
     if (!h4)
@@ -765,7 +889,12 @@ void x1_bt_h4_reset(struct x1_bt_h4 *h4)
     h4->tx_expected = 0;
     h4->rx_pos = 0;
     h4->rx_expected = 0;
-    // Preserve peer_asleep and coex_enabled/coex_2g_active across TTY reopen.
+    // Preserve peer_asleep, ibs_enabled, and coex_enabled/coex_2g_active across TTY reopen.
+    h4->ibs_tx_waking = false;
+    h4->ibs_wake_start_ms = 0u;
+    h4->ibs_last_wake_tx_ms = 0u;
+    h4->ibs_txq_off = 0u;
+    h4->ibs_txq_len = 0u;
     h4->random_addr_set = false;
     h4->suppress_next_2005_cc = false;
     h4->deferred_tx_len = 0u;
@@ -828,17 +957,33 @@ void x1_bt_h4_feed_rx(struct x1_bt_h4 *h4, const uint8_t *data, size_t len)
                 h4->stats.ibs_stripped++;
                 if (b == H4_IBS_WAKE_IND) {
                     h4->stats.ibs_wake_ind_rx++;
-                    h4->peer_asleep = false;
+                    if (!h4->ibs_tx_waking)
+                        h4->peer_asleep = false;
                     if (h4->ops.emit_to_uart) {
                         const uint8_t wack = H4_IBS_WAKE_ACK;
                         (void)h4->ops.emit_to_uart(h4->ops.ctx, &wack, 1u);
                         h4->stats.ibs_wake_ack_tx++;
                     }
+                    h4_trace(h4, "IBS RX WAKE_IND (0xFD) -> TX WAKE_ACK (0xFC) waking=%u\n",
+                             h4->ibs_tx_waking ? 1u : 0u);
                 } else if (b == H4_IBS_SLEEP_IND) {
                     h4->stats.ibs_sleep_ind_rx++;
                     h4->peer_asleep = true;
+                    h4_trace(h4, "IBS RX SLEEP_IND (0xFE) waking=%u\n",
+                             h4->ibs_tx_waking ? 1u : 0u);
                 } else {
+                    h4->stats.ibs_wake_ack_rx++;
                     h4->peer_asleep = false;
+                    if (h4->ibs_tx_waking) {
+                        const uint64_t now = h4->ops.now_ms ? h4->ops.now_ms(h4->ops.ctx) : 0ULL;
+                        const uint64_t dt = (now >= h4->ibs_wake_start_ms) ? (now - h4->ibs_wake_start_ms) : 0ULL;
+                        h4->ibs_tx_waking = false;
+                        h4_trace(h4, "IBS RX WAKE_ACK (0xFC) after %llu ms -> flush queued TX\n",
+                                 (unsigned long long)dt);
+                        flush_ibs_txq(h4);
+                    } else {
+                        h4_trace(h4, "IBS RX WAKE_ACK (0xFC) idle\n");
+                    }
                 }
                 continue;
             }

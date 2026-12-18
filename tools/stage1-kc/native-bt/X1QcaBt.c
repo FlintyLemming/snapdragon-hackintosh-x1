@@ -18,9 +18,9 @@
 #define H4_ACL_PKT      0x02u
 #define H4_SCO_PKT      0x03u
 #define H4_EVT_PKT      0x04u
-#define H4_IBS_SLEEP    0xFCu
-#define H4_IBS_WAKE     0xFDu
-#define H4_IBS_WACK     0xFEu
+#define H4_IBS_WAKE_ACK  0xFCu
+#define H4_IBS_WAKE_IND  0xFDu
+#define H4_IBS_SLEEP_IND 0xFEu
 
 // HCI opcodes & events
 #define HCI_OP_RESET                0x0C03u
@@ -135,8 +135,12 @@ static int recv_h4_event(const struct x1_qca_bt_ops *ops, struct x1_qca_bt_info 
             return e;
         raw_diag_push(pkt_type);
 
-        if (pkt_type == H4_IBS_SLEEP || pkt_type == H4_IBS_WAKE || pkt_type == H4_IBS_WACK) {
+        if (pkt_type == H4_IBS_WAKE_ACK || pkt_type == H4_IBS_WAKE_IND || pkt_type == H4_IBS_SLEEP_IND) {
             info->ibs_bytes_skipped++;
+            if (pkt_type == H4_IBS_WAKE_IND) {
+                const uint8_t wack = H4_IBS_WAKE_ACK;
+                (void)ops->uart_write(ops->ctx, &wack, 1u, 100u);
+            }
             continue;
         }
         if (pkt_type == H4_ACL_PKT) {
@@ -294,7 +298,7 @@ static int qca_send_tlv_image(const struct x1_qca_bt_ops *ops, struct x1_qca_bt_
     return 0;
 }
 
-static int patch_nvm_tags(uint8_t *nvm, size_t size, uint8_t baud_code)
+static int patch_nvm_tags(const struct x1_qca_bt_ops *ops, uint8_t *nvm, size_t size, uint8_t baud_code)
 {
     if (size < 4u)
         return -EINVAL;
@@ -314,6 +318,12 @@ static int patch_nvm_tags(uint8_t *nvm, size_t size, uint8_t baud_code)
     if (tlv_type != 2u || base + length > size)
         return -EINVAL;
 
+    bool has_t17 = false, has_t27 = false;
+    uint16_t t17_len = 0, t27_len = 0;
+    uint8_t t17_old0 = 0, t17_old1 = 0, t17_new0 = 0, t17_new1 = 0;
+    uint8_t t27_old0 = 0, t27_old1 = 0, t27_new0 = 0;
+    uint32_t tag_count = 0;
+
     size_t idx = 0;
     while (idx + 12u <= length) {
         uint8_t *tag = nvm + base + idx;
@@ -322,15 +332,38 @@ static int patch_nvm_tags(uint8_t *nvm, size_t size, uint8_t baud_code)
         if (idx + 12u + tag_len > length)
             return -EINVAL;
         uint8_t *val = tag + 12u;
-        if (tag_id == 17u && tag_len >= 3u) {
-            // Disable software IBS (bit 7 = 0) and set operating baud code
-            val[0] &= (uint8_t)~0x80u;
-            val[1] = baud_code;
-        } else if (tag_id == 27u && tag_len >= 1u) {
-            // Disable deep sleep (bit 0 = 0)
-            val[0] &= (uint8_t)~0x01u;
+        tag_count++;
+        if (tag_id == 17u) {
+            has_t17 = true;
+            t17_len = tag_len;
+            if (tag_len >= 3u) {
+                t17_old0 = val[0];
+                t17_old1 = val[1];
+                // Disable software IBS (bit 7 = 0) and set operating baud code
+                val[0] &= (uint8_t)~0x80u;
+                val[1] = baud_code;
+                t17_new0 = val[0];
+                t17_new1 = val[1];
+            }
+        } else if (tag_id == 27u) {
+            has_t27 = true;
+            t27_len = tag_len;
+            if (tag_len >= 1u) {
+                t27_old0 = val[0];
+                t27_old1 = (tag_len >= 2u) ? val[1] : 0u;
+                // Disable deep sleep (bit 0 = 0)
+                val[0] &= (uint8_t)~0x01u;
+                t27_new0 = val[0];
+            }
         }
         idx += 12u + tag_len;
+    }
+    if (ops && ops->log) {
+        ops->log(ops->ctx,
+                 "bt: NVM tags=%u tag17=%u(len=%u b0=%#x->%#x b1=%#x->%#x) tag27=%u(len=%u b0=%#x->%#x b1=%#x)\n",
+                 tag_count,
+                 has_t17 ? 1u : 0u, t17_len, t17_old0, t17_new0, t17_old1, t17_new1,
+                 has_t27 ? 1u : 0u, t27_len, t27_old0, t27_new0, t27_old1);
     }
     return 0;
 }
@@ -519,7 +552,7 @@ int x1_qca_bt_boot(const struct x1_qca_bt_ops *ops, uint32_t target_baud,
     if (!nvm_rw)
         return -ENOMEM;
     memcpy(nvm_rw, nvm_ro, nvm_size);
-    e = patch_nvm_tags(nvm_rw, nvm_size, baud_code);
+    e = patch_nvm_tags(ops, nvm_rw, nvm_size, baud_code);
     if (!e)
         e = qca_send_tlv_image(ops, info, nvm_rw, nvm_size, 0u, &info->nvm_segs);
     ops->free_mem(ops->ctx, nvm_rw, nvm_size);
@@ -593,11 +626,15 @@ int x1_qca_bt_boot(const struct x1_qca_bt_ops *ops, uint32_t target_baud,
 
         // Passive scan, interval=0x0060, window=0x0030, own_addr=public(0), filter=all(0)
         const uint8_t scan_param[7] = {0x00u, 0x60u, 0x00u, 0x30u, 0x00u, 0x00u, 0x00u};
-        e = hci_cmd_sync(ops, info, HCI_OP_LE_SET_SCAN_PARAM, scan_param, 7, cc, sizeof(cc), &cc_len, 1000);
-        if (!e && cc_len >= 4u && cc[3] == 0x00u) {
+        int param_e = hci_cmd_sync(ops, info, HCI_OP_LE_SET_SCAN_PARAM, scan_param, 7, cc, sizeof(cc), &cc_len, 1000);
+        uint8_t param_st = (!param_e && cc_len >= 4u) ? cc[3] : 0xFFu;
+        int en_e = -1;
+        uint8_t en_st = 0xFFu;
+        if (!param_e && param_st == 0x00u) {
             const uint8_t scan_on[2] = {0x01u, 0x01u};
-            e = hci_cmd_sync(ops, info, HCI_OP_LE_SET_SCAN_ENABLE, scan_on, 2, cc, sizeof(cc), &cc_len, 1000);
-            if (!e && cc_len >= 4u && cc[3] == 0x00u) {
+            en_e = hci_cmd_sync(ops, info, HCI_OP_LE_SET_SCAN_ENABLE, scan_on, 2, cc, sizeof(cc), &cc_len, 1000);
+            en_st = (!en_e && cc_len >= 4u) ? cc[3] : 0xFFu;
+            if (!en_e && en_st == 0x00u) {
                 const uint64_t end_ms = ops->now_ms(ops->ctx) + 2000ULL;
                 while (ops->now_ms(ops->ctx) < end_ms) {
                     uint8_t evt = 0;
@@ -610,6 +647,11 @@ int x1_qca_bt_boot(const struct x1_qca_bt_ops *ops, uint32_t target_baud,
                 const uint8_t scan_off[2] = {0x00u, 0x00u};
                 (void)hci_cmd_sync(ops, info, HCI_OP_LE_SET_SCAN_ENABLE, scan_off, 2, cc, sizeof(cc), &cc_len, 1000);
             }
+        }
+        if (ops->log) {
+            ops->log(ops->ctx, "bt: B1 LE scan param(e=%d st=%#x) en(e=%d st=%#x) reports=%u unique=%u ibs_skip=%u\n",
+                     param_e, param_st, en_e, en_st,
+                     info->le_reports, info->le_unique_count, info->ibs_bytes_skipped);
         }
     }
 

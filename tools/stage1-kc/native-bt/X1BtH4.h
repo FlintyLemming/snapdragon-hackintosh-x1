@@ -13,9 +13,12 @@
 extern "C" {
 #endif
 
-#define X1_BT_H4_FRAME_MAX       2048u
-#define X1_BT_H4_VSC_RULES_MAX   16u
-#define X1_BT_H4_VSC_PAYLOAD_MAX 32u
+#define X1_BT_H4_FRAME_MAX          2048u
+#define X1_BT_H4_VSC_RULES_MAX      16u
+#define X1_BT_H4_VSC_PAYLOAD_MAX    32u
+#define X1_BT_H4_IBS_TXQ_MAX        8192u
+#define X1_BT_H4_IBS_WAKE_RETRY_MS  75ULL
+#define X1_BT_H4_IBS_WAKE_TIMEOUT_MS 400ULL
 
 enum x1_bt_h4_vsc_action {
     X1_BT_VSC_ACT_SYNTH = 0,
@@ -55,6 +58,15 @@ struct x1_bt_h4_stats {
     uint64_t ibs_wake_ack_tx;
     uint64_t ibs_sleep_ind_rx;
     uint64_t ibs_wake_ind_tx;
+    uint64_t ibs_wake_ack_rx;
+    uint64_t ibs_wake_held;
+    uint64_t ibs_wake_retries;
+    uint64_t ibs_wake_timeouts;
+    uint64_t rx_le_adv;
+    uint64_t hci_err_count;
+    uint16_t last_err_opcode;
+    uint8_t  last_err_status;
+    uint8_t  last_err_evt;
     uint64_t edl_blocked;
     uint64_t vsc_shimmed;
     uint64_t lemask_patched;
@@ -77,6 +89,13 @@ struct x1_bt_h4 {
     bool trace_enabled;
     bool trace_data;
     bool peer_asleep;
+    bool ibs_enabled;
+    bool ibs_tx_waking;
+    uint64_t ibs_wake_start_ms;
+    uint64_t ibs_last_wake_tx_ms;
+    uint8_t ibs_txq[X1_BT_H4_IBS_TXQ_MAX];
+    size_t ibs_txq_off;
+    size_t ibs_txq_len;
     bool random_addr_set;
     bool suppress_next_2005_cc;
     uint8_t fallback_rand_addr[6];
@@ -123,6 +142,9 @@ void x1_bt_h4_init(struct x1_bt_h4 *h4, const struct x1_bt_h4_ops *ops,
 void x1_bt_h4_set_trace_data(struct x1_bt_h4 *h4, bool enabled);
 void x1_bt_h4_set_coex_enabled(struct x1_bt_h4 *h4, bool enabled);
 void x1_bt_h4_set_coex_2g(struct x1_bt_h4 *h4, bool active);
+void x1_bt_h4_set_ibs_enabled(struct x1_bt_h4 *h4, bool enabled);
+bool x1_bt_h4_ibs_tx_waiting(const struct x1_bt_h4 *h4);
+bool x1_bt_h4_tick(struct x1_bt_h4 *h4);
 void x1_bt_h4_reset(struct x1_bt_h4 *h4);
 void x1_bt_h4_feed_tx(struct x1_bt_h4 *h4, const uint8_t *data, size_t len);
 void x1_bt_h4_feed_rx(struct x1_bt_h4 *h4, const uint8_t *data, size_t len);

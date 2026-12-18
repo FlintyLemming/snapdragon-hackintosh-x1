@@ -101,15 +101,24 @@ id = "macos-x1407qa"
 title = "macOS 27 - X1407QA (60 Hz, native Adreno X1-45 GPU)"
 type = "xnu"
 path = "Payloads/kc-x1.macho"
-args = "-v vc-text=1 cpus=8 sheng-smp=1 rootauth=0 amfi_get_out_of_my_way=1 lp-sip0=2050 droidvm-display-hz=60 droidvm-timebase-hz=24000000 ca-free-wakeup=1 ca-triple-buffer=1 x1-panic-wait=25 k27-deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/ospredictiond,/usr/libexec/dasd x1-scale=1 x1-iomfb-hwscale=2 x1-native-metal=1 x1-fb-bgra=1 x1-gpu-probe=1 x1-gpu-irq=1 x1-gpu-dcvs=1 x1-gpu-preempt=3 x1-gpu-bw-fix=1 x1-gpu-llcc=1 x1-gpu-pt-wb=1 x1-gpu-actlr=0x303 x1-gpu-2m-pages=1 x1-gpu-va-gib=7 x1-gpu-anim-opp=8 x1-gpu-dcvs-min=2 x1-gpu-dcvs-swap-opp=6 x1-gpu-slumber=0 x1-ddr-bw-floor=1 x1-dpu-vsync=1 x1-dpu-irq=1 x1-dpu-flip=2 x1-dpu-ubwc=0 x1-relbuf-info=1 x1-surface-fence=1 x1-hid-irq=2 snap_i2c_fnkeys=1 x1-cpufreq=3 x1-batt=1 x1-dpu-90hz=0 x1-dpu-pcc=0 x1-dpu-10bit=0 x1-wifi=0 x1-bt=0 x1-audio=0 x1-backlight=0 x1-sleep=0 x1-lid=0 x1-memlat=0 x1-dp-auto=0 x1-typec-pan=0 x1-ext=0 x1-vtpv=0 x1-cdsp=0 x1-camera=0"
+args = "-v vc-text=1 cpus=8 sheng-smp=1 rootauth=0 amfi_get_out_of_my_way=1 lp-sip0=2050 droidvm-display-hz=60 droidvm-timebase-hz=24000000 ca-free-wakeup=1 ca-triple-buffer=1 x1-panic-wait=25 k27-deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/ospredictiond,/usr/libexec/dasd x1-scale=1 x1-iomfb-hwscale=2 x1-native-metal=1 x1-fb-bgra=1 x1-gpu-irq=1 x1-gpu-dcvs=1 x1-gpu-preempt=3 x1-gpu-actlr=0x303 x1-gpu-va-gib=7 x1-gpu-anim-opp=8 x1-gpu-dcvs-min=2 x1-gpu-dcvs-swap-opp=6 x1-dpu-irq=1 x1-dpu-flip=2 x1-hid-irq=2 snap_i2c_fnkeys=1 x1-cpufreq=3 x1-batt=1 x1-wifi=0 x1-bt=0 x1-audio=0 x1-backlight=0 x1-lid=0 x1-vtpv=0"
 enabled = true
 
-# ASUS Vivobook 14 X1407QA Batch 1 drivers bring-up (built on proven macos-x1407qa):
-# Adds PMIC PWM backlight, Hall lid switch, WCN6855 Bluetooth, 2x WSA884x + VA DMIC AudioReach, Memlat, and WCN6855 RO PCIe4 probe.
+# ASUS Vivobook 14 X1407QA Batch 1.5 drivers bring-up (built on proven macos-x1407qa):
+# Adds PMIC PWM backlight, Hall lid switch, WCN6855 Bluetooth (+ B1 LE scan), 2x WSA884x + VA DMIC AudioReach, Memlat, and WCN6855 RO PCIe4 probe.
 [[entry]]
 id = "macos-x1407qa-drivers"
 title = "macOS 27 - X1407QA Drivers Bring-up (BT + Audio + Backlight + Lid)"
 type = "xnu"
 path = "Payloads/kc-x1.macho"
-args = "-v vc-text=1 cpus=8 sheng-smp=1 rootauth=0 amfi_get_out_of_my_way=1 lp-sip0=2050 droidvm-display-hz=60 droidvm-timebase-hz=24000000 ca-free-wakeup=1 ca-triple-buffer=1 x1-panic-wait=25 k27-deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/ospredictiond,/usr/libexec/dasd x1-scale=1 x1-iomfb-hwscale=2 x1-native-metal=1 x1-fb-bgra=1 x1-gpu-irq=1 x1-gpu-dcvs=1 x1-gpu-preempt=3 x1-gpu-bw-fix=1 x1-gpu-llcc=1 x1-gpu-pt-wb=1 x1-gpu-actlr=0x303 x1-gpu-2m-pages=1 x1-gpu-va-gib=7 x1-gpu-anim-opp=8 x1-gpu-dcvs-min=2 x1-gpu-dcvs-swap-opp=6 x1-gpu-slumber=0 x1-ddr-bw-floor=1 x1-dpu-irq=1 x1-dpu-flip=2 x1-dpu-ubwc=0 x1-relbuf-info=1 x1-surface-fence=1 x1-hid-irq=2 snap_i2c_fnkeys=1 x1-cpufreq=3 x1-batt=1 x1-backlight=1 x1-lid=1 x1-bt=4 x1-bt-irq=1 x1-bt-vsc-shim=1 x1-bt-lemask=1 x1-bt-coex=0 x1-qrtr-probe=1 x1-adsp-pas=2 x1-audio=3 x1-memlat=1 x1-wifi-probe=1 x1-wifi=0 x1-sleep=0 x1-cdsp=0 x1-ext=0 x1-vtpv=0"
+args = "-v vc-text=1 cpus=8 sheng-smp=1 rootauth=0 amfi_get_out_of_my_way=1 lp-sip0=2050 droidvm-display-hz=60 droidvm-timebase-hz=24000000 ca-free-wakeup=1 ca-triple-buffer=1 x1-panic-wait=25 k27-deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/ospredictiond,/usr/libexec/dasd x1-scale=1 x1-iomfb-hwscale=2 x1-native-metal=1 x1-fb-bgra=1 x1-gpu-irq=1 x1-gpu-dcvs=1 x1-gpu-preempt=3 x1-gpu-actlr=0x303 x1-gpu-va-gib=7 x1-gpu-anim-opp=8 x1-gpu-dcvs-min=2 x1-gpu-dcvs-swap-opp=6 x1-dpu-irq=1 x1-dpu-flip=2 x1-hid-irq=2 snap_i2c_fnkeys=1 x1-cpufreq=3 x1-batt=1 x1-backlight=1 x1-lid=1 x1-bt=4 x1-bt-scan=1 x1-bt-coex=0 x1-qrtr-probe=1 x1-adsp-pas=2 x1-audio=3 x1-memlat=1 x1-wifi-probe=1 x1-wifi=0 x1-vtpv=0"
+enabled = true
+
+# ASUS Vivobook 14 X1407QA full drivers + WCN6855 Wi-Fi Step W1 bring-up (polling mode first: x1-wifi-irq=0):
+[[entry]]
+id = "macos-x1407qa-wifi"
+title = "macOS 27 - X1407QA Full (+ WCN6855 Wi-Fi)"
+type = "xnu"
+path = "Payloads/kc-x1.macho"
+args = "-v vc-text=1 cpus=8 sheng-smp=1 rootauth=0 amfi_get_out_of_my_way=1 lp-sip0=2050 droidvm-display-hz=60 droidvm-timebase-hz=24000000 ca-free-wakeup=1 ca-triple-buffer=1 x1-panic-wait=25 k27-deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/ospredictiond,/usr/libexec/dasd x1-scale=1 x1-iomfb-hwscale=2 x1-native-metal=1 x1-fb-bgra=1 x1-gpu-irq=1 x1-gpu-dcvs=1 x1-gpu-preempt=3 x1-gpu-actlr=0x303 x1-gpu-va-gib=7 x1-gpu-anim-opp=8 x1-gpu-dcvs-min=2 x1-gpu-dcvs-swap-opp=6 x1-dpu-irq=1 x1-dpu-flip=2 x1-hid-irq=2 snap_i2c_fnkeys=1 x1-cpufreq=3 x1-batt=1 x1-backlight=1 x1-lid=1 x1-bt=4 x1-bt-scan=1 x1-bt-coex=0 x1-qrtr-probe=1 x1-adsp-pas=2 x1-audio=3 x1-memlat=1 x1-wifi=1 x1-wifi-debug=1 x1-wifi-irq=0 x1-vtpv=0"
 enabled = true
