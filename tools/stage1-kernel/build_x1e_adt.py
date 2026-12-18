@@ -1,13 +1,20 @@
 #!/usr/bin/env python3
-"""Generate a minimal Apple Device Tree (ADT) for Lenovo Yoga Slim 7x (X1E80100).
+"""Generate a minimal Apple Device Tree (ADT) for supported Snapdragon X laptops.
 
 ADT binary encoding and CHRP NVRAM proxy structure follow UniXNU
 (`refs/UniXNU_UniXNU/scripts/unixnu/devicetree.py`, BSD-2-Clause-Patent).
-Hardware values come from on-device Stage 0 measurements on Yoga Slim 7x:
-  - 12x Oryon CPUs across 3 clusters (MPIDR Aff2 = 0..2), 19.2 MHz CNTVCT
-  - GICv3: GICD 0x17000000 (64 KiB), GICR 0x17080000 (3 MiB), stride 0x40000
-  - PSCI method: smc
-  - Contiguous ConventionalMemory window: 0x880000000 .. 0x1000000000 (30 GiB)
+Hardware values come from on-device Stage 0 measurements:
+  - lenovo-83ed (default, Lenovo Yoga Slim 7x, X1E80100):
+      * 12x Oryon CPUs across 3 clusters (MPIDR Aff2 = 0..2), 19.2 MHz CNTVCT
+      * Contiguous ConventionalMemory window: 0x880000000 .. 0x1000000000 (30 GiB)
+      * I2C-HID: ITE kbd (I2C1 0x3A), Synaptics tpd (I2C1 0x2C), Goodix ts (I2C9 0x14)
+      * Bluetooth: WCN7850 @ 3.2 Mbps
+  - asus-x1407qa (ASUS Vivobook 14 X1407QA, Snapdragon X X1-26-100 / Purwa):
+      * 8x Oryon CPUs across 2 clusters (MPIDR Aff2 = 0..1), 19.2 MHz CNTVCT
+      * Contiguous ConventionalMemory window: 0x880000000 .. 0xc00000000 (14 GiB)
+      * I2C-HID: ASUS kbd (I2C5 0x3A, GPIO 67), PixArt tpd (I2C1 0x15, GPIO 3), no touchscreen
+      * Bluetooth: WCN6855 on UART14 (0x00A98000) @ 3.0 Mbps
+  - Shared platform: GICv3 GICD 0x17000000 (64 KiB), GICR 0x17080000 (3 MiB), stride 0x40000; PSCI smc
 """
 import argparse
 import os
@@ -60,10 +67,12 @@ def _load_machine_env() -> dict:
     return values
 
 
-def machine_identity() -> dict:
+def machine_identity(stage1_readonly: bool = False) -> dict:
     env = _load_machine_env()
-    missing = [k for k in ("X1E_SERIAL", "X1E_MLB", "X1E_ECID", "X1E_MAC_PREFIX", "X1E_ROOT_UUID", "X1E_BOOT_UUID")
-               if not env.get(k)]
+    required = ["X1E_SERIAL", "X1E_MLB", "X1E_ECID", "X1E_MAC_PREFIX"]
+    if not stage1_readonly:
+        required.extend(["X1E_ROOT_UUID", "X1E_BOOT_UUID"])
+    missing = [k for k in required if not env.get(k)]
     if missing:
         raise SystemExit("config/machine.env is missing " + ", ".join(missing) +
                          " (run tools/gen-identity.py and tools/detect-disk-layout.py, see docs/*/install.md)")
@@ -75,12 +84,15 @@ def machine_identity() -> dict:
         "mlb": env["X1E_MLB"],
         "ecid": int(env["X1E_ECID"], 16),
         "mac_prefix": mac,
-        "root_uuid": env["X1E_ROOT_UUID"].upper(),
-        "boot_uuid": env["X1E_BOOT_UUID"].upper(),
+        "root_uuid": env.get("X1E_ROOT_UUID", "").upper(),
+        "boot_uuid": env.get("X1E_BOOT_UUID", "").upper(),
     }
     for key in ("root_uuid", "boot_uuid"):
-        if not _UUID_RE.match(out[key]):
-            raise SystemExit(f"X1E_{key.upper()} is not a UUID: {out[key]}")
+        if out[key]:
+            if not _UUID_RE.match(out[key]):
+                raise SystemExit(f"X1E_{key.upper()} is not a UUID: {out[key]}")
+        elif not stage1_readonly:
+            raise SystemExit(f"X1E_{key.upper()} is missing")
     return out
 
 
@@ -135,16 +147,113 @@ IDENTITIES = {
 }
 
 
+BOARDS = {
+    "lenovo-83ed": {
+        "dram_base": 0x880000000,
+        "dram_size": 0x780000000,
+        "dram_type": "LPDDR5X",
+        "dram_vendor": "Samsung",
+        "max_window_gib": 30,
+        "mpidrs": [
+            0x00000, 0x00100, 0x00200, 0x00300,
+            0x10000, 0x10100, 0x10200, 0x10300,
+            0x20000, 0x20100, 0x20200, 0x20300,
+        ],
+        "board_compat": b"lenovo,yoga-slim7x",
+        "soc_compat": b"qcom,x1e80100",
+        "bt_compat": "qcom,wcn7850-bt",
+        "bt_speed": 3200000,
+        "bt_uart_phys": None,
+        # Yoga Slim 7x I2C1 @ 0x00B80000 (shared by ITE keyboard 0x3A and Synaptics touchpad 0x2C)
+        # and Goodix 27C6:0123 touchscreen on I2C9 @ 0x00A80000 (addr 0x14, TLMM GPIO 51).
+        "i2c_hid": [
+            {
+                "node": "i2c-hid-kbd",
+                "geni_phys": 0x00B80000,
+                "gpio_phys": 0x0F143000,
+                "address": 0x3A,
+                "desc_reg": 0x01,
+                "vid_pid": (0x048D, 0x8987),
+                "product": "Yoga Slim 7x Keyboard",
+            },
+            {
+                "node": "i2c-hid-tpd",
+                "geni_phys": 0x00B80000,
+                "gpio_phys": 0x0F103000,
+                "address": 0x2C,
+                "desc_reg": 0x20,
+                "vid_pid": None,
+                "product": "Yoga Slim 7x Touchpad",
+            },
+            {
+                "node": "i2c-hid-ts",
+                "geni_phys": 0x00A80000,
+                "gpio_phys": 0x0F133000,
+                "address": 0x14,
+                "desc_reg": 0x01,
+                "vid_pid": None,
+                "product": "Yoga Slim 7x Touchscreen",
+            },
+        ],
+    },
+    "asus-x1407qa": {
+        "dram_base": 0x880000000,
+        "dram_size": 0x380000000,
+        "dram_type": "LPDDR5X",
+        "dram_vendor": "Unknown",
+        "max_window_gib": 14,
+        "mpidrs": [
+            0x00000, 0x00100, 0x00200, 0x00300,
+            0x10000, 0x10100, 0x10200, 0x10300,
+        ],
+        "board_compat": b"asus,vivobook-14-x1407qa",
+        "soc_compat": b"qcom,x1p42100",
+        "bt_compat": "qcom,wcn6855-bt",
+        "bt_speed": 3000000,
+        "bt_uart_phys": 0x00A98000,
+        # ASUS Vivobook 14 X1407QA (measured from live DT):
+        #   Keyboard: I2C5 @ 0x00B94000, addr 0x3A, desc 0x01, TLMM GPIO 67 -> 0x0F143000, VID:PID 0B05:4543
+        #   Touchpad: I2C1 @ 0x00B80000, addr 0x15, desc 0x01, TLMM GPIO  3 -> 0x0F103000, VID:PID 093A:3020
+        #   No touchscreen.
+        "i2c_hid": [
+            {
+                "node": "i2c-hid-kbd",
+                "geni_phys": 0x00B94000,
+                "gpio_phys": 0x0F143000,
+                "address": 0x3A,
+                "desc_reg": 0x01,
+                "vid_pid": (0x0B05, 0x4543),
+                "product": "ASUS I2C Keyboard",
+            },
+            {
+                "node": "i2c-hid-tpd",
+                "geni_phys": 0x00B80000,
+                "gpio_phys": 0x0F103000,
+                "address": 0x15,
+                "desc_reg": 0x01,
+                "vid_pid": (0x093A, 0x3020),
+                "product": "PixArt Precision Touchpad",
+            },
+        ],
+    },
+}
+
+
 def build_adt(window_gib: int = 4, for_kc: bool = False, lp_sip0: int = 0, include_ramdisk: bool = True, include_addon: bool = False,
-              display_gamut: str = "", ecore_count: int = 4, identity: str = "Mac17,9", root_model: str = "") -> bytes:
+              display_gamut: str = "", ecore_count: int = 4, identity: str = "Mac17,9", root_model: str = "",
+              board: str = "lenovo-83ed", no_i2c_hid: bool = False, stage1_readonly: bool = False) -> bytes:
+    if board not in BOARDS:
+        raise ValueError(f"Unsupported board: {board} (expected one of {', '.join(sorted(BOARDS))})")
+    bcfg = BOARDS[board]
     ident = IDENTITIES[identity]
-    if not (1 <= window_gib <= 30) or (window_gib * 1024) % 2 != 0:
-        raise ValueError("DarwinBoot window must be 1..30 GiB")
+    max_window_gib = bcfg["max_window_gib"]
+    if not (1 <= window_gib <= max_window_gib) or (window_gib * 1024) % 2 != 0:
+        raise ValueError(f"DarwinBoot window must be 1..{max_window_gib} GiB for board {board}")
     window_bytes = window_gib * 1024 * 1024 * 1024
 
     # Per-machine identity (serial / MLB / ECID / MACs) comes from config/machine.env, generated by
     # tools/gen-identity.py. Every install must use its own values; nothing is hard-coded here.
-    mid = machine_identity()
+    mid = machine_identity(stage1_readonly=stage1_readonly)
     serial_number = mid["serial"]
     mlb_serial = mid["mlb"]
     ecid = mid["ecid"]
@@ -155,10 +264,10 @@ def build_adt(window_gib: int = 4, for_kc: bool = False, lp_sip0: int = 0, inclu
 
     chosen_props = [
         ("random-seed", os.urandom(256)),
-        ("dram-base", u64(0x880000000)),
-        ("dram-size", u64(0x780000000)),
-        ("dram-type", cstr("LPDDR5X")),
-        ("dram-vendor", cstr("Samsung")),
+        ("dram-base", u64(bcfg["dram_base"])),
+        ("dram-size", u64(bcfg["dram_size"])),
+        ("dram-type", cstr(bcfg["dram_type"])),
+        ("dram-vendor", cstr(bcfg["dram_vendor"])),
         ("darwinboot-memory-size", u64(window_bytes)),
         ("darwinboot-memory-outside", bytes(16 * 16)),
         *empty_nvram_proxy(),
@@ -192,17 +301,22 @@ def build_adt(window_gib: int = 4, for_kc: bool = False, lp_sip0: int = 0, inclu
         chosen_props.append(("boot-manifest-hash", bytes(48)))
         # Stage 2.2b: APFS root volume matching + preboot UUID + minimal SysCfg v2 ('SCfg')
         # Note: explicit rd=md0 boot-arg still overrides root-matching for Stage 1.3/2.2a RAMDisk entries.
+        # In --stage1-readonly mode (before APFS partitions exist), omit root/boot UUIDs if not provided.
         root_uuid = mid["root_uuid"]   # APFS System volume ("Macintosh HD") UUID
         boot_uuid = mid["boot_uuid"]   # APFS Volume Group / Data volume UUID (Preboot/<uuid>)
-        root_matching = (
-            "<dict><key>IOProviderClass</key><string>IOMedia</string>"
-            "<key>IOPropertyMatch</key><dict><key>UUID</key>"
-            f"<string>{root_uuid}</string></dict></dict>"
-        )
+        if root_uuid:
+            root_matching = (
+                "<dict><key>IOProviderClass</key><string>IOMedia</string>"
+                "<key>IOPropertyMatch</key><dict><key>UUID</key>"
+                f"<string>{root_uuid}</string></dict></dict>"
+            )
+            chosen_props.append(("root-matching", cstr(root_matching)))
+        if boot_uuid:
+            chosen_props.extend([
+                ("boot-uuid", cstr(boot_uuid)),
+                ("apfs-preboot-uuid", cstr(boot_uuid)),
+            ])
         chosen_props.extend([
-            ("root-matching", cstr(root_matching)),
-            ("boot-uuid", cstr(boot_uuid)),
-            ("apfs-preboot-uuid", cstr(boot_uuid)),
             ("syscfg-v2-data", b"\xff" * 24),
             ("firmware-version", cstr("iBoot-13822.61.12")),
             ("system-firmware-version", cstr("iBoot-13822.61.12")),
@@ -227,11 +341,7 @@ def build_adt(window_gib: int = 4, for_kc: bool = False, lp_sip0: int = 0, inclu
         children=[adt_node("memory-map", properties=memmap_props), adt_node("manifest-properties"), asmb_node],
     )
 
-    mpidrs = [
-        0x00000, 0x00100, 0x00200, 0x00300,
-        0x10000, 0x10100, 0x10200, 0x10300,
-        0x20000, 0x20100, 0x20200, 0x20300,
-    ]
+    mpidrs = bcfg["mpidrs"]
     cpu_children = []
     # XNU's AMP scheduler (sched_amp) routes QOS_CLASS_UTILITY and QOS_CLASS_BACKGROUND
     # exclusively to E-cores via sched_amp_qos_max_parallelism() -> ecore_set->cpu_set_count.
@@ -285,70 +395,40 @@ def build_adt(window_gib: int = 4, for_kc: bool = False, lp_sip0: int = 0, inclu
             ("compatible", cstr("paravirtualizedgraphics,gpu")),
         ],
     )
-    # Yoga Slim 7x I2C1 @ 0x00B80000 (shared by ITE keyboard 0x3A and Synaptics touchpad 0x2C)
-    # TLMM @ 0x0F100000 (stride 0x1000 per GPIO, GPIO_IN_OUT at +0x4, active-low):
-    #   Keyboard ECKB:  addr 0x3A, desc reg 0x01, VID:PID 048D:8987, TLMM GPIO 67 -> 0x0F143000
-    #   Touchpad TCPD:  addr 0x2C, desc reg 0x20, VID:PID 06CB:CF00, TLMM GPIO  3 -> 0x0F103000
     # NOTE: Keep /arm-io ranges as a single 24-byte entry (ArmCpu requires ranges->getLength() == 24),
     # and pass physical MMIO addresses via snapintosh,geni-phys / snapintosh,gpio-phys.
-    kbd_node = adt_node(
-        "i2c-hid-kbd",
-        properties=[
-            ("compatible", cstr("snapintosh,geni-i2c-hid")),
-            ("snapintosh,geni-phys", u64(0x00B80000)),
-            ("snapintosh,gpio-phys", u64(0x0F143000)),
-            ("snapintosh,hid-address", u32(0x3A)),
-            ("snapintosh,hid-descriptor-reg", u32(0x01)),
-            ("snapintosh,hid-vendor-product", struct.pack("<II", 0x048D, 0x8987)),
-            ("snapintosh,bus-hz", u32(400000)),
-            ("snapintosh,poll-us", u32(8000)),
-            ("snapintosh,irq-policy", u32(1)),
-            ("snapintosh,attention", struct.pack("<II", 0x4, 1)),
-            ("snapintosh,hid-product", cstr("Yoga Slim 7x Keyboard")),
-        ],
-    )
-    tpd_node = adt_node(
-        "i2c-hid-tpd",
-        properties=[
-            ("compatible", cstr("snapintosh,geni-i2c-hid")),
-            ("snapintosh,geni-phys", u64(0x00B80000)),
-            ("snapintosh,gpio-phys", u64(0x0F103000)),
-            ("snapintosh,hid-address", u32(0x2C)),
-            ("snapintosh,hid-descriptor-reg", u32(0x20)),
-            ("snapintosh,bus-hz", u32(400000)),
-            ("snapintosh,poll-us", u32(8000)),
-            ("snapintosh,irq-policy", u32(1)),
-            ("snapintosh,attention", struct.pack("<II", 0x4, 1)),
-            ("snapintosh,hid-product", cstr("Yoga Slim 7x Touchpad")),
-        ],
-    )
-    # Yoga Slim 7x Goodix 27C6:0123 Touchscreen on I2C9 @ 0x00A80000, addr 0x14, desc reg 0x01, TLMM GPIO 51 -> 0x0F133000
-    ts_node = adt_node(
-        "i2c-hid-ts",
-        properties=[
-            ("compatible", cstr("snapintosh,geni-i2c-hid")),
-            ("snapintosh,geni-phys", u64(0x00A80000)),
-            ("snapintosh,gpio-phys", u64(0x0F133000)),
-            ("snapintosh,hid-address", u32(0x14)),
-            ("snapintosh,hid-descriptor-reg", u32(0x01)),
-            ("snapintosh,bus-hz", u32(400000)),
-            ("snapintosh,poll-us", u32(8000)),
-            ("snapintosh,irq-policy", u32(1)),
-            ("snapintosh,attention", struct.pack("<II", 0x4, 1)),
-            ("snapintosh,hid-product", cstr("Yoga Slim 7x Touchscreen")),
-        ],
-    )
-    bt_node = adt_node(
-        "bluetooth",
-        properties=[
-            ("device_type", cstr("bluetooth")),
-            ("compatible", cstr("qcom,wcn7850-bt")),
-            ("transport-encoding", u32(1)),
-            ("transport-speed", u32(3200000)),
-            ("local-mac-address", bt_mac),
-        ],
-    )
-    devices = [intc_node, gpu_node, kbd_node, tpd_node, ts_node, bt_node]
+    i2c_hid_nodes = []
+    if not no_i2c_hid:
+        for dev in bcfg["i2c_hid"]:
+            props = [
+                ("compatible", cstr("snapintosh,geni-i2c-hid")),
+                ("snapintosh,geni-phys", u64(dev["geni_phys"])),
+                ("snapintosh,gpio-phys", u64(dev["gpio_phys"])),
+                ("snapintosh,hid-address", u32(dev["address"])),
+                ("snapintosh,hid-descriptor-reg", u32(dev["desc_reg"])),
+            ]
+            if dev["vid_pid"] is not None:
+                props.append(("snapintosh,hid-vendor-product", struct.pack("<II", *dev["vid_pid"])))
+            props.extend([
+                ("snapintosh,bus-hz", u32(400000)),
+                ("snapintosh,poll-us", u32(8000)),
+                ("snapintosh,irq-policy", u32(1)),
+                ("snapintosh,attention", struct.pack("<II", 0x4, 1)),
+                ("snapintosh,hid-product", cstr(dev["product"])),
+            ])
+            i2c_hid_nodes.append(adt_node(dev["node"], properties=props))
+
+    bt_props = [
+        ("device_type", cstr("bluetooth")),
+        ("compatible", cstr(bcfg["bt_compat"])),
+        ("transport-encoding", u32(1)),
+        ("transport-speed", u32(bcfg["bt_speed"])),
+    ]
+    if bcfg["bt_uart_phys"] is not None:
+        bt_props.append(("qcom,uart-phys", u64(bcfg["bt_uart_phys"])))
+    bt_props.append(("local-mac-address", bt_mac))
+    bt_node = adt_node("bluetooth", properties=bt_props)
+    devices = [intc_node, gpu_node, *i2c_hid_nodes, bt_node]
     if os.environ.get("X1E_KC_PROFILE") in ("26C60", "26C60-control"):
         devices.append(adt_node(
             "ane",
@@ -422,13 +502,13 @@ def build_adt(window_gib: int = 4, for_kc: bool = False, lp_sip0: int = 0, inclu
     product_node = adt_node("product", properties=product_props)
 
     effective_root_model = root_model if root_model else ident.get("root_model", identity)
-    root_compat = b"lenovo,yoga-slim7x\0" + identity.encode() + b"\0qcom,x1e80100\0"
+    root_compat = bcfg["board_compat"] + b"\0" + identity.encode() + b"\0" + bcfg["soc_compat"] + b"\0"
     if "target_sub_type" in ident:
         # 将 target_sub_type (如 K114cAP) 放到 compatible[0] 使 hw.target 与 HWModelStr 匹配真机分支；切勿放入 AppleARM。
         root_compat = ident["target_sub_type"].encode() + b"\0" + identity.encode() + b"\0"
         if effective_root_model != identity:
             root_compat += effective_root_model.encode() + b"\0"
-        root_compat += b"lenovo,yoga-slim7x\0qcom,x1e80100\0"
+        root_compat += bcfg["board_compat"] + b"\0" + bcfg["soc_compat"] + b"\0"
     target_props = ([("target-type", cstr(ident["target_type"])), ("target-sub-type", cstr(ident["target_sub_type"]))]
                     if "target_type" in ident else [])
     return adt_node(
@@ -461,6 +541,9 @@ def build_adt(window_gib: int = 4, for_kc: bool = False, lp_sip0: int = 0, inclu
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--board", default="lenovo-83ed", choices=sorted(BOARDS), help="Target board profile (default lenovo-83ed)")
+    parser.add_argument("--no-i2c-hid", action="store_true", help="Omit all I2C-HID child nodes from /arm-io (Stage-1 safe bring-up)")
+    parser.add_argument("--stage1-readonly", action="store_true", help="Allow generating a Stage-1 read-only ADT without APFS root/boot UUIDs")
     parser.add_argument("--window-gib", type=int, default=4)
     parser.add_argument("--for-kc", action="store_true", help="Include boot-manifest-hash, TrustCache and RAMDisk placeholders")
     parser.add_argument("--no-ramdisk", action="store_true", help="Omit /chosen/memory-map/RAMDisk (required for real APFS libignition boot)")
@@ -469,7 +552,7 @@ def main():
     parser.add_argument("--display-gamut", default="", help='/product artwork-display-gamut, e.g. "sRGB" (empty: omit)')
     parser.add_argument("--identity", default="Mac17,9", choices=sorted(IDENTITIES), help="Model identity (default Mac17,9 = 14-inch M5 Pro)")
     parser.add_argument("--root-model", default="", help="Override root device-tree 'model' property (default: identity preset)")
-    parser.add_argument("--ecore-count", type=int, default=4, help="Number of trailing CPUs marked cluster-type 'E' for sched_amp (default 4 = 8P+4E)")
+    parser.add_argument("--ecore-count", type=int, default=4, help="Number of trailing CPUs marked cluster-type 'E' for sched_amp (default 4)")
     parser.add_argument(
         "--output",
         type=Path,
@@ -478,10 +561,11 @@ def main():
     args = parser.parse_args()
     lp_sip0 = args.lp_sip0 if args.lp_sip0 is not None else (0x2 if args.for_kc else 0x0)
     adt_bytes = build_adt(args.window_gib, for_kc=args.for_kc, lp_sip0=lp_sip0, include_ramdisk=not args.no_ramdisk, include_addon=args.addon,
-                          display_gamut=args.display_gamut, ecore_count=args.ecore_count, identity=args.identity, root_model=args.root_model)
+                          display_gamut=args.display_gamut, ecore_count=args.ecore_count, identity=args.identity, root_model=args.root_model,
+                          board=args.board, no_i2c_hid=args.no_i2c_hid, stage1_readonly=args.stage1_readonly)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_bytes(adt_bytes)
-    print(f"Built ADT: {args.output} ({len(adt_bytes)} bytes, window={args.window_gib} GiB, for_kc={args.for_kc}, lp_sip0={lp_sip0:#x}, ecores={args.ecore_count}, identity={args.identity})")
+    print(f"Built ADT: {args.output} ({len(adt_bytes)} bytes, board={args.board}, window={args.window_gib} GiB, for_kc={args.for_kc}, lp_sip0={lp_sip0:#x}, ecores={args.ecore_count}, identity={args.identity}, no_i2c_hid={args.no_i2c_hid}, stage1_readonly={args.stage1_readonly})")
 
 
 if __name__ == "__main__":

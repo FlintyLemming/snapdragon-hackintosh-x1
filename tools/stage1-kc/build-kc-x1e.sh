@@ -12,16 +12,47 @@ DVM="${DVM_DIR:-$HOME/Documents/Github/xnulinux-dvm}"
 source "$ROOT/tools/stage1-kernel/x1e-profile.sh"
 export PYTHONDONTWRITEBYTECODE=1
 
+X1E_BOARD="${X1E_BOARD:-lenovo-83ed}"
+case "$X1E_BOARD" in
+  lenovo-83ed|asus-x1407qa) ;;
+  *) echo "ERROR: unsupported X1E_BOARD='$X1E_BOARD' (expected lenovo-83ed or asus-x1407qa)" >&2; exit 1 ;;
+esac
+export X1E_BOARD
+
+X1E_WINDOW_GIB="${X1E_WINDOW_GIB:-8}"
+X1E_NO_I2C_HID="${X1E_NO_I2C_HID:-0}"
+X1E_NVME_READONLY="${X1E_NVME_READONLY:-0}"
+export X1E_WINDOW_GIB X1E_NO_I2C_HID X1E_NVME_READONLY
+
+if [ "$X1E_BOARD" = "asus-x1407qa" ]; then
+  # WCN6855 cannot use the Ath12kWifi WCN7850 addon; default WIFI_ADDON=0 unless explicitly overridden.
+  WIFI_ADDON="${WIFI_ADDON:-0}"
+else
+  WIFI_ADDON="${WIFI_ADDON:-1}"
+fi
+export WIFI_ADDON
+
 # 每台机器自己的序列号、MAC 前缀与磁盘布局（tools/gen-identity.py + tools/detect-disk-layout.py 生成）
 MACHINE_ENV="${X1E_MACHINE_ENV:-$ROOT/config/machine.env}"
 [ -f "$MACHINE_ENV" ] || { echo "ERROR: missing $MACHINE_ENV (cp config/machine.env.example config/machine.env, then run tools/gen-identity.py and tools/detect-disk-layout.py)" >&2; exit 1; }
 set -a; source "$MACHINE_ENV"; set +a
-for v in X1E_SERIAL X1E_MLB X1E_ECID X1E_MAC_PREFIX X1E_ROOT_UUID X1E_BOOT_UUID X1E_APFS_CONTAINER_UUID \
-         X1E_NVME_SAFE_FIRST X1E_NVME_SAFE_LAST X1E_NVME_LOG_RING_LBA; do
+REQUIRED_ENV=(X1E_SERIAL X1E_MLB X1E_ECID X1E_MAC_PREFIX)
+if [ "$X1E_NVME_READONLY" != "1" ]; then
+  REQUIRED_ENV+=(X1E_ROOT_UUID X1E_BOOT_UUID X1E_APFS_CONTAINER_UUID \
+                 X1E_NVME_SAFE_FIRST X1E_NVME_SAFE_LAST X1E_NVME_LOG_RING_LBA)
+fi
+for v in "${REQUIRED_ENV[@]}"; do
   [ -n "${!v:-}" ] || { echo "ERROR: $v is empty in $MACHINE_ENV" >&2; exit 1; }
 done
 LAA_PREFIX="$(echo "$X1E_MAC_PREFIX" | awk -F: '{printf "0x%s,0x%s,0x%s,0x%s", $1, $2, $3, $4}')"
-export X1E_KEXT_DEFINES="-DX1E_LAA_PREFIX=$LAA_PREFIX -DX1E_NVME_SAFE_FIRST=${X1E_NVME_SAFE_FIRST}ULL -DX1E_NVME_SAFE_LAST=${X1E_NVME_SAFE_LAST}ULL -DX1E_NVME_LOG_RING_LBA=${X1E_NVME_LOG_RING_LBA}ULL -DX1E_APFS_CONTAINER_UUID='\"${X1E_APFS_CONTAINER_UUID}\"'"
+KEXT_DEFINES="-DX1E_LAA_PREFIX=$LAA_PREFIX"
+if [ "$X1E_NVME_READONLY" != "1" ]; then
+  KEXT_DEFINES="$KEXT_DEFINES -DX1E_NVME_SAFE_FIRST=${X1E_NVME_SAFE_FIRST}ULL -DX1E_NVME_SAFE_LAST=${X1E_NVME_SAFE_LAST}ULL -DX1E_NVME_LOG_RING_LBA=${X1E_NVME_LOG_RING_LBA}ULL -DX1E_APFS_CONTAINER_UUID='\"${X1E_APFS_CONTAINER_UUID}\"'"
+fi
+if [ "$X1E_BOARD" = "asus-x1407qa" ]; then
+  KEXT_DEFINES="$KEXT_DEFINES -DX1E_BOARD_ASUS_X1407QA=1"
+fi
+export X1E_KEXT_DEFINES="$KEXT_DEFINES"
 
 if grep -q '^xnu ' /proc/modules 2>/dev/null; then
   echo "ERROR: hosted xnu.ko is currently running; refusing heavy KC build." >&2
@@ -297,9 +328,13 @@ compile_obj(standin_src, standin_obj)
     "personalities": {}
 }, indent=2) + "\n")
 
-# stage 2.2a: read-only NVMe IOBlockStorageDevice (adopts SN740 after ExitBootServices, publishes /dev/disk0)
+# stage 2.2a: read-only NVMe IOBlockStorageDevice (adopts SN740/PC711 after ExitBootServices, publishes /dev/disk0)
 nvme_obj = nvme_out / "X1ENVMeBlock.o"
-compile_obj(nvme_src, nvme_obj)
+nvme_flags = []
+if os.environ.get("X1E_NVME_READONLY") == "1":
+    nvme_flags.append("-DX1E_NVME_READONLY=1")
+    nvme_flags.append(f'-DX1E_APFS_CONTAINER_UUID="{os.environ.get("X1E_APFS_CONTAINER_UUID", "")}"')
+compile_obj(nvme_src, nvme_obj, extra_flags=nvme_flags)
 (nvme_out / "objects.json").write_text(json.dumps([str(nvme_obj)], indent=2) + "\n")
 (nvme_out / "X1ENVMeBlock.json").write_text(json.dumps({
     "name": "X1ENVMeBlock",
@@ -695,29 +730,40 @@ gpu_cp_src = gpu_probe_dir / "X1EAdrenoCp.cpp"
 gpu_cp_obj = gpu_probe_out / "X1EAdrenoCp.o"
 gpu_svc_src = gpu_probe_dir / "X1EAdrenoService.cpp"
 gpu_svc_obj = gpu_probe_out / "X1EAdrenoService.o"
-gpu_fw_c = gpu_probe_out / "gen70500_fw_blobs.c"
-gpu_fw_obj = gpu_probe_out / "gen70500_fw_blobs.o"
+board = os.environ.get("X1E_BOARD", "lenovo-83ed")
+gpu_fw_c = gpu_probe_out / f"gpu_fw_blobs_{board}.c"
+gpu_fw_obj = gpu_probe_out / f"gpu_fw_blobs_{board}.o"
 
-# Generate build-time firmware blobs from local /lib/firmware (never committed to git)
-fw_specs = [
-    ("x1e_gmu_fw", Path("/lib/firmware/qcom/gen70500_gmu.bin")),
-    ("x1e_sqe_fw", Path("/lib/firmware/qcom/gen70500_sqe.fw")),
-    ("x1e_zap_fw", Path("/lib/firmware/qcom/x1e80100/LENOVO/83ED/qcdxkmsuc8380.mbn")),
-]
-if not gpu_fw_c.exists():
-    parts = ["#include <stdint.h>\n"]
-    for sym, fpath in fw_specs:
-        raw = fpath.read_bytes() if fpath.is_file() else b""
-        parts.append(f"const uint32_t {sym}_size = {len(raw)}u;\n")
-        parts.append(f"const uint8_t {sym}[] = {{\n")
-        if raw:
-            for i in range(0, len(raw), 16):
-                chunk = raw[i:i+16]
-                parts.append("  " + ",".join(f"0x{b:02x}" for b in chunk) + ",\n")
-        else:
-            parts.append("  0x00\n")
-        parts.append("};\n")
-    gpu_fw_c.write_text("".join(parts))
+# Generate build-time firmware blobs from local /lib/firmware (never committed to git).
+# Keyed by X1E_BOARD so switching boards never reuses stale blobs, and emitting 0-byte stubs
+# on asus-x1407qa so LENOVO/83ED ZAP firmware is never accidentally embedded into Purwa builds.
+if board == "lenovo-83ed":
+    fw_specs = [
+        ("x1e_gmu_fw", Path("/lib/firmware/qcom/gen70500_gmu.bin")),
+        ("x1e_sqe_fw", Path("/lib/firmware/qcom/gen70500_sqe.fw")),
+        ("x1e_zap_fw", Path("/lib/firmware/qcom/x1e80100/LENOVO/83ED/qcdxkmsuc8380.mbn")),
+    ]
+else:
+    fw_specs = [
+        ("x1e_gmu_fw", None),
+        ("x1e_sqe_fw", None),
+        ("x1e_zap_fw", None),
+    ]
+parts = [f"/* Generated for X1E_BOARD={board} */\n#include <stdint.h>\n"]
+for sym, fpath in fw_specs:
+    raw = fpath.read_bytes() if (fpath is not None and fpath.is_file()) else b""
+    parts.append(f"const uint32_t {sym}_size = {len(raw)}u;\n")
+    parts.append(f"const uint8_t {sym}[] = {{\n")
+    if raw:
+        for i in range(0, len(raw), 16):
+            chunk = raw[i:i+16]
+            parts.append("  " + ",".join(f"0x{b:02x}" for b in chunk) + ",\n")
+    else:
+        parts.append("  0x00\n")
+    parts.append("};\n")
+gpu_fw_text = "".join(parts)
+if not gpu_fw_c.exists() or gpu_fw_c.read_text() != gpu_fw_text:
+    gpu_fw_c.write_text(gpu_fw_text)
 
 compile_obj(gpu_probe_src, gpu_probe_obj, extra_flags=[f"-I{gpu_probe_dir}"])
 compile_obj(gpu_gmu_src, gpu_gmu_obj, extra_flags=[f"-I{gpu_probe_dir}"])
@@ -1004,15 +1050,21 @@ ls -lh "$KC_OUT"
 
 # Stage 5 W4: WCN7850 firmware travels as the DarwinBoot addon (<kernel>.gpuaddon + /chosen/memory-map/GpuAddon).
 # The .gpuaddon must be deployed next to the KC whenever the ADT has the placeholder (WIFI_ADDON=0 builds neither).
-ADT_ADDON=()
+ADT_EXTRA=(--board "$X1E_BOARD")
+if [ "$X1E_NO_I2C_HID" = "1" ]; then
+  ADT_EXTRA+=(--no-i2c-hid)
+fi
+if [ "$X1E_NVME_READONLY" = "1" ]; then
+  ADT_EXTRA+=(--stage1-readonly)
+fi
 rm -f "$OUT_EFI/kc-x1e${KCONF_SUFFIX}.macho.gpuaddon"
-if [ "${WIFI_ADDON:-1}" = "1" ]; then
+if [ "$WIFI_ADDON" = "1" ]; then
   # W5: wpa_supplicant + launchd job + install script ride in the addon (served by X1EWifi as sysctl debug.x1e_wifi_*)
   bash "$ROOT/tools/stage5-wifi/build-supplicant-macos.sh" > "$WORK/supplicant-build.log" 2>&1 || { cat "$WORK/supplicant-build.log"; exit 1; }
   python3 -I "$ROOT/tools/stage5-wifi/make-wifi-addon.py" "$OUT_EFI/kc-x1e${KCONF_SUFFIX}.macho.gpuaddon"
-  ADT_ADDON=(--addon)
+  ADT_EXTRA+=(--addon)
 fi
-python3 "$ROOT/tools/stage1-kernel/build_x1e_adt.py" --for-kc --no-ramdisk --window-gib 8 --lp-sip0 0x802 --identity "${X1E_ADT_IDENTITY:-Mac17,11}" "${ADT_ADDON[@]}" --output "$OUT_EFI/kc-x1e${KCONF_SUFFIX}.macho.adt"
+python3 "$ROOT/tools/stage1-kernel/build_x1e_adt.py" --for-kc --no-ramdisk --window-gib "$X1E_WINDOW_GIB" --lp-sip0 0x802 --identity "${X1E_ADT_IDENTITY:-Mac17,11}" "${ADT_EXTRA[@]}" --output "$OUT_EFI/kc-x1e${KCONF_SUFFIX}.macho.adt"
 llvm-nm -n --defined-only "$KC_KERNEL" > "$WORK/kc-x1e${KCONF_SUFFIX}.nm"
 if [[ "$DARWIN_VERSION" == 27.3.0 ]]; then
   verify_args=(--apple-kc "$KC27_BIN")

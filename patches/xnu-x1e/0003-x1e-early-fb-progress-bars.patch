@@ -2,14 +2,15 @@ diff --git c/osfmk/arm/arm_init.c w/osfmk/arm/arm_init.c
 index 79dc5d2..df6bca4 100644
 --- c/osfmk/arm/arm_init.c
 +++ w/osfmk/arm/arm_init.c
-@@ -349,6 +349,140 @@ arm_auxkc_init(void *mh, void *base)
+@@ -349,6 +349,141 @@ arm_auxkc_init(void *mh, void *base)
   *		Function:		Runs on the boot CPU, once, on entry from iBoot.
   */
  
 +#if defined(BCM2837)
 +extern vm_offset_t ml_io_map_wcomb(vm_offset_t phys_addr, vm_size_t size);
++uint64_t x1e_fb_size = 0;
 +static volatile uint32_t *x1e_early_fb_va = NULL;
-+static uint64_t x1e_fb_pa = 0;
++uint64_t x1e_fb_pa = 0;
 +static uint32_t x1e_fb_stride_px = 0;
 +static volatile bool x1e_vm_done = false;
 +static volatile bool x1e_console_ready = false;
@@ -143,13 +144,19 @@ index 79dc5d2..df6bca4 100644
  __startup_func
  void
  arm_init(
-@@ -362,13 +496,24 @@ arm_init(
+@@ -362,13 +497,30 @@ arm_init(
  	unsigned int dt_entry_size = 0;
  
  	port_crumb = 100;
 +#if defined(BCM2837)
 +	if (args != NULL && args->Video.v_baseAddr != 0 && args->Video.v_rowBytes != 0) {
 +		x1e_fb_pa = args->Video.v_baseAddr & ~3UL;
++		uint64_t fb_bytes = (uint64_t)args->Video.v_rowBytes * (uint64_t)args->Video.v_height;
++		fb_bytes = (fb_bytes + (uint64_t)PAGE_MASK) & ~((uint64_t)PAGE_MASK);
++		if (x1e_fb_pa == 0xe4800000ULL && fb_bytes < 0x2400000ULL) {
++			fb_bytes = 0x2400000ULL;
++		}
++		x1e_fb_size = fb_bytes;
 +		x1e_fb_stride_px = (uint32_t)(args->Video.v_rowBytes / 4);
 +		x1e_early_fb_bar_early(200, 16, 0xFFFFFFFFU); /* White: entered _arm_init */
 +	}
@@ -168,7 +175,7 @@ index 79dc5d2..df6bca4 100644
  	const_boot_args = *args;
  	BootArgs = args = &const_boot_args;
  
-@@ -383,10 +528,15 @@ arm_init(
+@@ -383,10 +535,15 @@ arm_init(
  	BootCpuData.jop_key = ml_default_jop_pid();
  #endif /* defined(HAS_APPLE_PAC) */
  
@@ -184,7 +191,7 @@ index 79dc5d2..df6bca4 100644
  	configure_timer_apple_regs();
  	wfe_timeout_configure();
  	wfe_timeout_init();
-@@ -477,6 +627,7 @@ arm_init(
+@@ -477,6 +634,7 @@ arm_init(
  	}
  #endif
  
@@ -192,7 +199,7 @@ index 79dc5d2..df6bca4 100644
  	ml_parse_cpu_topology();
  
  
-@@ -495,6 +646,7 @@ arm_init(
+@@ -495,6 +653,7 @@ arm_init(
  	    + ((uintptr_t)&BootCpuData
  	    - (uintptr_t)(args->virtBase)));
  
@@ -200,7 +207,7 @@ index 79dc5d2..df6bca4 100644
  	thread = thread_bootstrap();
  	thread->machine.CpuDatap = &BootCpuData;
  	thread->machine.pcpu_data_base_and_cpu_number =
-@@ -510,6 +662,7 @@ arm_init(
+@@ -510,6 +669,7 @@ arm_init(
  	thread->machine.preemption_count = 0;
  	cpu_bootstrap();
  
@@ -208,7 +215,7 @@ index 79dc5d2..df6bca4 100644
  	rtclock_early_init();
  
  	kernel_debug_string_early("kernel_startup_bootstrap");
-@@ -518,6 +671,7 @@ arm_init(
+@@ -518,6 +678,7 @@ arm_init(
  	/*
  	 * Initialize the timer callout world
  	 */
@@ -216,7 +223,7 @@ index 79dc5d2..df6bca4 100644
  	timer_call_init();
  
  	cpu_init();
-@@ -557,6 +711,7 @@ arm_init(
+@@ -557,6 +718,7 @@ arm_init(
  	PE_parse_boot_argn("immediate_NMI", &force_immediate_debug_halt, sizeof(force_immediate_debug_halt));
  
  #if __ARM_PAN_AVAILABLE__
@@ -224,7 +231,7 @@ index 79dc5d2..df6bca4 100644
  	__builtin_arm_wsr("pan", 1);
  #endif  /* __ARM_PAN_AVAILABLE__ */
  
-@@ -590,7 +745,20 @@ arm_init(
+@@ -590,7 +752,20 @@ arm_init(
  
  	boot_progress_stage("arm_vm_init enter");
  	port_crumb = 1;
@@ -245,7 +252,7 @@ index 79dc5d2..df6bca4 100644
  	boot_progress_stage("arm_vm_init returned");
  	port_crumb = 2;
  
-@@ -650,6 +818,10 @@ arm_init(
+@@ -650,6 +825,10 @@ arm_init(
  		disableConsoleOutput = FALSE;     /* Allow printfs to happen */
  	}
  	PE_create_console();

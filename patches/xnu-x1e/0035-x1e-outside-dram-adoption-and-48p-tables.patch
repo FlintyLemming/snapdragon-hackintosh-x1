@@ -484,7 +484,7 @@ diff --git a/osfmk/arm64/machine_routines.c b/osfmk/arm64/machine_routines.c
 index 1445093..46407ac 100644
 --- a/osfmk/arm64/machine_routines.c
 +++ b/osfmk/arm64/machine_routines.c
-@@ -2166,6 +2166,101 @@ ml_release_deferred_pages(void)
+@@ -2166,6 +2166,104 @@ ml_release_deferred_pages(void)
  	ml_static_mfree_queue_up = false;
  }
  
@@ -575,6 +575,9 @@ index 1445093..46407ac 100644
 +		if (max_mem > (28ULL << 30) && max_mem <= (32ULL << 30)) {
 +			max_mem_actual = (32ULL << 30);
 +			mem_actual = (32ULL << 30);
++		} else if (max_mem > (12ULL << 30) && max_mem <= (16ULL << 30)) {
++			max_mem_actual = (16ULL << 30);
++			mem_actual = (16ULL << 30);
 +		}
 +	}
 +	ml_outside_memory_pages = adopted;
