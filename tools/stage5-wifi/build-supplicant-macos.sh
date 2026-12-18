@@ -85,7 +85,7 @@ chown root:wheel "\$BIN.new" "\$PLIST.new"
 chmod 755 "\$BIN.new"
 chmod 644 "\$PLIST.new"
 codesign --force --sign - --identifier org.x1.wifi.supplicant "\$BIN.new" || echo "codesign failed; keeping the linker ad-hoc signature"
-printf '# Networks arrive from the kernel control channel (join.txt in the addon).\nap_scan=1\n' > /usr/local/etc/x1-wifi/wpa_supplicant.conf
+printf '# Networks arrive from the kernel control channel (join.txt in the addon).\nap_scan=1\n# After SELECT_NETWORK the supplicant joins from its last scan results instead of running a\n# full-band scan first (5 s default): macOS gives up the join after 10 s (airportd -3905).\nscan_res_valid_for_connect=300\n' > /usr/local/etc/x1-wifi/wpa_supplicant.conf
 chmod 600 /usr/local/etc/x1-wifi/wpa_supplicant.conf
 launchctl bootout system/org.x1.wifi.supplicant 2>/dev/null || true
 mv -f "\$BIN.new" "\$BIN"
