@@ -164,6 +164,8 @@ BOARDS = {
         "bt_compat": "qcom,wcn7850-bt",
         "bt_speed": 3200000,
         "bt_uart_phys": None,
+        "default_display_gamut": "",
+        "oled_display": True,
         # Yoga Slim 7x I2C1 @ 0x00B80000 (shared by ITE keyboard 0x3A and Synaptics touchpad 0x2C)
         # and Goodix 27C6:0123 touchscreen on I2C9 @ 0x00A80000 (addr 0x14, TLMM GPIO 51).
         "i2c_hid": [
@@ -211,6 +213,9 @@ BOARDS = {
         "bt_compat": "qcom,wcn6855-bt",
         "bt_speed": 3000000,
         "bt_uart_phys": 0x00A98000,
+        # BOE 0x0929 1920x1200@60 SDR sRGB LCD (not Rec2020 OLED / no notch or rounded corners).
+        "default_display_gamut": "sRGB",
+        "oled_display": False,
         # ASUS Vivobook 14 X1407QA (measured from live DT):
         #   Keyboard: I2C5 @ 0x00B94000, addr 0x3A, desc 0x01, TLMM GPIO 67 -> 0x0F143000, VID:PID 0B05:4543
         #   Touchpad: I2C1 @ 0x00B80000, addr 0x15, desc 0x01, TLMM GPIO  3 -> 0x0F103000, VID:PID 093A:3020
@@ -241,7 +246,8 @@ BOARDS = {
 
 def build_adt(window_gib: int = 4, for_kc: bool = False, lp_sip0: int = 0, include_ramdisk: bool = True, include_addon: bool = False,
               display_gamut: str = "", ecore_count: int = 4, identity: str = "Mac17,9", root_model: str = "",
-              board: str = "lenovo-83ed", no_i2c_hid: bool = False, stage1_readonly: bool = False) -> bytes:
+              board: str = "lenovo-83ed", no_i2c_hid: bool = False, stage1_readonly: bool = False,
+              oled_display=None) -> bytes:
     if board not in BOARDS:
         raise ValueError(f"Unsupported board: {board} (expected one of {', '.join(sorted(BOARDS))})")
     bcfg = BOARDS[board]
@@ -460,8 +466,11 @@ def build_adt(window_gib: int = 4, for_kc: bool = False, lp_sip0: int = 0, inclu
           if "fallback" in ident else []),
         ("partition-style", cstr("macOS")),
     ]
+    effective_gamut = display_gamut if display_gamut else bcfg["default_display_gamut"]
+    use_oled_props = bcfg["oled_display"] if oled_display is None else bool(oled_display)
     if ident.get("proled_k114"):
-        gamut_val = display_gamut if display_gamut else ident["gamut"]
+        gamut_val = effective_gamut if effective_gamut else ident["gamut"]
+        ideal_colorspace = "sRGB" if gamut_val.lower() == "srgb" else "P3A"
         product_props.extend([
             ("product-id", ident["product_id"]),
             ("front-cam-offset-from-center", ident["front_cam_offset"]),
@@ -469,7 +478,7 @@ def build_adt(window_gib: int = 4, for_kc: bool = False, lp_sip0: int = 0, inclu
             ("app-macho-architecture", cstr("arm64")),
             ("artwork-device-idiom", cstr("mac")),
             ("artwork-display-gamut", cstr(gamut_val)),
-            ("ideal-screen-colorspace", cstr("P3A")),
+            ("ideal-screen-colorspace", cstr(ideal_colorspace)),
             ("artwork-dynamic-displaymode", cstr("0")),
             ("framebuffer-identifier", cstr("0")),
             ("chrome-identifier", cstr("0")),
@@ -481,10 +490,15 @@ def build_adt(window_gib: int = 4, for_kc: bool = False, lp_sip0: int = 0, inclu
             ("artwork-device-subtype", u32(1986)),
             ("device-perf-memory-class", u32(16)),
             ("allow-32bit-apps", u32(1)),
-            ("oled-display", u32(1)),
-            ("has-round-cornered-mac-display", u32(1)),
-            ("partially-occluded-display", u32(1)),
-            ("supports-burnin-mitigation", u32(1)),
+        ])
+        if use_oled_props:
+            product_props.extend([
+                ("oled-display", u32(1)),
+                ("has-round-cornered-mac-display", u32(1)),
+                ("partially-occluded-display", u32(1)),
+                ("supports-burnin-mitigation", u32(1)),
+            ])
+        product_props.extend([
             ("display-mirroring", u32(1)),
             ("sandman-support", u32(1)),
             ("lockdown-certtype", u32(1)),
@@ -495,10 +509,12 @@ def build_adt(window_gib: int = 4, for_kc: bool = False, lp_sip0: int = 0, inclu
             ("atomic-firmware-update-support", u32(1)),
             ("ptp-large-files", u32(1)),
         ])
-    elif display_gamut:
+    elif effective_gamut:
         # CoreAnimation picks a 10-bit 2-plane 'b3a8' framebuffer for a wide-gamut display (MobileGestalt's ArtworkDisplayGamut,
         # Mac16,1's table entry is wide); "sRGB" asks for plain 8-bit 'BGRA' (4 B/px, one plane, cheaper to compose and copy).
-        product_props.append(("artwork-display-gamut", cstr(display_gamut)))
+        product_props.append(("artwork-display-gamut", cstr(effective_gamut)))
+        if not bcfg["oled_display"] and effective_gamut.lower() == "srgb":
+            product_props.append(("ideal-screen-colorspace", cstr("sRGB")))
     product_node = adt_node("product", properties=product_props)
 
     effective_root_model = root_model if root_model else ident.get("root_model", identity)
@@ -549,7 +565,9 @@ def main():
     parser.add_argument("--no-ramdisk", action="store_true", help="Omit /chosen/memory-map/RAMDisk (required for real APFS libignition boot)")
     parser.add_argument("--addon", action="store_true", help="Add /chosen/memory-map/GpuAddon (needs <kernel>.gpuaddon on the ESP)")
     parser.add_argument("--lp-sip0", type=lambda s: int(s, 0), default=None)
-    parser.add_argument("--display-gamut", default="", help='/product artwork-display-gamut, e.g. "sRGB" (empty: omit)')
+    parser.add_argument("--display-gamut", default="", help='/product artwork-display-gamut, e.g. "sRGB" (empty: board default)')
+    parser.add_argument("--oled-display", action=argparse.BooleanOptionalAction, default=None,
+                        help="Override OLED/rounded/notched display properties in /product (default: board profile)")
     parser.add_argument("--identity", default="Mac17,9", choices=sorted(IDENTITIES), help="Model identity (default Mac17,9 = 14-inch M5 Pro)")
     parser.add_argument("--root-model", default="", help="Override root device-tree 'model' property (default: identity preset)")
     parser.add_argument("--ecore-count", type=int, default=4, help="Number of trailing CPUs marked cluster-type 'E' for sched_amp (default 4)")
@@ -562,7 +580,8 @@ def main():
     lp_sip0 = args.lp_sip0 if args.lp_sip0 is not None else (0x2 if args.for_kc else 0x0)
     adt_bytes = build_adt(args.window_gib, for_kc=args.for_kc, lp_sip0=lp_sip0, include_ramdisk=not args.no_ramdisk, include_addon=args.addon,
                           display_gamut=args.display_gamut, ecore_count=args.ecore_count, identity=args.identity, root_model=args.root_model,
-                          board=args.board, no_i2c_hid=args.no_i2c_hid, stage1_readonly=args.stage1_readonly)
+                          board=args.board, no_i2c_hid=args.no_i2c_hid, stage1_readonly=args.stage1_readonly,
+                          oled_display=args.oled_display)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_bytes(adt_bytes)
     print(f"Built ADT: {args.output} ({len(adt_bytes)} bytes, board={args.board}, window={args.window_gib} GiB, for_kc={args.for_kc}, lp_sip0={lp_sip0:#x}, ecores={args.ecore_count}, identity={args.identity}, no_i2c_hid={args.no_i2c_hid}, stage1_readonly={args.stage1_readonly})")

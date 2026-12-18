@@ -27,10 +27,13 @@ export X1E_WINDOW_GIB X1E_NO_I2C_HID X1E_NVME_READONLY
 if [ "$X1E_BOARD" = "asus-x1407qa" ]; then
   # WCN6855 cannot use the Ath12kWifi WCN7850 addon; default WIFI_ADDON=0 unless explicitly overridden.
   WIFI_ADDON="${WIFI_ADDON:-0}"
+  # BOE 0x0929 SDR LCD panel (and 26C62 WindowServer) uses sRGB gamut unless explicitly overridden.
+  X1E_DISPLAY_GAMUT="${X1E_DISPLAY_GAMUT:-sRGB}"
 else
   WIFI_ADDON="${WIFI_ADDON:-1}"
+  X1E_DISPLAY_GAMUT="${X1E_DISPLAY_GAMUT:-}"
 fi
-export WIFI_ADDON
+export WIFI_ADDON X1E_DISPLAY_GAMUT
 
 # 每台机器自己的序列号、MAC 前缀与磁盘布局（tools/gen-identity.py + tools/detect-disk-layout.py 生成）
 MACHINE_ENV="${X1E_MACHINE_ENV:-$ROOT/config/machine.env}"
@@ -1051,6 +1054,9 @@ ls -lh "$KC_OUT"
 # Stage 5 W4: WCN7850 firmware travels as the DarwinBoot addon (<kernel>.gpuaddon + /chosen/memory-map/GpuAddon).
 # The .gpuaddon must be deployed next to the KC whenever the ADT has the placeholder (WIFI_ADDON=0 builds neither).
 ADT_EXTRA=(--board "$X1E_BOARD")
+if [ -n "$X1E_DISPLAY_GAMUT" ]; then
+  ADT_EXTRA+=(--display-gamut "$X1E_DISPLAY_GAMUT")
+fi
 if [ "$X1E_NO_I2C_HID" = "1" ]; then
   ADT_EXTRA+=(--no-i2c-hid)
 fi

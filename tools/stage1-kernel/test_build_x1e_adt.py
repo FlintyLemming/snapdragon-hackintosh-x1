@@ -191,15 +191,60 @@ class TestBuildX1EAdt(unittest.TestCase):
         self.assertEqual(decode_u64(bt["qcom,uart-phys"]), 0x00A98000)
         self.assertNotIn("reg", bt)
 
+        # /product: BOE 0x0929 SDR sRGB LCD defaults (non-OLED)
+        product = root["children"]["product"]["props"]
+        self.assertEqual(decode_cstr(product["artwork-display-gamut"]), "sRGB")
+        self.assertEqual(decode_cstr(product["ideal-screen-colorspace"]), "sRGB")
+        for oled_prop in (
+            "oled-display",
+            "has-round-cornered-mac-display",
+            "partially-occluded-display",
+            "supports-burnin-mitigation",
+        ):
+            self.assertNotIn(oled_prop, product)
+
     def test_asus_x1407qa_mac17_11_compat(self):
         with mock.patch.dict(os.environ, self._clean_env(SYNTHETIC_FULL_ENV), clear=True):
             raw = adt_mod.build_adt(window_gib=8, for_kc=True, identity="Mac17,11", board="asus-x1407qa")
+            raw_override = adt_mod.build_adt(
+                window_gib=8, for_kc=True, identity="Mac17,11", board="asus-x1407qa",
+                display_gamut="Rec2020", oled_display=True,
+            )
         root, end = parse_adt(raw)
         self.assertEqual(end, len(raw))
         compat = root["props"]["compatible"]
         self.assertEqual(compat, b"K114cAP\0Mac17,11\0asus,vivobook-14-x1407qa\0qcom,x1p42100\0")
         self.assertNotIn(b"lenovo", compat)
         self.assertNotIn(b"x1e80100", compat)
+
+        # Mac17,11 on asus-x1407qa defaults to sRGB LCD (not Rec2020/P3A OLED)
+        product = root["children"]["product"]["props"]
+        self.assertEqual(decode_cstr(product["artwork-display-gamut"]), "sRGB")
+        self.assertEqual(decode_cstr(product["ideal-screen-colorspace"]), "sRGB")
+        for oled_prop in (
+            "oled-display",
+            "has-round-cornered-mac-display",
+            "partially-occluded-display",
+            "supports-burnin-mitigation",
+        ):
+            self.assertNotIn(oled_prop, product)
+        # Non-OLED K114cAP MobileGestalt properties remain intact
+        self.assertEqual(decode_cstr(product["graphics-featureset-class"]), "APPLE10")
+        self.assertEqual(decode_u32(product["display-mirroring"]), 1)
+
+        # Explicit overrides restore wide gamut and OLED display flags when requested
+        ov_root, ov_end = parse_adt(raw_override)
+        self.assertEqual(ov_end, len(raw_override))
+        ov_prod = ov_root["children"]["product"]["props"]
+        self.assertEqual(decode_cstr(ov_prod["artwork-display-gamut"]), "Rec2020")
+        self.assertEqual(decode_cstr(ov_prod["ideal-screen-colorspace"]), "P3A")
+        for oled_prop in (
+            "oled-display",
+            "has-round-cornered-mac-display",
+            "partially-occluded-display",
+            "supports-burnin-mitigation",
+        ):
+            self.assertEqual(decode_u32(ov_prod[oled_prop]), 1)
 
     def test_no_i2c_hid_and_stage1_readonly(self):
         # Normal mode MUST reject missing APFS root/boot UUIDs
@@ -248,6 +293,13 @@ class TestBuildX1EAdt(unittest.TestCase):
             root, end = parse_adt(out_path.read_bytes())
             self.assertEqual(end, out_path.stat().st_size)
             self.assertEqual(len(root["children"]["cpus"]["child_order"]), 8)
+            prod = root["children"]["product"]["props"]
+            self.assertEqual(decode_cstr(prod["artwork-display-gamut"]), "sRGB")
+            self.assertEqual(decode_cstr(prod["ideal-screen-colorspace"]), "sRGB")
+            self.assertNotIn("oled-display", prod)
+            self.assertNotIn("has-round-cornered-mac-display", prod)
+            self.assertNotIn("partially-occluded-display", prod)
+            self.assertNotIn("supports-burnin-mitigation", prod)
 
 
 if __name__ == "__main__":

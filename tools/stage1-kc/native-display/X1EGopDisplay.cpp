@@ -365,6 +365,7 @@ class XnuDisplay : public IOMobileFramebufferLegacy {
     OSDeclareDefaultStructors(XnuDisplay)
 public:
     int dp0MirrorCtl(int cmd);   // 5.43: 13 = mirror on, 14 = off, 15 = read-only pipeline dump
+    bool backlightEnabled() const { return fBacklightEnabled; }
     bool start(IOService *) override;
     void stop(IOService *) override;
     bool start_hardware() override;
@@ -1371,6 +1372,8 @@ int x1eEdpSetRaw(uint16_t raw, bool saveForWake)
     auto *display = gX1EDisplay;
     if (!display)
         return ENODEV;
+    if (!display->backlightEnabled())
+        return ENOTSUP;
     if (!gX1EEdpAuxLock)
         gX1EEdpAuxLock = IOLockAlloc();
     if (gX1EEdpAuxLock)
@@ -6060,7 +6063,7 @@ IOReturn XnuDisplay::do_power_state_change_gated()
         __atomic_store_n(&shared->displayOff, on ? 0u : 1u, __ATOMIC_RELEASE);
     IOLog("XnuDisplay: display %s\n", on ? "on" : "off");
     if (!on) {
-        if (gX1EBrightnessRaw > 0u)
+        if (fBacklightEnabled && gX1EBrightnessRaw > 0u)
             gX1EBrightnessSavedRaw = gX1EBrightnessRaw;
         if (X1EBacklight *bl = __atomic_load_n(&fBacklight, __ATOMIC_ACQUIRE))
             bl->setDisplayPower(false, 0u);
@@ -6069,7 +6072,8 @@ IOReturn XnuDisplay::do_power_state_change_gated()
             __asm__ volatile("dsb sy" ::: "memory");
         }
         if (fVBL) fVBL->cancelTimeout();
-        (void)x1eEdpSetRaw(0u, false);
+        if (fBacklightEnabled)
+            (void)x1eEdpSetRaw(0u, false);
     } else {
         fPrevVblTs = 0;
         fVBLDue = 0;
@@ -6083,10 +6087,12 @@ IOReturn XnuDisplay::do_power_state_change_gated()
             __asm__ volatile("dsb sy" ::: "memory");
         }
         scheduleNextVBL();
-        const uint16_t wakeRaw = gX1EBrightnessSavedRaw > 0u ? gX1EBrightnessSavedRaw : 1024u;
-        (void)x1eEdpSetRaw(wakeRaw, true);
-        if (X1EBacklight *bl = __atomic_load_n(&fBacklight, __ATOMIC_ACQUIRE))
-            bl->setDisplayPower(true, wakeRaw);
+        if (fBacklightEnabled) {
+            const uint16_t wakeRaw = gX1EBrightnessSavedRaw > 0u ? gX1EBrightnessSavedRaw : 1024u;
+            (void)x1eEdpSetRaw(wakeRaw, true);
+            if (X1EBacklight *bl = __atomic_load_n(&fBacklight, __ATOMIC_ACQUIRE))
+                bl->setDisplayPower(true, wakeRaw);
+        }
         if (fPccEnabled && fPccActive) {
             applyPccLocked(true);
         }
@@ -6102,10 +6108,14 @@ IOReturn XnuDisplay::callPlatformFunction(const OSSymbol *functionName, bool wai
 {
     if (functionName) {
         if (functionName->isEqualTo("X1EBrightnessStep")) {
+            if (!fBacklightEnabled)
+                return kIOReturnUnsupported;
             int delta = static_cast<int>(reinterpret_cast<intptr_t>(param1));
             return x1eEdpStep(delta) == 0 ? kIOReturnSuccess : kIOReturnError;
         }
         if (functionName->isEqualTo("X1EBrightnessSet")) {
+            if (!fBacklightEnabled)
+                return kIOReturnUnsupported;
             int pct = static_cast<int>(reinterpret_cast<intptr_t>(param1));
             return x1eEdpSetPercent(pct) == 0 ? kIOReturnSuccess : kIOReturnError;
         }
@@ -6612,14 +6622,16 @@ IOReturn XnuDisplay::moveCursor(bool image)
 // four_cc_to_mtl_format: Metal's format 550), what WindowServer draws with a deep framebuffer (CADeviceUseCIF10).
 static constexpr uint32_t kFormatBGRA = 'BGRA', kFormatRGhA = 'RGhA', kFormatB3A8 = 'b3a8', kFormatLosslessBGRA = '&BGA';
 
-// '&BGA' plane 0 comes in two forms: WindowServer's framebuffers carry plain BGRA rows (bytes per element 4, linear row bytes),
-// while surfaces whose plane is described by the compressed accounting report one 16-line tile row (16 x the 16-pixel-aligned
-// width x 4) as their row bytes. Nothing here compresses, so both hold linear BGRA: the second form's rows are bpr / 16 apart
-// (the Metal driver views them the same way, tools/stage4-native-metal/history/patch-bga-linear.py).
+// '&BGA' plane 0 comes in two forms: WindowServer's framebuffers carry plain BGRA rows (linear row bytes),
+// while surfaces whose plane is described by the compressed accounting (including macOS 27.3 26C62 where
+// plane 0 reports bpe=1024 or bpe=1 instead of 4) report one 16-line tile row (16 x the 16-pixel-aligned
+// width x 4) as their row bytes. Nothing here compresses, so both hold linear BGRA: the second form's rows
+// are bpr / 16 apart (the Metal driver views them the same way, tools/stage4-native-metal/history/patch-bga-linear.py).
 static uint64_t losslessLinearRowBytes(uint64_t planeRowBytes, uint64_t width)
 {
     const uint64_t linear = planeRowBytes / 16u;
-    if (width && (planeRowBytes % 16u) == 0 && linear >= width * 4u && linear < ((width + 15u) & ~15ULL) * 4u + 64u)
+    if (width && width <= 0x10000000ULL && (planeRowBytes % 16u) == 0 &&
+        linear >= width * 4u && linear < ((width + 15u) & ~15ULL) * 4u + 64u)
         return linear;
     return planeRowBytes;
 }
@@ -6647,7 +6659,7 @@ void XnuDisplay::updateCursor(IOSurface *surface, int32_t x, int32_t y)
     bool isLosslessBgra = (fmt == kFormatLosslessBGRA);
     if (!memory || (fmt != kFormatBGRA && !isLosslessBgra) || !width || !height || width > 256 || height > 256)
         return;
-    if (isLosslessBgra && (ioSurfacePlaneCount(surface) < 1u || ioSurfacePlaneBytesPerElement(surface, 0u) != 4u))
+    if (isLosslessBgra && ioSurfacePlaneCount(surface) < 1u)
         return;
     uint32_t seed = ioSurfaceUnlockSeed(surface);
     if (surface == fCursorSurface && seed == fCursorSeed) {
@@ -6673,9 +6685,16 @@ void XnuDisplay::updateCursor(IOSurface *surface, int32_t x, int32_t y)
     uint64_t cursorOffset = ioSurfaceBaseOffset(surface);
     uint64_t stride = ioSurfaceBytesPerRow(surface);
     if (isLosslessBgra) {
-        cursorOffset += ioSurfacePlaneOffset(surface, 0u);
+        const uint64_t planeOff = ioSurfacePlaneOffset(surface, 0u);
+        if (planeOff > UINT64_MAX - cursorOffset)
+            return;
+        cursorOffset += planeOff;
         stride = losslessLinearRowBytes(ioSurfacePlaneBytesPerRow(surface, 0u), width);
     }
+    const uint64_t memLen = memory->getLength();
+    if (stride < static_cast<uint64_t>(width) * 4u || cursorOffset > memLen ||
+        static_cast<uint64_t>(height) > (memLen - cursorOffset) / stride)
+        return;
     if (!fGpu.ready()) {
         if (memory->prepare() != kIOReturnSuccess)
             return;
@@ -7159,9 +7178,12 @@ bool XnuDisplay::captureSurfacePhase1(IOSurface *surface, uint64_t gpuFence, boo
     IOMemoryDescriptor *memory = ioSurfaceMemory(surface);
     bool isB3A8 = false;
     if (format == kFormatLosslessBGRA) {
-        if (ioSurfacePlaneCount(surface) < 1 || ioSurfacePlaneBytesPerElement(surface, 0) != 4)
+        if (ioSurfacePlaneCount(surface) < 1)
             return false;
-        base += ioSurfacePlaneOffset(surface, 0);
+        const uint64_t planeOff = ioSurfacePlaneOffset(surface, 0);
+        if (planeOff > UINT64_MAX - base)
+            return false;
+        base += planeOff;
         rowBytes = losslessLinearRowBytes(ioSurfacePlaneBytesPerRow(surface, 0), width);
         format = kFormatBGRA;
     } else if (format == kFormatB3A8) {
@@ -9207,10 +9229,15 @@ bool XnuDisplay::dpuDirectFlip(IOSurface *surface, bool refresh, const x1e_gpu::
             if (fmt == x1e_10bit::kFourccB3A8 && ioSurfacePlaneCount(surface) >= 1u) {
                 rowBytes = ioSurfacePlaneBytesPerRow(surface, 0u);
                 base = ioSurfaceBaseOffset(surface) + ioSurfacePlaneOffset(surface, 0u);
-            } else if (fmt == kFormatLosslessBGRA && ioSurfacePlaneCount(surface) >= 1u &&
-                       ioSurfacePlaneBytesPerElement(surface, 0u) == 4u) {
+            } else if (fmt == kFormatLosslessBGRA && ioSurfacePlaneCount(surface) >= 1u) {
                 rowBytes = losslessLinearRowBytes(ioSurfacePlaneBytesPerRow(surface, 0u), w);
-                base = ioSurfaceBaseOffset(surface) + ioSurfacePlaneOffset(surface, 0u);
+                const uint64_t planeOff = ioSurfacePlaneOffset(surface, 0u);
+                const uint64_t surfBase = ioSurfaceBaseOffset(surface);
+                if (planeOff > UINT64_MAX - surfBase) {
+                    fDpuFlipFallbacks++;
+                    return false;
+                }
+                base = surfBase + planeOff;
             } else {
                 rowBytes = ioSurfaceBytesPerRow(surface);
                 base = ioSurfaceBaseOffset(surface);
@@ -9221,6 +9248,10 @@ bool XnuDisplay::dpuDirectFlip(IOSurface *surface, bool refresh, const x1e_gpu::
                 return false;
             }
             totalBytes = rowBytes * h;
+            if (base > mem->getLength() || totalBytes > mem->getLength() - base) {
+                fDpuFlipFallbacks++;
+                return false;
+            }
         }
     }
 
@@ -10058,11 +10089,14 @@ bool XnuDisplay::copySurface(IOSurface *surface, bool refresh)
         fSurfaceFormat = format;
     }
     // xnulinux: WindowServer's framebuffers are '&BGA' (Apple's lossless-compressed 32-bit BGRA). The CPU Metal device never
-    // compresses: plane 0 holds plain BGRA rows (the surface's own row bytes are those of the compressed layout).
+    // compresses: plane 0 holds plain BGRA rows (on 26C62 plane 0 may report compressed accounting bpe=1024 or bpe=1 with 16x rowBytes).
     if (format == kFormatLosslessBGRA) {
-        if (ioSurfacePlaneCount(surface) < 1 || ioSurfacePlaneBytesPerElement(surface, 0) != 4)
+        if (ioSurfacePlaneCount(surface) < 1)
             return false;
-        base += ioSurfacePlaneOffset(surface, 0);
+        const uint64_t planeOff = ioSurfacePlaneOffset(surface, 0);
+        if (planeOff > UINT64_MAX - base)
+            return false;
+        base += planeOff;
         rowBytes = losslessLinearRowBytes(ioSurfacePlaneBytesPerRow(surface, 0), width);
         format = kFormatBGRA;
     }
