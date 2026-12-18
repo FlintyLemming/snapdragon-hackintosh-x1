@@ -149,10 +149,10 @@ index 79dc5d2..df6bca4 100644
  
  	port_crumb = 100;
 +#if defined(BCM2837)
-+	if (args != NULL && args->Video.v_baseAddr != 0 && args->Video.v_rowBytes != 0) {
++	if (args != NULL && args->Video.v_baseAddr != 0 && args->Video.v_rowBytes != 0 && args->Video.v_height != 0) {
 +		x1e_fb_pa = args->Video.v_baseAddr & ~3UL;
 +		uint64_t fb_bytes = (uint64_t)args->Video.v_rowBytes * (uint64_t)args->Video.v_height;
-+		fb_bytes = (fb_bytes + (uint64_t)PAGE_MASK) & ~((uint64_t)PAGE_MASK);
++		fb_bytes = (fb_bytes + ((uint64_t)ARM_PGBYTES - 1ULL)) & ~((uint64_t)ARM_PGBYTES - 1ULL);
 +		if (x1e_fb_pa == 0xe4800000ULL && fb_bytes < 0x2400000ULL) {
 +			fb_bytes = 0x2400000ULL;
 +		}
