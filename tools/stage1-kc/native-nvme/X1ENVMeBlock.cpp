@@ -229,8 +229,10 @@ private:
     static void panicFlushLog(void);
     void setup_klog_ring();
     void flush_klog(bool panic_ctx);
+#ifndef X1E_NVME_READONLY
     IOWorkLoop *log_wl_ = nullptr;
     IOTimerEventSource *log_timer_ = nullptr;
+#endif
     uint8_t *klog_page_ = nullptr;
     uint32_t klog_seq_ = 0;
     uint32_t klog_last_pos_ = 0;

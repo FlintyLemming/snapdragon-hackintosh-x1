@@ -1306,7 +1306,10 @@ void X1EUsbManager::logUsbDiagnostics(const char *tag)
           tag, (unsigned long long)gXhciReads64, (unsigned long long)gXhciWrites64);
 
     // 1. Live xHCI controller state (USBCMD, USBSTS, DCBAAP, PORTSC)
-    for (const auto &desc : kControllers) {
+    const uint32_t validBits = __atomic_load_n(&gValidControllerMask, __ATOMIC_ACQUIRE);
+    for (uint32_t idx = 0; idx < kNumControllers; idx++) {
+        if ((validBits & (1u << idx)) == 0u) continue;
+        const auto &desc = kControllers[idx];
         IOMemoryDescriptor *md = IOMemoryDescriptor::withPhysicalAddress(desc.phys, kXhciWindowBytes, kIODirectionInOut);
         if (!md) continue;
         IOMemoryMap *map = md->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapInhibitCache);
@@ -1587,14 +1590,18 @@ bool X1EUsbManager::start(IOService *provider)
         }
     }
 
-    // Start permanent U3-resume guardian for all valid DWC3 controllers before AppleUSBXHCI attaches
-    if (enableHost && validCount > 0) {
+    // Record valid controller mask for U3 guardian and diagnostic poller
+    {
         uint32_t validBits = 0u;
         for (uint32_t idx = 0; idx < kNumControllers; idx++) {
             if (validMask[idx])
                 validBits |= (1u << idx);
         }
         __atomic_store_n(&gValidControllerMask, validBits, __ATOMIC_RELEASE);
+    }
+
+    // Start permanent U3-resume guardian for all valid DWC3 controllers before AppleUSBXHCI attaches
+    if (enableHost && validCount > 0) {
         thread_t wth = THREAD_NULL;
         if (kernel_thread_start(usbU3GuardianThread, nullptr, &wth) == KERN_SUCCESS)
             thread_deallocate(wth);
