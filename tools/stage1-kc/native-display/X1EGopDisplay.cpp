@@ -1937,29 +1937,48 @@ static x1e_tsens::Snapshot x1eTsensSampleAndUpdate()
         uint32_t maxLvl = (next == 2) ? 1u : (next == 1 ? x1e_cpufreq::kSoftThrottleLvl : kX1EMaxOppLevel);
         __atomic_store_n(&gX1EThermalMaxLvl, maxLvl, __ATOMIC_RELEASE);
 
+#ifdef X1E_BOARD_ASUS_X1407QA
+        // Purwa (Adreno X1-45) 5-tier GPU thermal ceiling with hysteresis:
+        //   next==2 (overtemp) -> OPP 1 (280 MHz)
+        //   next==1 (>=limitC) -> OPP 6 (825 MHz)
+        //   >=86 C             -> OPP 9 (1107 MHz stock ceiling)
+        //   >=80 C             -> OPP 10 (1250 MHz)
+        //   <76 C              -> OPP 11 (1400 MHz)
+        static constexpr int32_t kGpuThermCritOpp = 1;
+        static constexpr int32_t kGpuThermSoftOpp = 6;
+        static constexpr int32_t kGpuThermSafeOpp = 9;
+        static constexpr int32_t kGpuThermMidOpp  = 10;
+        static constexpr int32_t kGpuThermTopOpp  = 11;
+#else
         // Route 2: 5-tier GPU thermal ceiling with hysteresis so sustained OC never overheats:
         //   next==2 (overtemp) -> OPP 2 (390 MHz)
         //   next==1 (>=limitC) -> OPP 9 (1100 MHz)
         //   >=86 C             -> OPP 11 (1250 MHz stock ceiling)
         //   >=80 C             -> OPP 12 (1375 MHz)
         //   <76 C              -> OPP 13 (1500 MHz)
-        static int32_t sGpuThermalOpp = 13;
+        static constexpr int32_t kGpuThermCritOpp = 2;
+        static constexpr int32_t kGpuThermSoftOpp = 9;
+        static constexpr int32_t kGpuThermSafeOpp = 11;
+        static constexpr int32_t kGpuThermMidOpp  = 12;
+        static constexpr int32_t kGpuThermTopOpp  = 13;
+#endif
+        static int32_t sGpuThermalOpp = kGpuThermTopOpp;
         int32_t gpuThermalOpp = sGpuThermalOpp;
         if (next == 2) {
-            gpuThermalOpp = 2;
+            gpuThermalOpp = kGpuThermCritOpp;
         } else if (next == 1) {
-            gpuThermalOpp = 9;
+            gpuThermalOpp = kGpuThermSoftOpp;
         } else if (snap.overallMaxMc >= 86000) {
-            gpuThermalOpp = 11;
+            gpuThermalOpp = kGpuThermSafeOpp;
         } else if (snap.overallMaxMc >= 80000) {
-            gpuThermalOpp = (sGpuThermalOpp <= 11) ? 11 : 12;
+            gpuThermalOpp = (sGpuThermalOpp <= kGpuThermSafeOpp) ? kGpuThermSafeOpp : kGpuThermMidOpp;
         } else if (snap.overallMaxMc >= 76000) {
-            gpuThermalOpp = (sGpuThermalOpp < 12) ? 12 : sGpuThermalOpp;
+            gpuThermalOpp = (sGpuThermalOpp < kGpuThermMidOpp) ? kGpuThermMidOpp : sGpuThermalOpp;
         } else {
-            gpuThermalOpp = 13;
+            gpuThermalOpp = kGpuThermTopOpp;
         }
         if (gpuThermalOpp != sGpuThermalOpp) {
-            if (gpuThermalOpp <= 12 || sGpuThermalOpp <= 12) {
+            if (gpuThermalOpp <= kGpuThermMidOpp || sGpuThermalOpp <= kGpuThermMidOpp) {
                 int32_t whole = snap.overallMaxMc / 1000;
                 int32_t frac = (snap.overallMaxMc >= 0 ? snap.overallMaxMc : -snap.overallMaxMc) % 1000 / 100;
                 IOLog("[X1E-TSENS] gpu thermal cap OPP %d -> %d (max=%d.%dC)\n",
@@ -4933,7 +4952,11 @@ bool XnuDisplay::start(IOService *provider)
         return false;
     }
     fScanout = reinterpret_cast<uint8_t *>(fScanoutMap->getVirtualAddress());
+#ifdef X1E_BOARD_ASUS_X1407QA
+    uint32_t scale = 1;
+#else
     uint32_t scale = 2;
+#endif
     PE_parse_boot_argn("x1e-scale", &scale, sizeof(scale));
     if (scale != 2 || fVideo.v_width < 1600 || (fVideo.v_width & 1) || (fVideo.v_height & 1))
         scale = 1;
@@ -6481,11 +6504,11 @@ void XnuDisplay::publishCursorDiag()
             }
         }
         r[6] = fDpuMdp[(0x15000u + 0x00u) / 4u];   // CTL_0 LAYER(LM_0)
-        r[7] = fDpuMdp[(0x15000u + 0x04u) / 4u];   // CTL_0 LAYER(LM_1)
+        r[7] = fDpuDualLm ? fDpuMdp[(0x15000u + 0x04u) / 4u] : 0u;   // CTL_0 LAYER(LM_1)
         r[8] = fDpuMdp[(0x15000u + 0xFCu) / 4u];   // CTL_0 FETCH_PIPE_ACTIVE
         r[9] = fDpuMdp[(0x15000u + 0x18u) / 4u];   // CTL_0 FLUSH (pending bits)
         r[10] = fDpuMdp[(0x44000u + 0x80u) / 4u];  // LM_0 BLEND4_OP
-        r[11] = fDpuMdp[(0x45000u + 0x80u) / 4u];  // LM_1 BLEND4_OP
+        r[11] = fDpuDualLm ? fDpuMdp[(0x45000u + 0x80u) / 4u] : 0u;  // LM_1 BLEND4_OP
     }
     snprintf(buf, sizeof(buf),
              "model=%d test=%d regs=%d fix=%d pipe=%d vis=%d src=%s param=%d,%d n=%llu swap=%d,%d n=%llu delta=%d,%d%s crop=%u,%u glyph=%ux%u "
@@ -7534,7 +7557,7 @@ void XnuDisplay::publishDpuDiagProperties_gated()
                  gX1ESurfaceFence, fSurfFenceHits, fSurfFenceMisses, fSurfFenceSaved);
         setProperty("X1ESurfFence", lb);
         const uint32_t err0 = fDpuMdp ? fDpuMdp[(0x4000u + 0x138u) / 4u] : 0u;
-        const uint32_t err1 = fDpuMdp ? fDpuMdp[(0x6000u + 0x138u) / 4u] : 0u;
+        const uint32_t err1 = (fDpuMdp && fDpuDualLm) ? fDpuMdp[(0x6000u + 0x138u) / 4u] : 0u;
         const uint32_t fetch0 = fDpuMdp ? fDpuMdp[(0x4000u + 0x48u) / 4u] : 0u;
         snprintf(lb, sizeof(lb), "mode=%d synced=%u active=%u ubwcFlips=%llu linFlips=%llu hits=%llu misses=%llu fb=%llu err0=%#x err1=%#x fetch0=%#x",
                  __atomic_load_n(&gX1EDpuUbwc, __ATOMIC_RELAXED),
@@ -8482,12 +8505,12 @@ void XnuDisplay::probeDpuUbwcRegs()
     const uint32_t v0Fetch  = fDpuMdp[(0x4000u + 0x48u) / 4u];
     const uint32_t v0ImgSz  = fDpuMdp[(0x4000u + 0x04u) / 4u];
     const uint32_t v0Err    = fDpuMdp[(0x4000u + 0x138u) / 4u];
-    const uint32_t v1Fmt    = fDpuMdp[(0x6000u + 0x30u) / 4u];
-    const uint32_t v1Unpack = fDpuMdp[(0x6000u + 0x34u) / 4u];
-    const uint32_t v1Op     = fDpuMdp[(0x6000u + 0x38u) / 4u];
-    const uint32_t v1Ubwc   = fDpuMdp[(0x6000u + 0x44u) / 4u];
-    const uint32_t v1Fetch  = fDpuMdp[(0x6000u + 0x48u) / 4u];
-    const uint32_t v1Err    = fDpuMdp[(0x6000u + 0x138u) / 4u];
+    const uint32_t v1Fmt    = fDpuDualLm ? fDpuMdp[(0x6000u + 0x30u) / 4u] : 0u;
+    const uint32_t v1Unpack = fDpuDualLm ? fDpuMdp[(0x6000u + 0x34u) / 4u] : 0u;
+    const uint32_t v1Op     = fDpuDualLm ? fDpuMdp[(0x6000u + 0x38u) / 4u] : 0u;
+    const uint32_t v1Ubwc   = fDpuDualLm ? fDpuMdp[(0x6000u + 0x44u) / 4u] : 0u;
+    const uint32_t v1Fetch  = fDpuDualLm ? fDpuMdp[(0x6000u + 0x48u) / 4u] : 0u;
+    const uint32_t v1Err    = fDpuDualLm ? fDpuMdp[(0x6000u + 0x138u) / 4u] : 0u;
 
     char ubuf[320];
     snprintf(ubuf, sizeof(ubuf),
@@ -10572,7 +10595,8 @@ IOReturn XnuDisplay::get_timing_attributes_gated(IOMFB::RefreshTimingAttributes 
 // The mode of a color and a timing element (the IDs published above); AppleParavirtDisplay's block takes the timing's active size.
 IOReturn XnuDisplay::set_digital_out_mode(unsigned int colorID, unsigned int timingID)
 {
-    if (colorID != kColorID || timingID < kTimingID || timingID >= kTimingID + fTimingCount)
+    const bool validColor = (colorID == kColorID) || (fDpu10BitEnabled && colorID == kColorID + 1u);
+    if (!validColor || timingID < kTimingID || timingID >= kTimingID + fTimingCount)
         return kIOReturnBadArgument;
     uint32_t hz = fTimingHz[timingID - kTimingID];
     if (fPanel) {

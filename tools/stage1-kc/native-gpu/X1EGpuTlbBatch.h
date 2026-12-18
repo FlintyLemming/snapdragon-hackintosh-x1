@@ -10,6 +10,51 @@
 
 namespace x1e_gpu {
 
+#ifdef X1E_BOARD_ASUS_X1407QA
+/**
+ * Decode QFPROM 0x221c8118 for Purwa (X1P42100 / X1-26-100, Adreno X1-45).
+ * Per upstream purwa.dtsi gpu-speed-bin@119 (offset=0x119, bits=<7 9>), the 9-bit
+ * fuse sits at (wordAt0x118 >> 15) & 0x1FF. Valid speedbins (a7xx_catalog.c):
+ *   0 / 294 -> OPP 11 (1400 MHz)
+ *   263     -> OPP 10 (1250 MHz)
+ *   233     -> OPP 9  (1107 MHz, measured on X1-26-100)
+ *   141     -> OPP 4  (666 MHz)
+ * Invalid / 0x1FF falls back conservatively to OPP 9 (kMaxSafeOpp) and returns false.
+ */
+static inline bool decodeX1eGpuSpeedBin(uint32_t wordAt0x118,
+                                        uint32_t *outSpeedBin,
+                                        uint32_t *outFuseMaxOpp)
+{
+    const uint32_t bin = (wordAt0x118 >> 15u) & 0x1FFu;
+    if (outSpeedBin)
+        *outSpeedBin = bin;
+
+    if (wordAt0x118 == 0xFFFFFFFFu || bin == 0x1FFu) {
+        if (outFuseMaxOpp)
+            *outFuseMaxOpp = 9u;
+        return false;
+    }
+
+    uint32_t maxOpp = 9u;
+    if (bin == 0u || bin == 294u) {
+        maxOpp = 11u; // 1400 MHz
+    } else if (bin == 263u) {
+        maxOpp = 10u; // 1250 MHz
+    } else if (bin == 233u) {
+        maxOpp = 9u;  // 1107 MHz (X1-26-100)
+    } else if (bin == 141u) {
+        maxOpp = 4u;  // 666 MHz
+    } else {
+        if (outFuseMaxOpp)
+            *outFuseMaxOpp = 9u;
+        return false;
+    }
+
+    if (outFuseMaxOpp)
+        *outFuseMaxOpp = maxOpp;
+    return true;
+}
+#else
 /**
  * 解码 QFPROM 0x221c8118 处的 32 位寄存器值并推导本机 GPU speed-bin 与安全上限 OPP。
  * 依据设备树 gpu-speed-bin@119（offset=0x119, bits=<7 8>），等效为 (wordAt0x118 >> 15) & 0xFF。
@@ -46,6 +91,7 @@ static inline bool decodeX1eGpuSpeedBin(uint32_t wordAt0x118,
         *outFuseMaxOpp = maxOpp;
     return true;
 }
+#endif
 
 /**
  * 有界延迟 TLBI 回收队列：在 unmap 后暂存需要延迟清理的 IOVA 区间与内存描述符，

@@ -11,9 +11,15 @@
 namespace x1e_dcvs {
 
 static constexpr uint32_t kMinSafeOpp  = 1u;
+#ifdef X1E_BOARD_ASUS_X1407QA
+static constexpr uint32_t kMaxSafeOpp  = 9u;
+static constexpr uint32_t kMaxTableOpp = 11u;
+static constexpr uint32_t kNumOpps     = 12u;
+#else
 static constexpr uint32_t kMaxSafeOpp  = 11u;
 static constexpr uint32_t kMaxTableOpp = 13u;
 static constexpr uint32_t kNumOpps     = 14u;
+#endif
 
 struct X1EDcvsParams {
     uint32_t minOpp;

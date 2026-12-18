@@ -74,12 +74,32 @@ args = "-v vc-text=1 cpus=8 sheng-smp=1 rootauth=0 amfi_get_out_of_my_way=1 lp-s
 enabled = true
 
 # ASUS Vivobook 14 X1407QA Stage 2-3 safe desktop boot:
-# 8c SMP, 60 Hz GOP CPU Metal, Purwa USB + ASUS/PixArt I2C-HID + Purwa CPUFreq + 3S battery;
+# 8c SMP, crisp 1920x1200@1x 60 Hz GOP CPU Metal, Purwa USB + ASUS/PixArt I2C-HID + Purwa CPUFreq + 3S battery;
 # Adreno X1-45 GPU, WCN6855 Wi-Fi/BT, audio, PMIC PWM backlight, sleep, and DPU flip disabled.
 [[entry]]
 id = "macos-x1407qa-safe"
 title = "macOS 27 - X1407QA Safe (CPU graphics, 60 Hz, USB + Input)"
 type = "xnu"
 path = "Payloads/kc-x1e.macho"
-args = "-v vc-text=1 cpus=8 sheng-smp=1 rootauth=0 amfi_get_out_of_my_way=1 lp-sip0=2050 droidvm-display-hz=60 droidvm-timebase-hz=24000000 x1e-panic-wait=25 k27-deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/ospredictiond,/usr/libexec/dasd x1e-fb-bgra=1 x1e-usb-host=1 x1e-usb-smmu=1 x1e-hid-irq=2 snap_i2c_fnkeys=1 x1e-touch-native=0 x1e-cpufreq=3 x1e-batt=1 x1e-gpu-probe=0 x1e-native-metal=0 x1e-wifi=0 x1e-bt=0 x1e-audio=0 x1e-backlight=0 x1e-sleep=0 x1e-lid=0 x1e-dpu-vsync=0 x1e-dpu-flip=0 x1e-dpu-irq=0 x1e-dpu-90hz=0 x1e-dpu-pcc=0 x1e-dpu-10bit=0 x1e-memlat=0 x1e-dp-auto=0 x1e-typec-pan=0 x1e-ext=0 x1e-vtpv=0 x1e-cdsp=0 x1e-camera=0"
+args = "-v vc-text=1 cpus=8 sheng-smp=1 rootauth=0 amfi_get_out_of_my_way=1 lp-sip0=2050 droidvm-display-hz=60 droidvm-timebase-hz=24000000 ca-free-wakeup=1 ca-triple-buffer=1 x1e-panic-wait=25 k27-deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/ospredictiond,/usr/libexec/dasd x1e-scale=1 x1e-fb-bgra=1 x1e-usb-host=1 x1e-usb-smmu=1 x1e-hid-irq=2 snap_i2c_fnkeys=1 x1e-touch-native=0 x1e-cpufreq=3 x1e-batt=1 x1e-gpu-probe=0 x1e-native-metal=0 x1e-wifi=0 x1e-bt=0 x1e-audio=0 x1e-backlight=0 x1e-sleep=0 x1e-lid=0 x1e-dpu-vsync=0 x1e-dpu-flip=0 x1e-dpu-irq=0 x1e-dpu-90hz=0 x1e-dpu-pcc=0 x1e-dpu-10bit=0 x1e-memlat=0 x1e-dp-auto=0 x1e-typec-pan=0 x1e-ext=0 x1e-vtpv=0 x1e-cdsp=0 x1e-camera=0"
+enabled = true
+
+# ASUS Vivobook 14 X1407QA Stage 4 bring-up probe:
+# Safe CPU Metal at native 1920x1200@1x + read-only DPU SMMU probe + GPU CX/GMU/RSCC hardware probe.
+[[entry]]
+id = "macos-x1407qa-probe"
+title = "macOS 27 - X1407QA Probe (CPU graphics, DPU SMMU + GPU probe)"
+type = "xnu"
+path = "Payloads/kc-x1e.macho"
+args = "-v vc-text=1 cpus=8 sheng-smp=1 rootauth=0 amfi_get_out_of_my_way=1 lp-sip0=2050 droidvm-display-hz=60 droidvm-timebase-hz=24000000 ca-free-wakeup=1 ca-triple-buffer=1 x1e-panic-wait=25 k27-deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/ospredictiond,/usr/libexec/dasd x1e-scale=1 x1e-fb-bgra=1 x1e-usb-host=1 x1e-usb-smmu=1 x1e-hid-irq=2 snap_i2c_fnkeys=1 x1e-touch-native=0 x1e-cpufreq=3 x1e-batt=1 x1e-gpu-probe=1 x1e-gpu-power=2 x1e-native-metal=0 x1e-dpu-vsync=1 x1e-dpu-irq=1 x1e-dpu-smmu-probe=1 x1e-dpu-flip=0 x1e-dpu-90hz=0 x1e-dpu-pcc=0 x1e-dpu-10bit=0 x1e-wifi=0 x1e-bt=0 x1e-audio=0 x1e-backlight=0 x1e-sleep=0 x1e-lid=0 x1e-memlat=0 x1e-dp-auto=0 x1e-typec-pan=0 x1e-ext=0 x1e-vtpv=0 x1e-cdsp=0 x1e-camera=0"
+enabled = true
+
+# ASUS Vivobook 14 X1407QA full native graphics:
+# Adreno X1-45 (gen71500) NativeMetal + Single-LM DPU zero-copy flip + GPU-scaled HiDPI (needs NativeAdrenoMetalV2.bundle).
+[[entry]]
+id = "macos-x1407qa"
+title = "macOS 27 - X1407QA (60 Hz, native Adreno X1-45 GPU)"
+type = "xnu"
+path = "Payloads/kc-x1e.macho"
+args = "-v vc-text=1 cpus=8 sheng-smp=1 rootauth=0 amfi_get_out_of_my_way=1 lp-sip0=2050 droidvm-display-hz=60 droidvm-timebase-hz=24000000 ca-free-wakeup=1 ca-triple-buffer=1 x1e-panic-wait=25 k27-deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/ospredictiond,/usr/libexec/dasd x1e-scale=1 x1e-iomfb-hwscale=2 x1e-native-metal=1 x1e-fb-bgra=1 x1e-gpu-probe=1 x1e-gpu-irq=1 x1e-gpu-dcvs=1 x1e-gpu-preempt=3 x1e-gpu-bw-fix=1 x1e-gpu-llcc=1 x1e-gpu-pt-wb=1 x1e-gpu-actlr=0x303 x1e-gpu-2m-pages=1 x1e-gpu-va-gib=7 x1e-gpu-anim-opp=8 x1e-gpu-dcvs-min=2 x1e-gpu-dcvs-swap-opp=6 x1e-gpu-slumber=0 x1e-ddr-bw-floor=1 x1e-dpu-vsync=1 x1e-dpu-irq=1 x1e-dpu-flip=2 x1e-dpu-ubwc=0 x1e-relbuf-info=1 x1e-surface-fence=1 x1e-hid-irq=2 snap_i2c_fnkeys=1 x1e-cpufreq=3 x1e-batt=1 x1e-dpu-90hz=0 x1e-dpu-pcc=0 x1e-dpu-10bit=0 x1e-wifi=0 x1e-bt=0 x1e-audio=0 x1e-backlight=0 x1e-sleep=0 x1e-lid=0 x1e-memlat=0 x1e-dp-auto=0 x1e-typec-pan=0 x1e-ext=0 x1e-vtpv=0 x1e-cdsp=0 x1e-camera=0"
 enabled = true

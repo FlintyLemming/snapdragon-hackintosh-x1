@@ -194,6 +194,7 @@ fi
 
 python3 - "$RECIPE" "$AES_SRC" "$STANDIN_SRC" "$AES_INC" "$AES_OUT" "$STANDIN_OUT" "$NVME_SRC" "$NVME_OUT" "$SDK_KERN_INC" "$DISP_SRC" "$DISP_INC" "$DISP_OUT" "$METAL_SRC" "$METAL_OUT" "$EAN_SRC" "$EAN_OUT" "$NET_SRC" "$NET_OUT" "$NET_INC" "$HID_DIR" "$HID_OUT" "$USB_SRC" "$USB_OUT" "$GPU_PROBE_SRC" "$GPU_PROBE_OUT" <<'PY'
 import json
+import lzma
 import os
 import shlex
 import subprocess
@@ -738,13 +739,20 @@ gpu_fw_c = gpu_probe_out / f"gpu_fw_blobs_{board}.c"
 gpu_fw_obj = gpu_probe_out / f"gpu_fw_blobs_{board}.o"
 
 # Generate build-time firmware blobs from local /lib/firmware (never committed to git).
-# Keyed by X1E_BOARD so switching boards never reuses stale blobs, and emitting 0-byte stubs
-# on asus-x1407qa so LENOVO/83ED ZAP firmware is never accidentally embedded into Purwa builds.
+# Keyed by X1E_BOARD so switching boards never reuses stale blobs, with automatic .xz
+# decompression fallback (e.g. qcdxkmsucpurwa.mbn.xz on Purwa) and clean 0-byte stubs
+# when firmware is absent on the build host.
 if board == "lenovo-83ed":
     fw_specs = [
         ("x1e_gmu_fw", Path("/lib/firmware/qcom/gen70500_gmu.bin")),
         ("x1e_sqe_fw", Path("/lib/firmware/qcom/gen70500_sqe.fw")),
         ("x1e_zap_fw", Path("/lib/firmware/qcom/x1e80100/LENOVO/83ED/qcdxkmsuc8380.mbn")),
+    ]
+elif board == "asus-x1407qa":
+    fw_specs = [
+        ("x1e_gmu_fw", Path("/lib/firmware/qcom/gen71500_gmu.bin")),
+        ("x1e_sqe_fw", Path("/lib/firmware/qcom/gen71500_sqe.fw")),
+        ("x1e_zap_fw", Path("/lib/firmware/qcom/x126100/ASUSTeK/vivobook-16/qcdxkmsucpurwa.mbn")),
     ]
 else:
     fw_specs = [
@@ -754,7 +762,14 @@ else:
     ]
 parts = [f"/* Generated for X1E_BOARD={board} */\n#include <stdint.h>\n"]
 for sym, fpath in fw_specs:
-    raw = fpath.read_bytes() if (fpath is not None and fpath.is_file()) else b""
+    raw = b""
+    if fpath is not None:
+        if fpath.is_file():
+            raw = fpath.read_bytes()
+        else:
+            xz_path = Path(f"{fpath}.xz")
+            if xz_path.is_file():
+                raw = lzma.decompress(xz_path.read_bytes())
     parts.append(f"const uint32_t {sym}_size = {len(raw)}u;\n")
     parts.append(f"const uint8_t {sym}[] = {{\n")
     if raw:

@@ -8,6 +8,7 @@
 #include "X1EAdrenoCp.h"
 #include "X1EAdrenoGmu.h"
 #include "X1EAdrenoPreempt.h"
+#include "X1EGpuDcvsPolicy.h"
 #include "NativeAdrenoABI.h"
 #include "X1EHandleIndex.h"
 #include "X1EPlatformShared.h"
@@ -411,8 +412,13 @@ bool NativeAdrenoGpuPublished::init(OSDictionary *dict)
         return false;
     setName("NativeAdrenoGpuPublished");
     setProperty("IOClass", "NativeAdrenoGpuPublished");
+#ifdef X1E_BOARD_ASUS_X1407QA
+    setProperty("chip-id", 0x43030C00ULL, 32);
+    setProperty("model", "Qualcomm Adreno X1-45");
+#else
     setProperty("chip-id", 0x43050C01ULL, 32);
     setProperty("model", "Qualcomm Adreno X1-85");
+#endif
     setProperty("NativeSandboxGrantProcess", "*");
     if (!gScanLock)
         gScanLock = IOSimpleLockAlloc();
@@ -897,8 +903,13 @@ IOReturn NativeAdrenoUserClient::dispatchAbiMethod(uint32_t selector, IOExternal
             return kIOReturnBadArgument;
         auto *out = static_cast<NativeAdrenoAbiDeviceInfo *>(args->structureOutput);
         memset(out, 0, sizeof(*out));
+#ifdef X1E_BOARD_ASUS_X1407QA
+        out->chip_id          = 0x43030C00u; // Adreno X1-45 (gen71500 / Purwa)
+        out->gmem_bytes       = 0x180000u;   // 1.5 MiB GMEM
+#else
         out->chip_id          = 0x43050C01u; // Adreno X1-85 (C512v2)
         out->gmem_bytes       = 3u * 1024u * 1024u;
+#endif
         out->gmem_base        = 0x01000000ULL;
         out->uche_trap_base   = 0x1FFFFFFFFF000ULL;
         out->va_start         = fVaStart;
@@ -1917,7 +1928,7 @@ static int x1eGpuOcMaxOppSysctl(struct sysctl_oid *oidp, void *arg1, int arg2, s
     if (error || !req->newptr)
         return error;
     const int cmdMax = static_cast<int>(x1eGmuGetCmdDbMaxOpp());
-    if (value != 0 && (value < 11 || value > cmdMax))
+    if (value != 0 && (value < static_cast<int>(x1e_dcvs::kMaxSafeOpp) || value > cmdMax))
         return EINVAL;
     __atomic_store_n(&gX1EGpuOcMaxOpp, static_cast<int32_t>(value), __ATOMIC_RELEASE);
     x1eAdrenoServiceRefreshTelemetry();
@@ -1940,7 +1951,7 @@ static int x1eGpuFuseInfoSysctl(struct sysctl_oid *oidp, void *arg1, int arg2, s
     x1eGmuGetFuseInfo(&fi);
     char buf[256] = {};
     snprintf(buf, sizeof(buf),
-             "ok=%u raw=%#x bin=%u fuseMax=%u cmdDbMax=%u maxGfxLvl=%u ocMax=%u effMax=%u tmCap=%d votes=[11:%#x 12:%#x 13:%#x]",
+             "ok=%u raw=%#x bin=%u fuseMax=%u cmdDbMax=%u maxGfxLvl=%u ocMax=%u effMax=%u tmCap=%d votes=[%u:%#x %u:%#x %u:%#x]",
              fi.fuseReadOk ? 1u : 0u,
              fi.rawWord,
              fi.speedBin,
@@ -1950,7 +1961,9 @@ static int x1eGpuFuseInfoSysctl(struct sysctl_oid *oidp, void *arg1, int arg2, s
              fi.ocMaxOpp,
              fi.effMaxOpp,
              static_cast<int>(__atomic_load_n(&x1e_gpu_thermal_max_opp, __ATOMIC_RELAXED)),
-             fi.oppVotes[0], fi.oppVotes[1], fi.oppVotes[2]);
+             x1e_dcvs::kMaxTableOpp - 2u, fi.oppVotes[0],
+             x1e_dcvs::kMaxTableOpp - 1u, fi.oppVotes[1],
+             x1e_dcvs::kMaxTableOpp,      fi.oppVotes[2]);
     return SYSCTL_OUT(req, buf, strlen(buf) + 1u);
 }
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, x1e_gpu_fuse_info,
@@ -2000,8 +2013,13 @@ void x1eAdrenoServicePublish()
         gGpuSysctlsRegistered = true;
     }
     x1eAdrenoServiceRefreshTelemetry();
+#ifdef X1E_BOARD_ASUS_X1407QA
+    IOLog("[x1e-gpu] *** NativeAdrenoGpuPublished registered on IOResources (ABI v%u, chip 0x43030c00) ***\n",
+          NativeAdrenoAbiVersion);
+#else
     IOLog("[x1e-gpu] *** NativeAdrenoGpuPublished registered on IOResources (ABI v%u, chip 0x43050c01) ***\n",
           NativeAdrenoAbiVersion);
+#endif
 }
 
 void x1eAdrenoServiceRefreshTelemetry()

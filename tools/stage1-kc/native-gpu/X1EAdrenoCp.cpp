@@ -1088,7 +1088,11 @@ static bool programA740HwAndRingLocked(volatile uint32_t *gpuVa,
     gpuWr64(gpuVa, kRegSecvidTsbBase, 0);
     gpuWr(gpuVa, kRegSecvidTsbSize, 0);
 
+#ifdef X1E_BOARD_ASUS_X1407QA
+    gmuWr(gmuCoreVa, kRegGmuCgcMode, 0x00020222u); // Adreno X1-45 (gen71500 / Purwa, a7xx_catalog.c)
+#else
     gmuWr(gmuCoreVa, kRegGmuCgcMode, 0x00020202u);
+#endif
     gmuWr(gmuCoreVa, kRegGmuCgcDelay, 0x00010111u);
     gmuWr(gmuCoreVa, kRegGmuCgcHyst, 0x00005555u);
     if (gpuRd(gpuVa, kRegRbbmClockCntl) != 0x8AA8AA82u) {
@@ -1115,7 +1119,11 @@ static bool programA740HwAndRingLocked(volatile uint32_t *gpuVa,
     gpuWr64(gpuVa, kRegUcheTrapBase, 0x1FFFFFFFFF000ULL);
     gpuWr64(gpuVa, kRegUcheWriteThruBase, 0x1FFFFFFFFF000ULL);
     gpuWr64(gpuVa, kRegUcheGmemMin, 0x01000000ULL);
+#ifdef X1E_BOARD_ASUS_X1407QA
+    gpuWr64(gpuVa, kRegUcheGmemMax, 0x01000000ULL + 0x180000ULL - 1ULL); // 1.5 MiB GMEM (0x0117FFFF)
+#else
     gpuWr64(gpuVa, kRegUcheGmemMax, 0x01000000ULL + 3ULL * 0x100000ULL - 1ULL); // 3 MiB GMEM
+#endif
     gpuWr(gpuVa, kRegUcheCacheWays, 1u << 23);
     gpuWr(gpuVa, kRegCpAhbCntl, 1u);
     gpuWr(gpuVa, kRegRbbmPerfctrCntl, 1u);
@@ -1740,6 +1748,9 @@ static void servicePreemptLocked()
             nudgePreemptYieldLocked(hwWptr);
         } else if (act == x1e_gpu::PreemptAction::TimeoutDead) {
             markPreemptDeadLocked("switch-timeout-1s");
+            if (gCp.preempt.loadedRing != 0u || (cntl & 1u)) {
+                recoverHungGpuLocked("preempt-switch-timeout");
+            }
             return;
         }
     }
@@ -2474,9 +2485,12 @@ IOReturn x1eGpuWaitFence(uint64_t fence, uint64_t timeoutNs)
                     if (timeoutNs >= 500000000ULL && gCp.recoverEnabled) {
                         IOLockLock(gCp.lock);
                         if (static_cast<int32_t>(readDoneForFence(target, nullptr) - target) < 0) {
-                            __atomic_add_fetch(&gCp.faults, 1ULL, __ATOMIC_RELAXED);
-                            updateSharedStatus();
-                            recoverHungGpuLocked("fence-timeout-irq");
+                            const uint32_t cb0Fsr = rd32(gCp.smmu, gCp.cb0Off + 0x58u);
+                            const bool recOk = recoverHungGpuLocked("fence-timeout-irq");
+                            if (cb0Fsr != 0u || !recOk) {
+                                __atomic_add_fetch(&gCp.faults, 1ULL, __ATOMIC_RELAXED);
+                                updateSharedStatus();
+                            }
                         }
                         IOLockUnlock(gCp.lock);
                     }
@@ -2543,9 +2557,12 @@ IOReturn x1eGpuWaitFence(uint64_t fence, uint64_t timeoutNs)
                 if (timeoutNs >= 500000000ULL && gCp.recoverEnabled) {
                     IOLockLock(gCp.lock);
                     if (static_cast<int32_t>(readDoneForFence(target, nullptr) - target) < 0) {
-                        __atomic_add_fetch(&gCp.faults, 1ULL, __ATOMIC_RELAXED);
-                        updateSharedStatus();
-                        recoverHungGpuLocked("fence-timeout-poll");
+                        const uint32_t cb0Fsr = rd32(gCp.smmu, gCp.cb0Off + 0x58u);
+                        const bool recOk = recoverHungGpuLocked("fence-timeout-poll");
+                        if (cb0Fsr != 0u || !recOk) {
+                            __atomic_add_fetch(&gCp.faults, 1ULL, __ATOMIC_RELAXED);
+                            updateSharedStatus();
+                        }
                     }
                     IOLockUnlock(gCp.lock);
                 }
