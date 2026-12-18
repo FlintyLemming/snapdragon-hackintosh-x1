@@ -236,13 +236,15 @@ class TestBuildX1Adt(unittest.TestCase):
             "has-round-cornered-mac-display",
             "partially-occluded-display",
             "supports-burnin-mitigation",
+            "front-cam-offset-from-center",
+            "artwork-device-subtype",
         ):
             self.assertNotIn(oled_prop, product)
         # Non-OLED K114cAP MobileGestalt properties remain intact
         self.assertEqual(decode_cstr(product["graphics-featureset-class"]), "APPLE10")
         self.assertEqual(decode_u32(product["display-mirroring"]), 1)
 
-        # Explicit overrides restore wide gamut and OLED display flags when requested
+        # Explicit overrides restore wide gamut and OLED/notch display flags when requested
         ov_root, ov_end = parse_adt(raw_override)
         self.assertEqual(ov_end, len(raw_override))
         ov_prod = ov_root["children"]["product"]["props"]
@@ -255,6 +257,8 @@ class TestBuildX1Adt(unittest.TestCase):
             "supports-burnin-mitigation",
         ):
             self.assertEqual(decode_u32(ov_prod[oled_prop]), 1)
+        self.assertEqual(ov_prod["front-cam-offset-from-center"], adt_mod.IDENTITIES["Mac17,11"]["front_cam_offset"])
+        self.assertEqual(decode_u32(ov_prod["artwork-device-subtype"]), 1986)
 
     def test_no_i2c_hid_and_stage1_readonly(self):
         # Normal mode MUST reject missing APFS root/boot UUIDs
@@ -310,6 +314,8 @@ class TestBuildX1Adt(unittest.TestCase):
             self.assertNotIn("has-round-cornered-mac-display", prod)
             self.assertNotIn("partially-occluded-display", prod)
             self.assertNotIn("supports-burnin-mitigation", prod)
+            self.assertNotIn("front-cam-offset-from-center", prod)
+            self.assertNotIn("artwork-device-subtype", prod)
 
 
 if __name__ == "__main__":

@@ -366,6 +366,7 @@ class XnuDisplay : public IOMobileFramebufferLegacy {
 public:
     int dp0MirrorCtl(int cmd);   // 5.43: 13 = mirror on, 14 = off, 15 = read-only pipeline dump
     bool backlightEnabled() const { return fBacklightEnabled; }
+    void setLidBlanked(bool closed);
     bool start(IOService *) override;
     void stop(IOService *) override;
     bool start_hardware() override;
@@ -450,6 +451,7 @@ private:
     uint32_t fSwapNitsRejected = 0;
     uint32_t fSwapNitsRejectedSeen = 0;
     bool fBacklightEnabled = false;
+    bool fBacklightExternal = true;
     void drainBacklightSwap_gated();
     bool fPccEnabled = false;
     uint32_t fPccMode = 0; // 0=off, 1=gamma-2.2 compensated (TrueTone/NightShift), 2=raw linear
@@ -1607,6 +1609,8 @@ static int x1EdpSetPercent(int pct)
 
 static int x1EdpStep(int delta)
 {
+    if (!gX1BrightnessInited)
+        x1EdpEnsureInited(nullptr, nullptr);
     uint16_t cur = gX1BrightnessRaw;
     int best = 0;
     int bestDiff = 0x7fffffff;
@@ -4724,27 +4728,44 @@ static void x1LidPollTick(thread_call_param_t, thread_call_param_t)
     if (shared)
         __atomic_store_n(&shared->lidOpen, curOpen ? 1u : 0u, __ATOMIC_RELEASE);
 
-    if (x1_sleep_enabled() && (!shared || __atomic_load_n(&shared->systemSleeping, __ATOMIC_ACQUIRE) == 0u)) {
-        if (IOPMrootDomain *rd = IOService::getPMRootDomain()) {
+    if (gX1LidEnabled && (!shared || __atomic_load_n(&shared->systemSleeping, __ATOMIC_ACQUIRE) == 0u)) {
+        const bool sleepEn = x1_sleep_enabled();
+        IOPMrootDomain *rd = sleepEn ? IOService::getPMRootDomain() : nullptr;
+        if (!sleepEn || rd) {
             if (!gX1LidPublished) {
                 gX1LidPublished = true;
                 gX1LidReportedState = curOpen;
                 gX1LidCandState = curOpen;
                 gX1LidCandStreak = 0u;
-                rd->receivePowerNotification(kIOPMEnableClamshell |
-                                             (curOpen ? kIOPMClamshellOpened : kIOPMClamshellClosed));
-                IOLog("[x1-sleep] Clamshell monitor initialized (GPIO92 lid=%d)\n", curOpen);
+                if (sleepEn) {
+                    rd->receivePowerNotification(kIOPMEnableClamshell |
+                                                 (curOpen ? kIOPMClamshellOpened : kIOPMClamshellClosed));
+                    IOLog("[x1-sleep] Clamshell monitor initialized (GPIO92 lid=%d)\n", curOpen);
+                } else {
+                    XnuDisplay *disp = __atomic_load_n(&gX1Display, __ATOMIC_ACQUIRE);
+                    IOLog("[x1-lid] Lid monitor initialized (GPIO92 lid=%d, sleep=0, bl=%d)\n",
+                          curOpen, (disp && disp->backlightEnabled()) ? 1 : 0);
+                }
             } else if (curOpen != gX1LidReportedState) {
                 if (curOpen == gX1LidCandState) {
                     if (++gX1LidCandStreak >= 3u) { // 150 ms debounce (3 * 50 ms)
                         gX1LidReportedState = curOpen;
                         gX1LidCandStreak = 0u;
-                        if (curOpen) {
-                            rd->receivePowerNotification(kIOPMEnableClamshell | kIOPMClamshellOpened | kIOPMSetValue);
-                            IOLog("[x1-sleep] Lid OPENED -> notifying IOPMrootDomain\n");
+                        if (sleepEn) {
+                            if (curOpen) {
+                                rd->receivePowerNotification(kIOPMEnableClamshell | kIOPMClamshellOpened | kIOPMSetValue);
+                                IOLog("[x1-sleep] Lid OPENED -> notifying IOPMrootDomain\n");
+                            } else {
+                                rd->receivePowerNotification(kIOPMEnableClamshell | kIOPMClamshellClosed);
+                                IOLog("[x1-sleep] Lid CLOSED -> notifying IOPMrootDomain (triggering sleep)\n");
+                            }
                         } else {
-                            rd->receivePowerNotification(kIOPMEnableClamshell | kIOPMClamshellClosed);
-                            IOLog("[x1-sleep] Lid CLOSED -> notifying IOPMrootDomain (triggering sleep)\n");
+                            XnuDisplay *disp = __atomic_load_n(&gX1Display, __ATOMIC_ACQUIRE);
+                            const bool blEn = disp && disp->backlightEnabled();
+                            IOLog("[x1-lid] Lid %s (GPIO92=%d, sleep=0, bl=%d)\n",
+                                  curOpen ? "OPENED" : "CLOSED", curOpen, blEn ? 1 : 0);
+                            if (blEn)
+                                disp->setLidBlanked(!curOpen);
                         }
                     }
                 } else {
@@ -5475,7 +5496,10 @@ bool XnuDisplay::start_hardware()
     if (fBacklightEnabled && !fBacklight) {
 #ifdef X1_BOARD_ASUS_X1407QA
         x1EdpEnsureInited(nullptr, nullptr);
-        if (gX1SpmiBlState.ready) {
+        if (fBacklightExternal) {
+            IOLog("XnuDisplay: x1-backlight=2 (external=1) SPMI PWM initialized (ready=%d fail=%d)\n",
+                  gX1SpmiBlState.ready ? 1 : 0, gX1SpmiBlState.failCode);
+        } else if (gX1SpmiBlState.ready) {
             X1Backlight *bl = X1Backlight::create(this);
             __atomic_store_n(&fBacklight, bl, __ATOMIC_RELEASE);
         } else {
@@ -5483,8 +5507,14 @@ bool XnuDisplay::start_hardware()
                   gX1SpmiBlState.failCode);
         }
 #else
-        X1Backlight *bl = X1Backlight::create(this);
-        __atomic_store_n(&fBacklight, bl, __ATOMIC_RELEASE);
+        if (fBacklightExternal) {
+            x1EdpEnsureInited(nullptr, nullptr);
+            IOLog("XnuDisplay: x1-backlight=2 (external=1) eDP AUX initialized (raw=%u/%u)\n",
+                  (unsigned)gX1BrightnessRaw, (unsigned)gX1BrightnessMaxRaw);
+        } else {
+            X1Backlight *bl = X1Backlight::create(this);
+            __atomic_store_n(&fBacklight, bl, __ATOMIC_RELEASE);
+        }
 #endif
     }
     IOLog("XnuDisplay: hardware started\n");
@@ -6320,6 +6350,33 @@ IOReturn XnuDisplay::do_power_state_change_gated()
     }
     powerstate_notify(true, on);
     return kIOReturnSuccess;
+}
+
+void XnuDisplay::setLidBlanked(bool closed)
+{
+    if (fPanel || !fBacklightEnabled)
+        return;
+    if (!gX1BrightnessInited)
+        x1EdpEnsureInited(nullptr, nullptr);
+    if (closed) {
+        if (gX1BrightnessRaw > 0u)
+            gX1BrightnessSavedRaw = gX1BrightnessRaw;
+        if (X1Backlight *bl = __atomic_load_n(&fBacklight, __ATOMIC_ACQUIRE))
+            bl->setDisplayPower(false, 0u);
+        (void)x1EdpSetRaw(0u, false);
+    } else {
+#ifdef X1_BOARD_ASUS_X1407QA
+        const uint16_t defaultWake = (gX1BrightnessMaxRaw >= 2u)
+            ? static_cast<uint16_t>((static_cast<uint32_t>(gX1BrightnessMaxRaw) + 1u) / 2u)
+            : x1_spmi_bl::kDefaultWakeRaw;
+#else
+        const uint16_t defaultWake = 1024u;
+#endif
+        const uint16_t wakeRaw = gX1BrightnessSavedRaw > 0u ? gX1BrightnessSavedRaw : defaultWake;
+        (void)x1EdpSetRaw(wakeRaw, true);
+        if (X1Backlight *bl = __atomic_load_n(&fBacklight, __ATOMIC_ACQUIRE))
+            bl->setDisplayPower(true, wakeRaw);
+    }
 }
 
 IOReturn XnuDisplay::callPlatformFunction(const OSSymbol *functionName, bool waitForFunction,
@@ -10635,8 +10692,10 @@ bool XnuDisplay::createDisplayAttributes()
         if (!timingsOk)
             break;
 #ifdef X1_BOARD_ASUS_X1407QA
+        // BOE 0x0929 14-inch 1920x1200 16:10 non-notched LCD (avoid Apple notched K114cAP 0xa068
+        // and Retina 0xa04* overrides that synthesize 1836x1146/918x573 or extra scaled modes).
         if (!(appendString(product, "ManufacturerID", fPanel ? "CYS" : "APP") &&
-              appendNumber(product, "ProductID", fPanel ? 0xbc5a : 0xa068) &&
+              appendNumber(product, "ProductID", fPanel ? 0xbc5a : 0x0929) &&
               appendNumber(product, "SerialNumber", displaySerial) &&
               appendString(product, "ProductName", fPanel ? "TYPEC" : "Built-in LCD Display") &&
               appendNumber(product, "WeekOfManufacture", fPanel ? 5 : 42) &&
@@ -10698,8 +10757,12 @@ bool XnuDisplay::createDisplayAttributes()
         uint32_t blEn = 0;
         PE_parse_boot_argn("x1-backlight", &blEn, sizeof(blEn));
         fBacklightEnabled = !fPanel && (blEn != 0);
-        setProperty("external", fBacklightEnabled ? false : true);
-        IOLog("XnuDisplay: display external=%d (x1-backlight=%u)\n", fBacklightEnabled ? 0 : 1, blEn);
+        // x1-backlight=1: built-in display (external=0) + CoreBrightness / X1Backlight slider.
+        // x1-backlight=2: escape hatch keeping external=1 (never triggers Mac17,11 notch)
+        //                 while still initializing SPMI PWM / eDP AUX for Fn keys & lid blanking.
+        fBacklightExternal = fPanel || (blEn != 1u);
+        setProperty("external", fBacklightExternal);
+        IOLog("XnuDisplay: display external=%d (x1-backlight=%u)\n", fBacklightExternal ? 1 : 0, blEn);
         uint32_t pccEn = 0;
         PE_parse_boot_argn("x1-dpu-pcc", &pccEn, sizeof(pccEn));
         if (fPanel) pccEn = 0;

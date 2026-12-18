@@ -24,6 +24,7 @@
 #endif
 #include "X1UsbTouch.h"
 #include "X1UsbXhciABI.h"
+#include "X1UsbXhciPorts.h"
 #include "../native-display/X1PlatformShared.h"
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
@@ -76,8 +77,6 @@ static constexpr uint32_t kXhciWindowBytes = 0x8000u;
 static constexpr uint32_t kDwc3Gctl = 0xC110u;
 static constexpr uint32_t kDwc3Gsnpsid = 0xC120u;
 static constexpr uint32_t kDwc3Guctl = 0xC12Cu;
-static constexpr uint32_t kDwc3Gusb2PhyCfg = 0xC200u;
-static constexpr uint32_t kDwc3Gusb3PipeCtl = 0xC2C0u;
 
 static inline uint32_t mmioRead32(volatile uint32_t *base, uint32_t off)
 {
@@ -318,11 +317,13 @@ static IOBufferMemoryDescriptor *gSmmuL1Table = nullptr;
 static uint32_t gSmmuBank = ~0u;
 static uint32_t gSmmuPages = 0;
 
-// Permanent lightweight U3-resume guardian for all 3 X1E80100 DWC3 controllers:
+// Permanent lightweight U3-resume guardian for all DWC3 / DWC3-MP controllers:
 // AppleUSBXHCIPort briefly suspends root ports to U3 (PLS=3) right after Address Device,
 // and without Apple Type-C PM resources the port remains stuck in PLS=3.
-//   - USB3 (port[2], index 1): write LWS=1, PLS=0 (U0) directly
-//   - USB2 (port[1], index 0): write LWS=1, PLS=15 (Resume), wait 20 ms, then LWS=1, PLS=0 (U0)
+// Port protocol (USB2 vs USB3) is parsed from xHCI Supported Protocol Extended Capabilities
+// (with safe multi-port fallback) across all maxPorts (up to 16):
+//   - USB3 ports: write LWS=1, PLS=0 (U0) directly
+//   - USB2 ports: write LWS=1, PLS=15 (Resume), wait 20 ms, then LWS=1, PLS=0 (U0)
 static uint32_t gValidControllerMask = 0u;
 
 static void usbU3GuardianThread(void *, wait_result_t)
@@ -330,8 +331,8 @@ static void usbU3GuardianThread(void *, wait_result_t)
     IOMemoryMap *maps[kNumControllers] = {};
     volatile uint32_t *bases[kNumControllers] = {};
     uint32_t capLens[kNumControllers] = {};
-    uint32_t maxPortsArr[kNumControllers] = {};
-    uint32_t usb2ResumeCountdown[kNumControllers] = {};
+    x1_xhci::PortMap portMaps[kNumControllers] = {};
+    uint32_t usb2ResumeCountdown[kNumControllers][x1_xhci::kMaxPorts] = {};
     uint32_t wakeLogs = 0;
 
     const uint32_t mask = __atomic_load_n(&gValidControllerMask, __ATOMIC_ACQUIRE);
@@ -346,56 +347,44 @@ static void usbU3GuardianThread(void *, wait_result_t)
         maps[i] = m;
         bases[i] = reinterpret_cast<volatile uint32_t *>(m->getVirtualAddress());
         capLens[i] = mmioRead32(bases[i], 0x00u) & 0xffu;
-        maxPortsArr[i] = (mmioRead32(bases[i], 0x04u) >> 24) & 0xffu;
+        const uint32_t maxPorts = (mmioRead32(bases[i], 0x04u) >> 24) & 0xffu;
+        volatile uint32_t *b = bases[i];
+        portMaps[i] = x1_xhci::parsePortMap(
+            [b](uint32_t off) { return mmioRead32(b, off); }, kXhciWindowBytes, maxPorts);
     }
 
     for (;;) {
         for (uint32_t i = 0; i < kNumControllers; i++) {
             volatile uint32_t *base = bases[i];
-            if (!base || capLens[i] < 0x20u || maxPortsArr[i] == 0u) continue;
+            const auto &pm = portMaps[i];
+            if (!base || capLens[i] < 0x20u || pm.portCount == 0u) continue;
             uint32_t cmd = mmioRead32(base, capLens[i] + 0x00u);
             if (!(cmd & 1u)) {
-                usb2ResumeCountdown[i] = 0;
+                for (uint32_t p = 0; p < x1_xhci::kMaxPorts; p++)
+                    usb2ResumeCountdown[i][p] = 0u;
                 continue; // controller halted / resetting
             }
 
-            // Port 1 (USB2): handle 2-phase Resume (PLS=15 -> 20ms -> PLS=0)
-            uint32_t p1Off = capLens[i] + 0x400u;
-            uint32_t p1 = mmioRead32(base, p1Off);
-            uint32_t p1Pls = (p1 >> 5) & 0xfu;
-            if (usb2ResumeCountdown[i] > 0) {
-                if (--usb2ResumeCountdown[i] == 0) {
-                    if ((p1 & 3u) == 3u && p1Pls == 15u) {
-                        uint32_t wr0 = (p1 & 0x0E000200u) | (1u << 16); // LWS=1, PLS=0 (U0)
-                        mmioWrite32(base, p1Off, wr0);
-                        if (wakeLogs < 24u) {
-                            wakeLogs++;
-                            IOLog("[x1-usb] U3-WAKE %s port[1](USB2) -> U0 (after=%#x)\n",
-                                  kControllers[i].name, mmioRead32(base, p1Off));
-                        }
-                    }
-                }
-            } else if ((p1 & 3u) == 3u && p1Pls == 3u) {
-                uint32_t wr15 = (p1 & 0x0E000200u) | (1u << 16) | (15u << 5); // LWS=1, PLS=15 (Resume)
-                mmioWrite32(base, p1Off, wr15);
-                usb2ResumeCountdown[i] = 4u; // 4 * 5ms = 20ms USB2 resume signaling
+            for (uint32_t p = 0; p < pm.portCount; p++) {
+                const uint32_t pOff = capLens[i] + 0x400u + p * 0x10u;
+                const uint32_t psc = mmioRead32(base, pOff);
+                uint32_t wrVal = 0u;
+                const x1_xhci::U3WakeOp op = x1_xhci::stepPortU3Wake(
+                    pm.proto[p], psc, usb2ResumeCountdown[i][p], &wrVal);
+                if (op == x1_xhci::U3WakeOp::None)
+                    continue;
+                mmioWrite32(base, pOff, wrVal);
                 if (wakeLogs < 24u) {
                     wakeLogs++;
-                    IOLog("[x1-usb] U3-WAKE %s port[1](USB2) PLS=3 -> Resume(15)\n", kControllers[i].name);
-                }
-            }
-
-            // Port 2 (USB3): direct LWS=1, PLS=0 (U0)
-            if (maxPortsArr[i] >= 2u) {
-                uint32_t p2Off = capLens[i] + 0x410u;
-                uint32_t p2 = mmioRead32(base, p2Off);
-                if ((p2 & 3u) == 3u && (((p2 >> 5) & 0xfu) == 3u)) {
-                    uint32_t wr0 = (p2 & 0x0E000200u) | (1u << 16); // LWS=1, PLS=0 (U0)
-                    mmioWrite32(base, p2Off, wr0);
-                    if (wakeLogs < 24u) {
-                        wakeLogs++;
-                        IOLog("[x1-usb] U3-WAKE %s port[2](USB3) PLS=3 -> U0 (after=%#x)\n",
-                              kControllers[i].name, mmioRead32(base, p2Off));
+                    if (op == x1_xhci::U3WakeOp::Usb2StartResume) {
+                        IOLog("[x1-usb] U3-WAKE %s port[%u](USB2) PLS=3 -> Resume(15)\n",
+                              kControllers[i].name, p + 1u);
+                    } else if (op == x1_xhci::U3WakeOp::Usb2CompleteToU0) {
+                        IOLog("[x1-usb] U3-WAKE %s port[%u](USB2) -> U0 (after=%#x)\n",
+                              kControllers[i].name, p + 1u, mmioRead32(base, pOff));
+                    } else if (op == x1_xhci::U3WakeOp::Usb3DirectToU0) {
+                        IOLog("[x1-usb] U3-WAKE %s port[%u](USB3) PLS=3 -> U0 (after=%#x)\n",
+                              kControllers[i].name, p + 1u, mmioRead32(base, pOff));
                     }
                 }
             }
@@ -1232,7 +1221,7 @@ public:
     {
         uint32_t orig = value;
         uint32_t regOff = static_cast<uint32_t>((base + offset) & 0x7fffu);
-        bool isPortSc = (regOff == 0x420u || regOff == 0x430u);
+        bool isPortSc = x1_xhci::isPortScOffset(regOff);
         if (regOff == 0x20u) {
             // USBCMD: clear EU3S (bit 10)
             value &= ~(1u << 10);
@@ -1536,21 +1525,24 @@ bool X1UsbManager::start(IOService *provider)
                          (prtCapDir == 1u || prtCapDir == 3u);
 
         if (validHost && enableHost) {
-            // Apply X1E80100 DT quirks: force Host mode if OTG, disable clock gating (DSBLCLKGTNG),
-            // disable U2/U3 SUSPHY & ENBLSLPM, and enable GUCTL.HSTINAUTORETRY (bit 14).
+            const x1_xhci::PortMap portMap = x1_xhci::parsePortMap(
+                [base](uint32_t off) { return mmioRead32(base, off); }, kXhciWindowBytes, maxPorts);
+            IOLog("[x1-usb]   %s portMap: ports=%u usb2=%u(mask=%#x) usb3=%u(mask=%#x) src=%s\n",
+                  desc.name, portMap.portCount, portMap.usb2Count, portMap.usb2Mask,
+                  portMap.usb3Count, portMap.usb3Mask, portMap.fromExtCaps ? "xECP" : "fallback");
+
+            // Apply X1/X1P DWC3 host quirks: force Host mode if OTG, disable clock gating (DSBLCLKGTNG),
+            // disable U2/U3 SUSPHY & ENBLSLPM across all controller PHY indices (GUSB2PHYCFG(n),
+            // GUSB3PIPECTL(n)), and enable GUCTL.HSTINAUTORETRY (bit 14).
             uint32_t newGctl = (gctl & ~(3u << 12)) | (1u << 12) | 1u;
             if (newGctl != gctl) {
                 mmioWrite32(base, kDwc3Gctl, newGctl);
                 IOLog("[x1-usb]   %s GCTL %#x -> %#x (Host + DSBLCLKGTNG)\n", desc.name, gctl, newGctl);
             }
-            uint32_t phy2 = mmioRead32(base, kDwc3Gusb2PhyCfg);
-            uint32_t newPhy2 = phy2 & ~((1u << 6) | (1u << 8)); // clear SUSPHY & ENBLSLPM
-            if (newPhy2 != phy2)
-                mmioWrite32(base, kDwc3Gusb2PhyCfg, newPhy2);
-            uint32_t pipe3 = mmioRead32(base, kDwc3Gusb3PipeCtl);
-            uint32_t newPipe3 = pipe3 & ~(1u << 17); // clear U3 SUSPHY
-            if (newPipe3 != pipe3)
-                mmioWrite32(base, kDwc3Gusb3PipeCtl, newPipe3);
+            x1_xhci::clearDwc3PhySuspend(
+                [base](uint32_t off) { return mmioRead32(base, off); },
+                [base](uint32_t off, uint32_t val) { mmioWrite32(base, off, val); },
+                portMap);
             uint32_t guctl = mmioRead32(base, kDwc3Guctl);
             if (!(guctl & (1u << 14)))
                 mmioWrite32(base, kDwc3Guctl, guctl | (1u << 14));

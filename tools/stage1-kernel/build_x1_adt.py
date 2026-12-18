@@ -480,7 +480,7 @@ def build_adt(window_gib: int = 4, for_kc: bool = False, lp_sip0: int = 0, inclu
         ideal_colorspace = "sRGB" if gamut_val.lower() == "srgb" else "P3A"
         product_props.extend([
             ("product-id", ident["product_id"]),
-            ("front-cam-offset-from-center", ident["front_cam_offset"]),
+            *([("front-cam-offset-from-center", ident["front_cam_offset"])] if use_oled_props else []),
             ("compatible-app-variant", cstr("MacFamily20,1")),
             ("app-macho-architecture", cstr("arm64")),
             ("artwork-device-idiom", cstr("mac")),
@@ -494,7 +494,7 @@ def build_adt(window_gib: int = 4, for_kc: bool = False, lp_sip0: int = 0, inclu
             ("mobiledevice-min-ver", cstr("1857")),
             ("udid-version", u32(2)),
             ("artwork-scale-factor", u32(2)),
-            ("artwork-device-subtype", u32(1986)),
+            *([("artwork-device-subtype", u32(1986))] if use_oled_props else []),
             ("device-perf-memory-class", u32(16)),
             ("allow-32bit-apps", u32(1)),
         ])

@@ -1644,17 +1644,21 @@ static void nudgePreemptYieldLocked(uint32_t hwWptr)
     constexpr uint32_t kRingDwords = kSizeRing / 4u;
     if (hwWptr >= kRingDwords)
         return;
-    uint32_t rptr = gCp.memptrs[r].cpu[0];
-    uint32_t used = (gCp.wptr[r] - rptr) & (kRingDwords - 1u);
-    if (kRingDwords - 1u - used >= 13u) {
-        uint32_t yieldPkt[7] = {
-            pm4Type7(0x17u, 1u), 3u,              // CP_THREAD_CONTROL BOTH
-            pm4Type7(0x6Bu, 4u), 0u, 0u, 1u, 0u,  // CP_CONTEXT_SWITCH_YIELD
-        };
-        ringEmitOn(r, yieldPkt, 7u);
-    } else if (gCp.wptr[r] == hwWptr) {
+    if (gCp.wptr[r] != hwWptr) {
+        __asm__ volatile("dsb sy" ::: "memory");
+        writeWptrFenced(gCp.wptr[r]);
+        gCp.restoreWptr[r] = false;
         return;
     }
+    uint32_t rptr = gCp.memptrs[r].cpu[0];
+    uint32_t used = (gCp.wptr[r] - rptr) & (kRingDwords - 1u);
+    if (kRingDwords - 1u - used < 13u)
+        return;
+    uint32_t yieldPkt[7] = {
+        pm4Type7(0x17u, 1u), 3u,              // CP_THREAD_CONTROL BOTH
+        pm4Type7(0x6Bu, 4u), 0u, 0u, 1u, 0u,  // CP_CONTEXT_SWITCH_YIELD
+    };
+    ringEmitOn(r, yieldPkt, 7u);
     __asm__ volatile("dsb sy" ::: "memory");
     writeWptrFenced(gCp.wptr[r]);
     gCp.restoreWptr[r] = false;
@@ -2393,8 +2397,8 @@ IOReturn x1GpuSubmitIbs(const uint64_t *iovas, const uint32_t *dwords,
             pm4Type7(0x46u, 4u), fenceCtrl,
             static_cast<uint32_t>(fAddr), static_cast<uint32_t>(fAddr >> 32), f32,
             pm4Type7(0x17u, 1u), 3u,              // CP_THREAD_CONTROL BOTH
-            pm4Type7(0x6Bu, 4u), 0u, 0u, 1u, 0u,  // CP_CONTEXT_SWITCH_YIELD (before IFPC on)
-            pm4Type7(0x65u, 1u), 0x100u,          // CP_SET_MARKER IFPC on
+            pm4Type7(0x65u, 1u), 0x100u,          // CP_SET_MARKER IFPC on (must precede yield)
+            pm4Type7(0x6Bu, 4u), 0u, 0u, 1u, 0u,  // CP_CONTEXT_SWITCH_YIELD
         };
         ringEmitOn(r, epilogue, 34u);
     } else {

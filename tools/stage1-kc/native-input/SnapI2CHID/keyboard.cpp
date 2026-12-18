@@ -86,7 +86,9 @@ void SnapI2CHIDKeyboard::emit(void *ctx, uint32_t page, uint32_t usage, uint32_t
             static int sNativeBl = -1;
             if (sNativeBl < 0) {
                 uint32_t v = 0;
-                sNativeBl = (PE_parse_boot_argn("x1-backlight", &v, sizeof(v)) && v) ? 1 : 0;
+                /* x1-backlight=1 uses macOS CoreBrightness (external=0); x1-backlight=2 keeps external=1
+                 * and drives SPMI PWM / eDP AUX directly via X1BrightnessStep on Fn keys. */
+                sNativeBl = (PE_parse_boot_argn("x1-backlight", &v, sizeof(v)) && v == 1u) ? 1 : 0;
             }
             static IOService *sDisp = nullptr;
             if (!sNativeBl && !sDisp) {
