@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
-// Host ASan/UBSan unit test for clean-room X1EMemlat SCMI 0x80 wire protocol.
+// Host ASan/UBSan unit test for clean-room X1Memlat SCMI 0x80 wire protocol.
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <vector>
 
-#include "X1EMemlat.h"
+#include "X1Memlat.h"
 
 namespace {
 
@@ -32,13 +32,13 @@ struct MockCpucp {
         injectFail = false;
         rejectProto80 = false;
         failOnParam = 0;
-        auto *shm = reinterpret_cast<x1e_cpufreq::ScmiShmem *>(shmem);
-        shm->channel_status = x1e_cpufreq::kChanFree;
+        auto *shm = reinterpret_cast<x1_cpufreq::ScmiShmem *>(shmem);
+        shm->channel_status = x1_cpufreq::kChanFree;
     }
 
     void processPending() {
-        auto *shm = reinterpret_cast<x1e_cpufreq::ScmiShmem *>(shmem);
-        if (shm->channel_status & x1e_cpufreq::kChanFree)
+        auto *shm = reinterpret_cast<x1_cpufreq::ScmiShmem *>(shmem);
+        if (shm->channel_status & x1_cpufreq::kChanFree)
             return;
 
         uint32_t hdr = shm->msg_header;
@@ -57,7 +57,7 @@ struct MockCpucp {
             cm.payload[i] = shm->msg_payload[i];
         log.push_back(cm);
 
-        if (proto == x1e_memlat::kProtoQcomGeneric && msgId == x1e_memlat::kMsgVersion) {
+        if (proto == x1_memlat::kProtoQcomGeneric && msgId == x1_memlat::kMsgVersion) {
             if (rejectProto80) {
                 shm->msg_payload[0] = static_cast<uint32_t>(-1); // SCMI_NOT_SUPPORTED
                 shm->length = 8u;
@@ -66,25 +66,25 @@ struct MockCpucp {
                 shm->msg_payload[1] = 0x00010000u;
                 shm->length = 12u;
             }
-        } else if (proto == x1e_memlat::kProtoQcomGeneric && msgId == x1e_memlat::kMsgGetParam) {
+        } else if (proto == x1_memlat::kProtoQcomGeneric && msgId == x1_memlat::kMsgGetParam) {
             assert(nWords == 7u);
             assert(cm.payload[0] == 0u);
-            assert(cm.payload[1] == x1e_memlat::kAlgoMemlatLow);
-            assert(cm.payload[2] == x1e_memlat::kAlgoMemlatHigh);
-            assert(cm.payload[3] == x1e_memlat::kParamGetCurFreq);
+            assert(cm.payload[1] == x1_memlat::kAlgoMemlatLow);
+            assert(cm.payload[2] == x1_memlat::kAlgoMemlatHigh);
+            assert(cm.payload[3] == x1_memlat::kParamGetCurFreq);
             uint32_t hw = cm.payload[4];
             uint32_t mon = cm.payload[5];
             shm->msg_payload[0] = 0u;
-            if (hw == x1e_memlat::kHwDdr) shm->msg_payload[1] = 4224000u - mon * 1000u;
-            else if (hw == x1e_memlat::kHwLlcc) shm->msg_payload[1] = 1066000u;
+            if (hw == x1_memlat::kHwDdr) shm->msg_payload[1] = 4224000u - mon * 1000u;
+            else if (hw == x1_memlat::kHwLlcc) shm->msg_payload[1] = 1066000u;
             else shm->msg_payload[1] = 1u;
             shm->length = 12u;
         } else {
-            assert(proto == x1e_memlat::kProtoQcomGeneric);
+            assert(proto == x1_memlat::kProtoQcomGeneric);
             assert(nWords >= 4u);
             assert(cm.payload[0] == 0u);
-            assert(cm.payload[1] == x1e_memlat::kAlgoMemlatLow);
-            assert(cm.payload[2] == x1e_memlat::kAlgoMemlatHigh);
+            assert(cm.payload[1] == x1_memlat::kAlgoMemlatLow);
+            assert(cm.payload[2] == x1_memlat::kAlgoMemlatHigh);
             uint32_t pid = cm.payload[3];
             if (injectFail && pid == failOnParam) {
                 shm->msg_payload[0] = static_cast<uint32_t>(-2); // SCMI_INVALID_PARAMETERS
@@ -93,7 +93,7 @@ struct MockCpucp {
             }
             shm->length = 8u;
         }
-        shm->channel_status = x1e_cpufreq::kChanFree;
+        shm->channel_status = x1_cpufreq::kChanFree;
     }
 };
 
@@ -110,9 +110,9 @@ int main()
 {
     // 1. Verify full Hamoa start sequence wire encoding
     gMock.reset();
-    x1e_memlat::State st = {};
+    x1_memlat::State st = {};
     uint16_t tok = 1u;
-    int rc = x1e_memlat::startHamoa(gMock.txRegs, gMock.shmem, tok, mockDelayUs, st);
+    int rc = x1_memlat::startHamoa(gMock.txRegs, gMock.shmem, tok, mockDelayUs, st);
     assert(rc == 0);
     assert(st.protoVer == 0x10000u);
     assert(st.configured);
@@ -120,7 +120,7 @@ int main()
     assert(st.failedStep == 0u);
 
     // Expected total SCMI transactions:
-#ifdef X1E_BOARD_ASUS_X1407QA
+#ifdef X1_BOARD_ASUS_X1407QA
     // Purwa (8-CPU / 2-cluster):
     // 1 (version) + 1 (common_ev)
     // + group 0 (DDR): 1 (mem_grp) + 1 (grp_ev) + 3 monitors * 6 msgs = 20
@@ -128,10 +128,10 @@ int main()
     // + group 2 (DDR_QOS): 1 + 1 + 2 * 6 = 14
     // + 1 (sample_ms) + 1 (legacy_method) + 1 (start_timer) = 3
     // Total = 2 + 20 + 14 + 14 + 3 = 53 (txCount excludes version -> 52)
-    static_assert(x1e_memlat::kAllCpuMask == 0x0ffu, "Purwa 8-CPU mask");
-    static_assert(x1e_memlat::kDdrMonCount == 3u, "Purwa DDR monitor count");
-    static_assert(x1e_memlat::kLlccMonCount == 2u, "Purwa LLCC monitor count");
-    static_assert(x1e_memlat::kDdrQosMonCount == 2u, "Purwa DDR_QOS monitor count");
+    static_assert(x1_memlat::kAllCpuMask == 0x0ffu, "Purwa 8-CPU mask");
+    static_assert(x1_memlat::kDdrMonCount == 3u, "Purwa DDR monitor count");
+    static_assert(x1_memlat::kLlccMonCount == 2u, "Purwa LLCC monitor count");
+    static_assert(x1_memlat::kDdrQosMonCount == 2u, "Purwa DDR_QOS monitor count");
     assert(gMock.log.size() == 53u);
     assert(st.txCount == 52u);
 #else
@@ -142,10 +142,10 @@ int main()
     // + group 2 (DDR_QOS): 1 + 1 + 3 * 6 = 20
     // + 1 (sample_ms) + 1 (legacy_method) + 1 (start_timer) = 3
     // Total = 2 + 26 + 20 + 20 + 3 = 71 (txCount excludes version -> 70)
-    static_assert(x1e_memlat::kAllCpuMask == 0xfffu, "Hamoa 12-CPU mask");
-    static_assert(x1e_memlat::kDdrMonCount == 4u, "Hamoa DDR monitor count");
-    static_assert(x1e_memlat::kLlccMonCount == 3u, "Hamoa LLCC monitor count");
-    static_assert(x1e_memlat::kDdrQosMonCount == 3u, "Hamoa DDR_QOS monitor count");
+    static_assert(x1_memlat::kAllCpuMask == 0xfffu, "Hamoa 12-CPU mask");
+    static_assert(x1_memlat::kDdrMonCount == 4u, "Hamoa DDR monitor count");
+    static_assert(x1_memlat::kLlccMonCount == 3u, "Hamoa LLCC monitor count");
+    static_assert(x1_memlat::kDdrQosMonCount == 3u, "Hamoa DDR_QOS monitor count");
     assert(gMock.log.size() == 71u);
     assert(st.txCount == 70u);
 #endif
@@ -164,7 +164,7 @@ int main()
     // Verify msg[2]: DDR SET_MEM_GROUP (param 16, 16B hdr + 36B payload = 52B -> length 56)
     assert(gMock.log[2].length == 4u + 16u + 36u);
     assert(gMock.log[2].payload[3] == 16u);
-    assert(gMock.log[2].payload[4] == x1e_memlat::kAllCpuMask);
+    assert(gMock.log[2].payload[4] == x1_memlat::kAllCpuMask);
     assert(gMock.log[2].payload[5] == 0u); // DDR hwType
 
     // Verify msg[4]: DDR mon_0 SET_MONITOR (param 17, 36B payload)
@@ -185,7 +185,7 @@ int main()
     assert(gMock.log[7].payload[5] == 0u); // monIdx 0
     assert(gMock.log[7].payload[6] == 6u); // 6 rows
     assert(gMock.log[7].payload[7] == ((547u << 16) | 999u));
-#ifdef X1E_BOARD_ASUS_X1407QA
+#ifdef X1_BOARD_ASUS_X1407QA
     assert(gMock.log[7].payload[12] == ((4224u << 16) | 2957u));
 #else
     assert(gMock.log[7].payload[12] == ((4224u << 16) | 3860u));
@@ -193,11 +193,11 @@ int main()
     assert(gMock.log[7].payload[13] == 0u);
 
     // Verify DDR passive all-CPU monitor (ipmCeil=0 -> monType=1)
-    const size_t passiveIdx = 4u + (x1e_memlat::kDdrMonCount - 1u) * 6u;
+    const size_t passiveIdx = 4u + (x1_memlat::kDdrMonCount - 1u) * 6u;
     assert(gMock.log[passiveIdx].payload[3] == 17u);
-    assert(gMock.log[passiveIdx].payload[4] == x1e_memlat::kAllCpuMask);
+    assert(gMock.log[passiveIdx].payload[4] == x1_memlat::kAllCpuMask);
     assert(gMock.log[passiveIdx].payload[6] == 1u); // monType == 1!
-    assert(gMock.log[passiveIdx].payload[7] == x1e_memlat::kDdrMonCount - 1u);
+    assert(gMock.log[passiveIdx].payload[7] == x1_memlat::kDdrMonCount - 1u);
 
     // Verify last 3 messages: sample_ms (31), legacy (39), start_timer (0x12 / param 36)
     const size_t n = gMock.log.size();
@@ -206,23 +206,23 @@ int main()
     assert(gMock.log[n - 1u].msgId == 0x12u && gMock.log[n - 1u].payload[3] == 36u && gMock.log[n - 1u].length == 20u);
 
     // 2. Verify GET_PARAM cur freq queries
-    int qrc = x1e_memlat::queryAllCurFreqs(gMock.txRegs, gMock.shmem, tok, mockDelayUs, st);
+    int qrc = x1_memlat::queryAllCurFreqs(gMock.txRegs, gMock.shmem, tok, mockDelayUs, st);
     assert(qrc == 0);
-    assert(st.ddrKhz[0] == 4224000u && st.ddrKhz[x1e_memlat::kDdrMonCount - 1u] == 4224000u - (x1e_memlat::kDdrMonCount - 1u) * 1000u);
-#ifdef X1E_BOARD_ASUS_X1407QA
+    assert(st.ddrKhz[0] == 4224000u && st.ddrKhz[x1_memlat::kDdrMonCount - 1u] == 4224000u - (x1_memlat::kDdrMonCount - 1u) * 1000u);
+#ifdef X1_BOARD_ASUS_X1407QA
     assert(st.ddrKhz[3] == 0u && st.llccKhz[2] == 0u && st.qosVal[2] == 0u);
 #endif
     assert(st.llccKhz[0] == 1066000u && st.qosVal[0] == 1u);
 
     // 3. Verify STOP_ACTIVITY and idempotent re-START (only START_TIMER, no duplicate SET_MEM_GROUP)
-    int src = x1e_memlat::stopHamoa(gMock.txRegs, gMock.shmem, tok, mockDelayUs, st);
+    int src = x1_memlat::stopHamoa(gMock.txRegs, gMock.shmem, tok, mockDelayUs, st);
     assert(src == 0);
     assert(!st.running);
     assert(st.configured);
     assert(gMock.log.back().msgId == 0x13u && gMock.log.back().payload[3] == 37u && gMock.log.back().length == 20u);
 
     size_t beforeRestart = gMock.log.size();
-    int rrc = x1e_memlat::startHamoa(gMock.txRegs, gMock.shmem, tok, mockDelayUs, st);
+    int rrc = x1_memlat::startHamoa(gMock.txRegs, gMock.shmem, tok, mockDelayUs, st);
     assert(rrc == 0);
     assert(st.running);
     assert(gMock.log.size() == beforeRestart + 1u);
@@ -231,19 +231,19 @@ int main()
     // 4. Verify error handling stops cleanly and records failedParam
     gMock.reset();
     gMock.injectFail = true;
-    gMock.failOnParam = x1e_memlat::kParamSetFreqMap;
-    x1e_memlat::State stErr = {};
-    int erc = x1e_memlat::startHamoa(gMock.txRegs, gMock.shmem, tok, mockDelayUs, stErr);
+    gMock.failOnParam = x1_memlat::kParamSetFreqMap;
+    x1_memlat::State stErr = {};
+    int erc = x1_memlat::startHamoa(gMock.txRegs, gMock.shmem, tok, mockDelayUs, stErr);
     assert(erc == -6);
     assert(stErr.lastScmiStatus == -2);
-    assert(stErr.failedParam == x1e_memlat::kParamSetFreqMap);
+    assert(stErr.failedParam == x1_memlat::kParamSetFreqMap);
     assert(!stErr.running);
 
     // 5. Verify fail-safe early exit when CPUCP rejects SCMI proto 0x80 (e.g. Purwa without 0x80)
     gMock.reset();
     gMock.rejectProto80 = true;
-    x1e_memlat::State stRej = {};
-    int prc = x1e_memlat::startHamoa(gMock.txRegs, gMock.shmem, tok, mockDelayUs, stRej);
+    x1_memlat::State stRej = {};
+    int prc = x1_memlat::startHamoa(gMock.txRegs, gMock.shmem, tok, mockDelayUs, stRej);
     assert(prc != 0);
     assert(stRej.failedStep == 1u);
     assert(stRej.verScmiStatus == -1);
@@ -251,8 +251,8 @@ int main()
     assert(!stRej.configured && !stRej.running);
     assert(gMock.log.size() == 1u); // sent ONLY VERSION, aborted immediately!
 
-#ifdef X1E_BOARD_ASUS_X1407QA
-    printf("test_memlat (X1E_BOARD_ASUS_X1407QA=1): PASS (53 wire msgs verified, query/stop/error/proto80-reject OK)\n");
+#ifdef X1_BOARD_ASUS_X1407QA
+    printf("test_memlat (X1_BOARD_ASUS_X1407QA=1): PASS (53 wire msgs verified, query/stop/error/proto80-reject OK)\n");
 #else
     printf("test_memlat (lenovo-83ed): PASS (71 wire msgs verified, query/stop/error/proto80-reject OK)\n");
 #endif

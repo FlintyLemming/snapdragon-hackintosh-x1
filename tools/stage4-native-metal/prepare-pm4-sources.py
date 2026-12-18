@@ -17,16 +17,16 @@ def prepare(src_dir: Path, out_dir: Path) -> None:
     emitter_src = src_dir / "emitter.cpp"
     text = emitter_src.read_text(encoding="utf-8")
 
-    old_block = """uint32_t x1e_ws_gmem_live_mode_impl() {
+    old_block = """uint32_t x1_ws_gmem_live_mode_impl() {
     static std::atomic<uint64_t> sLastNs{0ULL};
-    // X1E_6LAYER_DEFAULT_MODE5: SYSMEM 1x turbo + lightweight barriers (validated 21/21 pixel_regression PASS)
+    // X1_6LAYER_DEFAULT_MODE5: SYSMEM 1x turbo + lightweight barriers (validated 21/21 pixel_regression PASS)
     static std::atomic<uint32_t> sMode{9u};
     struct timespec ts{};
     clock_gettime(CLOCK_MONOTONIC, &ts);"""
 
-    new_block = """uint32_t x1e_ws_gmem_live_mode_impl() {
+    new_block = """uint32_t x1_ws_gmem_live_mode_impl() {
     static std::atomic<uint64_t> sLastNs{0ULL};
-    // X1E_6LAYER_DEFAULT_MODE5: SYSMEM 1x turbo + lightweight barriers (validated 21/21 pixel_regression PASS)
+    // X1_6LAYER_DEFAULT_MODE5: SYSMEM 1x turbo + lightweight barriers (validated 21/21 pixel_regression PASS)
     static std::atomic<uint32_t> sMode{9u};
     // Fast-path throttle: avoid 180k/s clock_gettime kernel traps in WindowServer (~15% CPU savings).
     static thread_local uint32_t sCallTick = 0u;

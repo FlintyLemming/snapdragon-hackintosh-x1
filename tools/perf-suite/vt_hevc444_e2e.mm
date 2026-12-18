@@ -25,7 +25,7 @@ struct FrameSample {
 static int64_t vpuFrames() {
     char status[4096] = {};
     size_t size = sizeof(status) - 1;
-    if (sysctlbyname("debug.x1e_vpu_status", status, &size, nullptr, 0) != 0) return -1;
+    if (sysctlbyname("debug.x1_vpu_status", status, &size, nullptr, 0) != 0) return -1;
     const char *counter = strstr(status, " enc=");
     return counter ? strtoll(counter + 5, nullptr, 10) : -1;
 }

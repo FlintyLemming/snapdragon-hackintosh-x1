@@ -1,12 +1,12 @@
 <p align="center">
-  <img src="docs/assets/elite-circuit.webp" alt="Snapdragon X Elite" width="100%">
+  <img src="docs/assets/elite-circuit.webp" alt="Snapdragon X" width="100%">
 </p>
 
-<h1 align="center">Snapdragon Hackintosh</h1>
+<h1 align="center">Snapdragon Hackintosh X1</h1>
 
 <p align="center">
-  <b>在驍龍 X Elite 筆電上，從 UEFI 直接開機進入 macOS 27</b><br>
-  Lenovo Yoga Slim 7x · X1E-78-100 · 12 核 Oryon · Adreno X1-85 · macOS 27.3（26C60）
+  <b>在驍龍 X 筆電上，從 UEFI 直接開機進入 macOS 27</b><br>
+  ASUS Vivobook 14 X1407QA（X1-26-100 · Adreno X1-45，預設）· Lenovo Yoga Slim 7x（X1E-78-100 · Adreno X1-85）· macOS 27.3
 </p>
 
 <p align="center">
@@ -14,7 +14,8 @@
 </p>
 
 <p align="center">
-  <a href="https://apple.sqlsec.com/">官網</a> ·
+  <a href="https://github.com/FlintyLemming/snapdragon-hackintosh-x1">儲存庫首頁</a> ·
+  <a href="docs/zh-TW/porting-x1407qa.md">X1407QA 移植指南</a> ·
   <a href="docs/zh-TW/install.md">安裝教學</a> ·
   <a href="docs/zh-TW/benchmarks.md">跑分與最佳化</a> ·
   <a href="docs/zh-TW/architecture.md">運作原理</a> ·
@@ -24,11 +25,11 @@
 ---
 
 > [!WARNING]
-> 這是實驗性軟體，依現狀提供。安裝可能導致裝置無法開機或資料遺失，請先備份，只在備用機上嘗試。本專案由社群獨立進行，開源、非營利，與 Apple、高通、聯想皆無隸屬關係。專案**不散布**任何 Apple 系統檔案及高通、聯想韌體。
+> 這是實驗性軟體，依現狀提供。安裝可能導致裝置無法開機或資料遺失，請先備份，只在備用機上嘗試。本專案由社群獨立進行，開源、非營利，與 Apple、高通、華碩、聯想皆無隸屬關係。專案**不散布**任何 Apple 系統檔案及高通、華碩、聯想韌體。
 
 ## 這是什麼
 
-Snapdragon Hackintosh 讓 macOS 27 **直接在驍龍 X Elite 筆電上執行**：不用虛擬機，也不借助 Linux 宿主。開機鏈為：
+[Snapdragon Hackintosh X1](https://github.com/FlintyLemming/snapdragon-hackintosh-x1)（基於上游 [sqlsec/Snapdragon-Hackintosh](https://github.com/sqlsec/Snapdragon-Hackintosh)）讓 macOS 27 **直接在驍龍 X 筆電上執行**：不用虛擬機，也不借助 Linux 宿主。預設建置板型為 `asus-x1407qa`（ASUS Vivobook 14 X1407QA），同時完整保留 `lenovo-83ed`（Lenovo Yoga Slim 7x）支援。開機鏈為：
 
 ```
 原廠 Insyde UEFI → UniXNU 開機選單 → DarwinBoot → XNU（EL1，Gunyah 位於 EL2）+ 原生驅動程式
@@ -71,18 +72,18 @@ Snapdragon Hackintosh 讓 macOS 27 **直接在驍龍 X Elite 筆電上執行**�
 | 睡眠與喚醒 | ⏳ | 待驗證 |
 | iPhone 鏡像輸出 / 並行 / 接力 | ⏳ | 待驗證 |
 
-✅ 已在實機驗證 · 🔧 除錯中 · ⏳ 待驗證。目前只在 Yoga Slim 7x（83ED，32 GB）上驗證過，其他驍龍 X 機型尚未確認相容。
+✅ 已在實機驗證 · 🔧 除錯中 · ⏳ 待驗證。上表為上游 Yoga Slim 7x（`lenovo-83ed`，32 GB）實測狀態；ASUS Vivobook 14 X1407QA（`asus-x1407qa`，16 GB，X1-26-100 / Adreno X1-45）的實測與移植進度見 **[X1407QA 移植指南](docs/zh-TW/porting-x1407qa.md)**。
 
 ## 快速開始
 
-完整步驟見 **[安裝教學](docs/zh-TW/install.md)**。大致流程如下：
+完整步驟見 **[安裝教學](docs/zh-TW/install.md)** 與 **[X1407QA 移植指南](docs/zh-TW/porting-x1407qa.md)**。大致流程如下：
 
-1. 在 Yoga 上保留 Windows，安裝一套 aarch64 Linux，用來建置與部署。
+1. 在目標機上保留 Windows，安裝一套 aarch64 Linux，用來建置與部署。
 2. 備份 ESP 與分割表：`sudo tools/backup-boot.sh`。
 3. 騰出約 100 GB 空間，新增 APFS 分割區與 iSC 分割區。
 4. 用 [macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM) 從你自行下載的 macOS 27.3 IPSW 產生核心快取與系統碟，再寫入新分割區。
 5. 為本機產生**獨立的**序號與磁碟設定：`tools/gen-identity.py`、`sudo tools/detect-disk-layout.py --write`。
-6. 建置開機程式與核心：`tools/build-unixnu-efi.sh`、`tools/stage1-kc/build-kc-x1e.sh`。
+6. 建置開機程式與核心：`tools/build-unixnu-efi.sh`、`tools/stage1-kc/build-kc-x1.sh`（預設 `X1_BOARD=asus-x1407qa`；Yoga Slim 7x 請傳 `X1_BOARD=lenovo-83ed`）。
 7. 部署到 ESP，並設定一次性開機項目：`sudo tools/deploy-esp.sh`，然後重新開機。
 
 > [!IMPORTANT]
@@ -92,12 +93,12 @@ Snapdragon Hackintosh 讓 macOS 27 **直接在驍龍 X Elite 筆電上執行**�
 
 | 路徑 | 內容 |
 | --- | --- |
-| [patches/xnu-x1e/](patches/xnu-x1e/) | xnu-12377 核心修補程式（SMP、主控台、PSCI、記憶體配置、macOS 27 適配、睡眠等） |
+| [patches/xnu-x1/](patches/xnu-x1/) | xnu-12377 核心修補程式（SMP、主控台、PSCI、記憶體配置、macOS 27 適配、睡眠等） |
 | [patches/efi/](patches/efi/) | DarwinBoot 修補程式（8 GiB 記憶體視窗、EBS 診斷） |
 | [patches/drivers/](patches/drivers/) | 上游驅動程式修補（16 CPU、RTC 時鐘、Ath12kWifi 完整改動） |
 | [tools/stage1-kc/](tools/stage1-kc/) | **原生 kext 原始碼**與 Kernel Collection 建置腳本 |
 | [tools/stage1-kernel/](tools/stage1-kernel/) | XNU 核心建置、Apple 裝置樹（ADT）產生 |
-| [tools/stage4-native-metal/](tools/stage4-native-metal/) | Adreno X1-85 原生 Metal 外掛（`v59`）的完整修補與建置腳本 |
+| [tools/stage4-native-metal/](tools/stage4-native-metal/) | Adreno X1-45 / X1-85 原生 Metal 外掛（`v59` + `x145`）的完整修補與建置腳本 |
 | [tools/stage5-wifi/](tools/stage5-wifi/)、[tools/stage5-bt/](tools/stage5-bt/) | Wi-Fi / 藍牙使用者空間元件 |
 | [tools/perf-suite/](tools/perf-suite/)、[tools/frame-pacing/](tools/frame-pacing/) | 跑分與流暢度測試套件（提交 PR 時必須使用） |
 | [config/](config/) | 開機選單範本、本機設定範本 |
@@ -109,8 +110,8 @@ Snapdragon Hackintosh 讓 macOS 27 **直接在驍龍 X Elite 筆電上執行**�
 
 ## 致謝
 
-本專案建立在這些社群專案之上（依字母排序）：[UniXNU](https://github.com/UniXNU)（開機、DarwinBoot、驅動框架）、[Snapintosh](https://github.com/Snapintosh)（X2 Elite、SnapI2CHID）、[macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM)（k27 核心與 KC 工具鏈）、[xnulinux](https://github.com/AFK-surf/xnulinux)、[lenzhang/UniXNU-xiaomipad8pro](https://github.com/lenzhang/UniXNU-xiaomipad8pro)、[yzddmr6](https://github.com/yzddmr6)、[CyberK1911](https://github.com/CyberK1911)、[mccding](https://github.com/mccding)、[Mesa](https://gitlab.freedesktop.org/mesa/mesa)，以及 Apple 開源的 [XNU](https://github.com/apple-oss-distributions/xnu)。完整清單見 [tools/fetch-refs.sh](tools/fetch-refs.sh)。
+本專案基於上游 [sqlsec/Snapdragon-Hackintosh](https://github.com/sqlsec/Snapdragon-Hackintosh)（[上游官網](https://apple.sqlsec.com/)），並建立在這些社群專案之上（依字母排序）：[UniXNU](https://github.com/UniXNU)（開機、DarwinBoot、驅動框架）、[Snapintosh](https://github.com/Snapintosh)（X2 Elite、SnapI2CHID）、[macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM)（k27 核心與 KC 工具鏈）、[xnulinux](https://github.com/AFK-surf/xnulinux)、[lenzhang/UniXNU-xiaomipad8pro](https://github.com/lenzhang/UniXNU-xiaomipad8pro)、[yzddmr6](https://github.com/yzddmr6)、[CyberK1911](https://github.com/CyberK1911)、[mccding](https://github.com/mccding)、[Mesa](https://gitlab.freedesktop.org/mesa/mesa)，以及 Apple 開源的 [XNU](https://github.com/apple-oss-distributions/xnu)。完整清單見 [tools/fetch-refs.sh](tools/fetch-refs.sh)。
 
 ## 授權
 
-本專案原創程式碼以 [MIT 授權](LICENSE) 釋出，第三方程式碼說明見 [NOTICE](NOTICE)。各原始檔以檔頭標註的授權為準。改寫自第三方的程式碼保留原作者版權聲明（MIT / BSD / APSL）。GPL 元件（如 Ath12k Wi-Fi）以獨立元件建置，維持原授權。本儲存庫不含任何 Apple、高通或聯想的二進位檔案。
+本專案原創程式碼以 [MIT 授權](LICENSE) 釋出，第三方程式碼說明見 [NOTICE](NOTICE)。各原始檔以檔頭標註的授權為準。改寫自第三方的程式碼保留原作者版權聲明（MIT / BSD / APSL）。GPL 元件（如 Ath12k Wi-Fi）以獨立元件建置，維持原授權。本儲存庫不含任何 Apple、高通、華碩或聯想的二進位檔案。

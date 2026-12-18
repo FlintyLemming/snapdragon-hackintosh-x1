@@ -1,10 +1,10 @@
-#include "daemon/X1EEmitWindow.h"
+#include "daemon/X1EmitWindow.h"
 #include <cassert>
 #include <cstdio>
 
 int main()
 {
-    x1e_video::EmitWindow window;
+    x1_video::EmitWindow window;
     uint64_t sequence = 0;
     assert(window.drained());
     for (uint64_t index = 0; index < window.capacity; ++index) {

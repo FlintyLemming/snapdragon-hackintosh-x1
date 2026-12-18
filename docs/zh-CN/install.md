@@ -40,7 +40,7 @@
 - Linux 软件包：`git`、`clang`、`lld`、`llvm`、`python3`、`make`、`patch`、`gptfdisk`（提供 `sgdisk`）、`efibootmgr`、`rsync`，以及 `uuid` 开发头文件。
 - `/lib/firmware` 中需要有本机固件（项目只在本地读取，不会分发）：
   - `qcom/gen70500_gmu.bin`、`qcom/gen70500_sqe.fw`（GPU，来自 linux-firmware）
-  - `qcom/x1e80100/LENOVO/83ED/`（GPU ZAP、ADSP、CDSP 等，来自发行版的 X1E 支持包，或从 Windows 驱动中提取）
+  - `qcom/x1e80100/LENOVO/83ED/`（GPU ZAP、ADSP、CDSP 等，来自发行版的 X1 支持包，或从 Windows 驱动中提取）
   - `ath12k/WCN7850/hw2.0/` 和 `qca/`（Wi-Fi / 蓝牙，来自 linux-firmware）
 - macOS **27.3（26C60）** UniversalMac IPSW。本项目实测的就是这个版本。可以用 [blacktop/ipsw](https://github.com/blacktop/ipsw) 查询下载地址：
 
@@ -110,7 +110,7 @@ git clone https://github.com/Droid-VM/macOS-DroidVM.git ~/Documents/Github/xnuli
 | Apple 内核缓存 | `scripts/product.py inputs`，用 DroidVM 自带的 `configs/macos-27.2-26B123.json` | `out/kc/kc27.bin` |
 
 - 默认 `legacy` 使用 27.2（26B123）vma2 驱动搭配 27.3 系统盘。实验配置 `26C60` 使用同版 27.3 驱动，`26C60-control` 用 27.2 驱动做对照。
-- DroidVM 仓库没有许可证，本项目不分发它的代码或补丁。维护者机器上对它的本地改动只是宿主环境适配：改用发行版自带 LLVM 的路径、不装 Darling / AppleClang、给较新的 clang 加 `-Wno-unused-but-set-global`。KC 保留哪些 Apple kext（`tools/stage1-kc/kc-keep-x1e.txt`）和 `__BOOTDATA` 段布局由 `build-kc-x1e.sh` 自己处理，不需要改 DroidVM 的 `kc-keep.txt` 或 `kc27-layout.py`。
+- DroidVM 仓库没有许可证，本项目不分发它的代码或补丁。维护者机器上对它的本地改动只是宿主环境适配：改用发行版自带 LLVM 的路径、不装 Darling / AppleClang、给较新的 clang 加 `-Wno-unused-but-set-global`。KC 保留哪些 Apple kext（`tools/stage1-kc/kc-keep-x1.txt`）和 `__BOOTDATA` 段布局由 `build-kc-x1.sh` 自己处理，不需要改 DroidVM 的 `kc-keep.txt` 或 `kc27-layout.py`。
 
 ### 4.2 系统盘（在 Apple Silicon Mac 上制作）
 
@@ -119,11 +119,11 @@ git clone https://github.com/Droid-VM/macOS-DroidVM.git ~/Documents/Github/xnuli
 1. 在 Mac 上用你自己下载的 `UniversalMac_27.3_26C60_Restore.ipsw` 通过 [tart](https://github.com/cirruslabs/tart) 安装一台虚拟机。这走的是 Apple 自己的安装器（Virtualization.framework），磁盘大小不要超过第 3 步的 `pA`：
 
    ```bash
-   tart create x1e-mac --from-ipsw UniversalMac_27.3_26C60_Restore.ipsw --disk-size 100
+   tart create x1-mac --from-ipsw UniversalMac_27.3_26C60_Restore.ipsw --disk-size 100
    ```
 
-   装出的 `~/.tart/vms/x1e-mac/disk.img` 是完整的 Apple Silicon 布局：第 1 个分区是 iBootSystemContainer（里面有 iSCPreboot、xART、Hardware 三个卷，都由 Apple 安装器生成，本项目不自己造），第 2 个分区是主 APFS 容器（System、Data、带 cryptex 的 Preboot），第 3 个分区是 Recovery（不需要）。维护者最初装的是更早的版本，后来在 Mac 上离线升级到 26C60；直接用 26C60 的 IPSW 安装应得到同样的结果（推断）。
-2. 用 [xnulinux](https://github.com/AFK-surf/xnulinux) 的 `scripts/mk-macvm-disk.sh`（GPL-2.0，在 Mac 上运行）定制 Data 卷：本地用户与自动登录、跳过设置助理、关掉没有对应硬件的守护进程、把 cryptex 内容放到 dyld 不嫁接也能找到的位置等。`SRC=~/.tart/vms/x1e-mac/disk.img` 指定输入，产物是 `../macvm/mac.img`，同目录的 `mac.conf` 里有第 5 步要用的 `ROOT_UUID` 和 `BOOT_UUID`。这个脚本是为 xnulinux 的 hosted 场景写的：它需要 `GPU=` 指向一个 CPU Metal bundle（xnulinux 的 `gpu/xnu-cpu-metal`），最后几行会把镜像传进 xnulinux 虚拟机，没有那台虚拟机时这几行会失败，此时 `mac.img` 和 `mac.conf` 已经写好，可以忽略。
+   装出的 `~/.tart/vms/x1-mac/disk.img` 是完整的 Apple Silicon 布局：第 1 个分区是 iBootSystemContainer（里面有 iSCPreboot、xART、Hardware 三个卷，都由 Apple 安装器生成，本项目不自己造），第 2 个分区是主 APFS 容器（System、Data、带 cryptex 的 Preboot），第 3 个分区是 Recovery（不需要）。维护者最初装的是更早的版本，后来在 Mac 上离线升级到 26C60；直接用 26C60 的 IPSW 安装应得到同样的结果（推断）。
+2. 用 [xnulinux](https://github.com/AFK-surf/xnulinux) 的 `scripts/mk-macvm-disk.sh`（GPL-2.0，在 Mac 上运行）定制 Data 卷：本地用户与自动登录、跳过设置助理、关掉没有对应硬件的守护进程、把 cryptex 内容放到 dyld 不嫁接也能找到的位置等。`SRC=~/.tart/vms/x1-mac/disk.img` 指定输入，产物是 `../macvm/mac.img`，同目录的 `mac.conf` 里有第 5 步要用的 `ROOT_UUID` 和 `BOOT_UUID`。这个脚本是为 xnulinux 的 hosted 场景写的：它需要 `GPU=` 指向一个 CPU Metal bundle（xnulinux 的 `gpu/xnu-cpu-metal`），最后几行会把镜像传进 xnulinux 虚拟机，没有那台虚拟机时这几行会失败，此时 `mac.img` 和 `mac.conf` 已经写好，可以忽略。
 3. 把 `mac.img` 拷到 Yoga 的 Linux 上，写入第 3 步建好的分区（**写之前务必再核对一次分区编号**）：
 
 ```bash
@@ -164,8 +164,8 @@ sudo tools/detect-disk-layout.py /dev/nvme0n1 --write
 
 **③ 填入 APFS 卷 UUID。** 4.2 第 2 步生成的 `mac.conf` 里已经有这两个值（`ROOT_UUID`、`BOOT_UUID`）；也可以在挂载了这个镜像的 Mac 上运行 `diskutil apfs list` 查看：
 
-- `X1E_ROOT_UUID`：`Macintosh HD`（Role: System）卷的 UUID
-- `X1E_BOOT_UUID`：Data 卷所在卷组（Volume Group）的 UUID，也就是 `Preboot/` 下那个目录的名字
+- `X1_ROOT_UUID`：`Macintosh HD`（Role: System）卷的 UUID
+- `X1_BOOT_UUID`：Data 卷所在卷组（Volume Group）的 UUID，也就是 `Preboot/` 下那个目录的名字
 
 打开 `config/machine.env`，确认 10 个字段都已填好。
 
@@ -188,44 +188,44 @@ tools/stage5-wifi/prepare-ath12k.sh
 ```
 
 ```bash
-export X1E_MACOS_BUILD=custom
+export X1_MACOS_BUILD=custom
 ```
 
 ```bash
-tools/stage1-kc/build-kc-x1e.sh
+tools/stage1-kc/build-kc-x1.sh
 ```
 
 - `fetch-refs.sh` 浅克隆 UniXNU、DarwinBoot、Ath12kWifi 等参考仓库，放到 `refs/`。构建要用的几个固定在发布版本所用的提交上：UniXNU `60f7305`、DarwinBoot `5243c68`（`patches/efi/` 只能打在这个提交上）、lenzhang/UniXNU-xiaomipad8pro `223b22c`、NativeMetal `f884d7e`、Ath12kWifi `61c3fac`；`--update` 不会移动它们。`build-unixnu-efi.sh` 另外把 mu_basecore 固定在 `20fa8d2`，并在 refs 不在固定提交时停下。
 - `build-unixnu-efi.sh` 生成 `build/efi/UniXNU.efi` 和 `DarwinBoot.efi`。
-- `prepare-tree.sh` 把 `patches/xnu-x1e/` 打到 DroidVM 的 k27 内核树上。
-- `prepare-ath12k.sh` 克隆 UniXNU/Ath12kWifi 的固定提交 `61c3fac`，打上 [Ath12kWifi-x1e-overlay.patch](../../patches/drivers/Ath12kWifi-x1e-overlay.patch)（AWDL / 隔空投送引擎和 WCN7850 数据通路修复），再下载锁定版本的 Linux、wpa_supplicant 源码，生成 `build/ath12k/src`。Wi-Fi 驱动 X1EWifi 和 wpa_supplicant 都从这里编译。
-- `build-kc-x1e.sh` 编译内核和全部原生 kext，再与 Apple kext 链接成 `build/efi/kc-x1e.macho`，同时生成 `.adt`（设备树，包含你的序列号）和 `.gpuaddon`（Wi-Fi / 蓝牙固件包）。
-- `build-kc-x1e.sh` 会自动把 Apple 开源的 [IONetworkingFamily-188](https://github.com/apple-oss-distributions/IONetworkingFamily/tree/IONetworkingFamily-188) 头文件克隆到 `build/`（APSL；已有副本可用 `IONETWORKING_DIR` 指定）。
-- `X1E_MACOS_BUILD=custom` 跳过只对维护者那份 26C60 信任缓存的哈希校验。信任缓存要和系统盘是同一个 macOS 版本，用 4.2 里那个 IPSW 生成（只在本机 `build/` 里用，不要提交或分享）：
+- `prepare-tree.sh` 把 `patches/xnu-x1/` 打到 DroidVM 的 k27 内核树上。
+- `prepare-ath12k.sh` 克隆 UniXNU/Ath12kWifi 的固定提交 `61c3fac`，打上 [Ath12kWifi-x1-overlay.patch](../../patches/drivers/Ath12kWifi-x1-overlay.patch)（AWDL / 隔空投送引擎和 WCN7850 数据通路修复），再下载锁定版本的 Linux、wpa_supplicant 源码，生成 `build/ath12k/src`。Wi-Fi 驱动 X1Wifi 和 wpa_supplicant 都从这里编译。
+- `build-kc-x1.sh` 编译内核和全部原生 kext，再与 Apple kext 链接成 `build/efi/kc-x1.macho`，同时生成 `.adt`（设备树，包含你的序列号）和 `.gpuaddon`（Wi-Fi / 蓝牙固件包）。
+- `build-kc-x1.sh` 会自动把 Apple 开源的 [IONetworkingFamily-188](https://github.com/apple-oss-distributions/IONetworkingFamily/tree/IONetworkingFamily-188) 头文件克隆到 `build/`（APSL；已有副本可用 `IONETWORKING_DIR` 指定）。
+- `X1_MACOS_BUILD=custom` 跳过只对维护者那份 26C60 信任缓存的哈希校验。信任缓存要和系统盘是同一个 macOS 版本，用 4.2 里那个 IPSW 生成（只在本机 `build/` 里用，不要提交或分享）：
 
 ```bash
 tools/build-trustcache.py --ipsw UniversalMac_27.3_26C60_Restore.ipsw
 ```
 
-  它从 IPSW 里取出 StaticTrustCache 和 Cryptex1 的 SystemOS、AppOS 两个信任缓存，写成 `build/efi/kc-x1e.macho.trustcache`。维护者那份另外在最前面多一个模块，是自己重签名的 MenuBarAgent 的 CDHash（可选，用 `--extra` 加）；除此之外与本工具的输出逐字节相同（实测）。
+  它从 IPSW 里取出 StaticTrustCache 和 Cryptex1 的 SystemOS、AppOS 两个信任缓存，写成 `build/efi/kc-x1.macho.trustcache`。维护者那份另外在最前面多一个模块，是自己重签名的 MenuBarAgent 的 CDHash（可选，用 `--extra` 加）；除此之外与本工具的输出逐字节相同（实测）。
 
 > 构建脚本检测到 hosted `xnu.ko` 正在运行时会拒绝编译，防止把宿主机卡死。
 
 ### 6.1 可选的 26C60 内核与驱动
 
-完成依赖和源码树准备后，以下步骤可替换默认 KC 构建。旧源码树需先备份本地改动，再用 `FORCE=1 tools/stage1-kernel/prepare-tree.sh` 重建，确保打入 0040–0042。从自备 27.3 IPSW 解出 `kernelcache.release.vma2`，解开 IM4P 内的 LZFSE 数据，存为 `build/26C60/kc-26C60-vma2.bin`。构建时校验 SHA-256。需要相机时，先把 `X1E_CAMERA_LINUX` 导出为本地 Linux v7.3.8 源码根目录，构建脚本只读取两组硬件寄存器规格，在构建目录生成表。
+完成依赖和源码树准备后，以下步骤可替换默认 KC 构建。旧源码树需先备份本地改动，再用 `FORCE=1 tools/stage1-kernel/prepare-tree.sh` 重建，确保打入 0040–0042。从自备 27.3 IPSW 解出 `kernelcache.release.vma2`，解开 IM4P 内的 LZFSE 数据，存为 `build/26C60/kc-26C60-vma2.bin`。构建时校验 SHA-256。需要相机时，先把 `X1_CAMERA_LINUX` 导出为本地 Linux v7.3.8 源码根目录，构建脚本只读取两组硬件寄存器规格，在构建目录生成表。
 
 ```bash
 profile=26C60
-tools/build-trustcache.py --ipsw UniversalMac_27.3_26C60_Restore.ipsw --out "build/xnu-x1e/$profile/efi/kc-x1e.macho.trustcache"
-X1E_KC_PROFILE="$profile" tools/stage1-kc/build-kc-x1e.sh
+tools/build-trustcache.py --ipsw UniversalMac_27.3_26C60_Restore.ipsw --out "build/xnu-x1/$profile/efi/kc-x1.macho.trustcache"
+X1_KC_PROFILE="$profile" tools/stage1-kc/build-kc-x1.sh
 ```
 
-`26C60-control` 对照组使用步骤 4.1 的输入。将 `profile` 改为该值，重新生成配套信任缓存并构建。各组产物分别位于 `build/xnu-x1e/<profile>/efi/`。部署前按步骤 2 备份，在步骤 7 用 `sudo tools/deploy-esp.sh --kc-profile 26C60` 选择实验组。回退时从 Linux 用默认命令部署已备好的 `legacy` 套件。首次上机曾意外复位，详见[实测记录](benchmarks.md)。
+`26C60-control` 对照组使用步骤 4.1 的输入。将 `profile` 改为该值，重新生成配套信任缓存并构建。各组产物分别位于 `build/xnu-x1/<profile>/efi/`。部署前按步骤 2 备份，在步骤 7 用 `sudo tools/deploy-esp.sh --kc-profile 26C60` 选择实验组。回退时从 Linux 用默认命令部署已备好的 `legacy` 套件。首次上机曾意外复位，详见[实测记录](benchmarks.md)。
 
-- **电池**。充电上限需将 `tools/macos/x1e-smc-boot.sh` 放到 `/usr/local/libexec/`，配套的 `com.x1e.smc-enable.plist` 放到 `/Library/LaunchDaemons/`，两者归 `root:wheel`。重启后检查 `system_profiler SPPowerDataType`。`x1e-powerlog.sh` 提供 `status`、`enable`、`disable`、`guard 300 60`，用于可选的历史记录和 CPU 监测。
-- **摄像头**。在所选启动项追加 `x1e-camera=3`。用 `bash tools/stage5-camera/build-macos.sh` 构建本地预览，`bash tools/stage5-camera/cmio/build.sh` 构建扩展和安装器。系统相机需另行签名并在系统设置中批准。实测用的是开发签名环境，默认设置下的激活待验。
-- **NPU 实验**。两种 26C60 配置都包含 CDSP 驱动。在带 Hexagon 后端的 Linux LLVM 环境和 arm64 Mac 上分别运行 `bash tools/cdsp-npu/build.sh`，产物位于 `build/cdsp-npu/`。运行时另需本机 CDSP 固件、DSP 模块、RPC 库及签名的 `x1e-aned`。`ane_system/install-aned.sh` 会切换系统服务，配套回退脚本为 `rollback-aned.sh`。
+- **电池**。充电上限需将 `tools/macos/x1-smc-boot.sh` 放到 `/usr/local/libexec/`，配套的 `com.x1.smc-enable.plist` 放到 `/Library/LaunchDaemons/`，两者归 `root:wheel`。重启后检查 `system_profiler SPPowerDataType`。`x1-powerlog.sh` 提供 `status`、`enable`、`disable`、`guard 300 60`，用于可选的历史记录和 CPU 监测。
+- **摄像头**。在所选启动项追加 `x1-camera=3`。用 `bash tools/stage5-camera/build-macos.sh` 构建本地预览，`bash tools/stage5-camera/cmio/build.sh` 构建扩展和安装器。系统相机需另行签名并在系统设置中批准。实测用的是开发签名环境，默认设置下的激活待验。
+- **NPU 实验**。两种 26C60 配置都包含 CDSP 驱动。在带 Hexagon 后端的 Linux LLVM 环境和 arm64 Mac 上分别运行 `bash tools/cdsp-npu/build.sh`，产物位于 `build/cdsp-npu/`。运行时另需本机 CDSP 固件、DSP 模块、RPC 库及签名的 `x1-aned`。`ane_system/install-aned.sh` 会切换系统服务，配套回退脚本为 `rollback-aned.sh`。
 
 ## 7. 部署并启动
 
@@ -236,7 +236,7 @@ sudo tools/deploy-esp.sh
 脚本会：
 
 1. 备份 ESP 上已有的 `EFI/UniXNU/`；
-2. 复制 `UniXNU.efi`、`DarwinBoot.efi`、`kc-x1e.macho*` 和 [config/unixnu.toml](../../config/unixnu.toml)，并逐个校验 SHA-256；
+2. 复制 `UniXNU.efi`、`DarwinBoot.efi`、`kc-x1.macho*` 和 [config/unixnu.toml](../../config/unixnu.toml)，并逐个校验 SHA-256；
 3. 用 `efibootmgr --create-only` 新建 “UniXNU (macOS)” 启动项（**不会加入 BootOrder**），再设置一次性的 `BootNext`。
 
 重启后进入 UniXNU 菜单：
@@ -250,10 +250,10 @@ sudo tools/deploy-esp.sh
 
 | 项目 | 做法 |
 | --- | --- |
-| **APFS 扩容** | 在启动参数里临时加上 `x1e-apfs-grow=1`，启动一次，容器就会扩满整个分区 |
+| **APFS 扩容** | 在启动参数里临时加上 `x1-apfs-grow=1`，启动一次，容器就会扩满整个分区 |
 | **GPU 加速** | 在 Mac 上先运行一次 `MAC_HOST=<你的 Mac> tools/stage4-native-metal/prepare-sources-on-mac.sh`（拉取 NativeMetal `f884d7e` 与 Mesa `85fda3b`，打上 `v59` 补丁并编译 Mesa），再运行 `MAC_HOST=<你的 Mac> tools/stage4-native-metal/build-bundle-on-mac.sh` 生成 `NativeAdrenoMetalV2.bundle`，再运行 `TARGET=user@<Yoga 的 IP> tools/macos/install-native-metal.sh` 安装 |
-| **外接显示器 / 触控屏** | 在 Mac 上执行 `clang -O2 -arch arm64 -o x1e-dp0d tools/stage1-kc/native-display/x1e-dp0d.c`，把 `x1e-dp0d` 和 `x1e-display-ready.sh` 复制到 Yoga 的 `/usr/local/libexec/`，把 `org.x1e.dp0.plist`、`org.x1e.display-ready.plist` 复制到 `/Library/LaunchDaemons/`（属主 `root:wheel`），再从启动菜单选 `macOS 27 (90 Hz, native GPU, USB-C displays)`。3 个 USB-C 口都能接 DP 显示器，带触控的显示器一根线即可 |
-| **Wi-Fi** | 在 Yoga 的终端执行 `sysctl -b debug.x1e_wifi_install > /tmp/i.sh && sudo sh /tmp/i.sh`，然后在菜单栏选择网络 |
+| **外接显示器 / 触控屏** | 在 Mac 上执行 `clang -O2 -arch arm64 -o x1-dp0d tools/stage1-kc/native-display/x1-dp0d.c`，把 `x1-dp0d` 和 `x1-display-ready.sh` 复制到 Yoga 的 `/usr/local/libexec/`，把 `org.x1.dp0.plist`、`org.x1.display-ready.plist` 复制到 `/Library/LaunchDaemons/`（属主 `root:wheel`），再从启动菜单选 `macOS 27 (90 Hz, native GPU, USB-C displays)`。3 个 USB-C 口都能接 DP 显示器，带触控的显示器一根线即可 |
+| **Wi-Fi** | 在 Yoga 的终端执行 `sysctl -b debug.x1_wifi_install > /tmp/i.sh && sudo sh /tmp/i.sh`，然后在菜单栏选择网络 |
 | **音频 / 传感器固件** | 把 `/lib/firmware/qcom/x1e80100/LENOVO/83ED/` 复制到 macOS 的 `/private/var/firmware/qcom/x1e80100/LENOVO/83ED/` |
 | **音频 HAL / 视频硬件加速** | 在 Mac 上分别运行 `tools/stage1-kc/native-audio/hal/build-hal-on-mac.sh` 和 `tools/stage1-kc/native-video/daemon/build-daemon-on-mac.sh` |
 

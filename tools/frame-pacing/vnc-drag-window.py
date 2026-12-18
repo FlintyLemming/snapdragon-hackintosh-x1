@@ -22,7 +22,7 @@ def main():
     ap.add_argument("--host", default="yoga.local")
     ap.add_argument("--port", type=int, default=5900)
     ap.add_argument("--user", default="xnu")
-    ap.add_argument("--password", default=os.environ.get("X1E_VNC_PASS", ""))
+    ap.add_argument("--password", default=os.environ.get("X1_VNC_PASS", ""))
     ap.add_argument("--seconds", type=float, default=15.0)
     ap.add_argument("--hz", type=float, default=120.0)
     ap.add_argument("--pt-x", type=float, required=True, help="Start X in macOS points")

@@ -19,10 +19,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 EFI_DIR = ROOT / "build/efi"
 
-KC_PATH = EFI_DIR / "kc-x1e.macho"
-ADT_PATH = EFI_DIR / "kc-x1e.macho.adt"
-TC_PATH = EFI_DIR / "kc-x1e.macho.trustcache"
-RD_PATH = EFI_DIR / "ramdisk-x1e.img"
+KC_PATH = EFI_DIR / "kc-x1.macho"
+ADT_PATH = EFI_DIR / "kc-x1.macho.adt"
+TC_PATH = EFI_DIR / "kc-x1.macho.trustcache"
+RD_PATH = EFI_DIR / "ramdisk-x1.img"
 
 KERNEL_LIMIT = (256 - 2) * 1024 * 1024  # DarwinBoot: WINDOW_SIZE - SIZE_2MB
 PAGE_4K = 4096
@@ -73,8 +73,8 @@ def verify_kc(data: bytes):
 
     if "com.apple.kernel" not in fileset_entries:
         fail("KC missing com.apple.kernel LC_FILESET_ENTRY")
-    if "com.x1e.driver.SoftwareAES" not in fileset_entries:
-        fail("KC missing com.x1e.driver.SoftwareAES LC_FILESET_ENTRY")
+    if "com.x1.driver.SoftwareAES" not in fileset_entries:
+        fail("KC missing com.x1.driver.SoftwareAES LC_FILESET_ENTRY")
 
     for req_kext in (
         "com.apple.kec.corecrypto",
@@ -261,7 +261,7 @@ def verify_macho_el0(blob: bytes, label: str, trusted_hashes: set[bytes]):
 
     cdhash = hashlib.sha256(cd_bytes).digest()[:20]
     if cdhash not in trusted_hashes:
-        fail(f"{label}: CDHash {cdhash.hex()} NOT found in kc-x1e.macho.trustcache!")
+        fail(f"{label}: CDHash {cdhash.hex()} NOT found in kc-x1.macho.trustcache!")
     print(f"[OK] EL0 binary {label} verified: {len(blob)}B, LC_UNIXTHREAD, {n_code}x 4K pages hashed, CDHash={cdhash.hex()} trusted")
 
 

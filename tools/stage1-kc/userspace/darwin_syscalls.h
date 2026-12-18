@@ -156,14 +156,14 @@ static inline void sys_sleep_seconds(int64_t sec) {
     (void)darwin_syscall6(SYS_select, 0, 0, 0, 0, (uint64_t)&tv, 0, 0);
 }
 
-static inline size_t x1e_strlen(const char *s) {
+static inline size_t x1_strlen(const char *s) {
     size_t n = 0;
     while (s[n]) ++n;
     return n;
 }
 
 static inline void fd_puts(int fd, const char *s) {
-    (void)sys_write(fd, s, x1e_strlen(s));
+    (void)sys_write(fd, s, x1_strlen(s));
 }
 
 static inline void fd_put_u64(int fd, uint64_t val) {

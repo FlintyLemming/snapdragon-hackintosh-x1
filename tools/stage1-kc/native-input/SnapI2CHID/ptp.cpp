@@ -171,7 +171,7 @@ void SnapI2CHIDBus::noteMultitouch()
     }
 }
 
-#if X1E_TRACKPAD_TEST
+#if X1_TRACKPAD_TEST
 void SnapI2CHIDBus::cancelTrackpadTest()
 {
     if (!fSwipe.startedUs)
@@ -197,7 +197,7 @@ void SnapI2CHIDBus::advanceTrackpadTest()
     if (state & kTrackpadPending) {
         const bool allowed = nowUs - (state & ~kTrackpadPending) < 1000000u && ready &&
                              fDev->desc.vendor_id == 0x0488 && fDev->desc.product_id == 0x1054 &&
-                             X1ETrackpadSwipe::compatible(fPtp) && !fMT->needsTick() &&
+                             X1TrackpadSwipe::compatible(fPtp) && !fMT->needsTick() &&
                              !fPointer->needsTick() && !fPointer->fEngine.pending_want &&
                              (fMT->stack() & SnapI2CHIDMultitouch::kStackConsumer);
         if (!__atomic_compare_exchange_n(&gTrackpadTestState, &state, allowed ? kTrackpadRunning : kTrackpadAborted,
@@ -208,7 +208,7 @@ void SnapI2CHIDBus::advanceTrackpadTest()
     }
     if (!ready || nowUs - fSwipe.startedUs > 1000000u || fMT->fFailures != fSwipe.failures) {
         cancelTrackpadTest();
-    } else if (fSwipe.index > X1ETrackpadSwipe::kLift) {
+    } else if (fSwipe.index > X1TrackpadSwipe::kLift) {
         if (!fMT->needsTick()) {
             fSwipe = {};
             __atomic_store_n(&gTrackpadTestState, kTrackpadDone, __ATOMIC_RELEASE);

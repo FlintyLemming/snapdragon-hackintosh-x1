@@ -85,7 +85,7 @@ CPU 成績實測於 12 月 12 日，GPU 成績為 12 月 14 日不同建置的�
 在 Linux 開發機上透過 SSH 執行完整套件（系統資訊、GPU 微基準、HiDPI 模式、Safari 拖曳視窗、選用 Geekbench）。目標機需開啟「遠端登入」，並允許 `sudo -n sysctl`：
 
 ```bash
-X1E_LAB_KEY=~/.ssh/id_ed25519 tools/perf-suite/run-full-benchmark.sh results/my-change --target user@yoga.local --with-gb7
+X1_LAB_KEY=~/.ssh/id_ed25519 tools/perf-suite/run-full-benchmark.sh results/my-change --target user@yoga.local --with-gb7
 ```
 
 輸出目錄中的 `sysinfo.txt`、`microbench-*.txt` 與拖曳視窗 JSON 就是 PR 需要附上的原始資料。

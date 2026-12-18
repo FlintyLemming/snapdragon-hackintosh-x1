@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Offline validator for Stage 1 X1E80100 kernel-x1e.macho and kernel-x1e.macho.adt.
+"""Offline validator for Stage 1 X1E80100 kernel-x1.macho and kernel-x1.macho.adt.
 
 Checks:
   1. Mach-O header & segments against DarwinBoot's ParseKernelHeader constraints.
-  2. Symbol presence/absence via llvm-nm (ArmDTPlatform, ArmCpu, x1e_halt_restart present;
+  2. Symbol presence/absence via llvm-nm (ArmDTPlatform, ArmCpu, x1_halt_restart present;
      linux64_host and pl030 absent).
   3. ADT full recursive parse + DarwinBoot, ArmDTPlatform::configure, and ArmCpu::mapGic checks.
 """
@@ -98,7 +98,7 @@ def check_macho(macho_path: Path):
 def check_symbols(macho_path: Path):
     nm = shutil.which("llvm-nm") or "/usr/bin/llvm-nm"
     out = subprocess.check_output([nm, str(macho_path)], text=True)
-    required = ["ArmDTPlatform", "ArmCpu", "armcpu_smp_step", "x1e_halt_restart", "x1e_reset_after_init"]
+    required = ["ArmDTPlatform", "ArmCpu", "armcpu_smp_step", "x1_halt_restart", "x1_reset_after_init"]
     forbidden = ["linux64_host", "pl030"]
     for sym in required:
         assert sym in out, f"Missing expected symbol: {sym}"
@@ -146,8 +146,8 @@ def check_adt(adt_path: Path):
 def main():
     root = Path(__file__).resolve().parents[2]
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--macho", type=Path, default=root / "build/efi/kernel-x1e.macho")
-    parser.add_argument("--adt", type=Path, default=root / "build/efi/kernel-x1e.macho.adt")
+    parser.add_argument("--macho", type=Path, default=root / "build/efi/kernel-x1.macho")
+    parser.add_argument("--adt", type=Path, default=root / "build/efi/kernel-x1.macho.adt")
     args = parser.parse_args()
     check_macho(args.macho)
     check_symbols(args.macho)

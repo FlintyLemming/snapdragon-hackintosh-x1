@@ -1,13 +1,13 @@
 #include <assert.h>
 #include <stdio.h>
 
-#define X1E_TRACKPAD_TEST 1
-#include "X1ETrackpad.h"
+#define X1_TRACKPAD_TEST 1
+#include "X1Trackpad.h"
 #include "hid-mt2.h"
 
 static void testSchedule()
 {
-    X1ETrackpadSchedule schedule;
+    X1TrackpadSchedule schedule;
     assert(!schedule.observe(0, false, false, false, false));
     assert(schedule.nextCheckUs == 250000);
     assert(schedule.observe(250000, true, false, false, false));
@@ -78,14 +78,14 @@ struct TestTrackpad {
         assert(count == 4 && !buttons && hasScan);
         for (uint32_t finger = 0; finger < count; ++finger) {
             assert(contacts[finger].id == finger);
-            assert(contacts[finger].tip == (pad.frames < X1ETrackpadSwipe::kLift));
+            assert(contacts[finger].tip == (pad.frames < X1TrackpadSwipe::kLift));
             assert(contacts[finger].confident && contacts[finger].y <= pad.lastY);
         }
         pad.lastY = contacts[0].y;
         assert(hid_mt2_frame(&pad.sensor, contacts, count, buttons, scan, hasScan, pad.nowUs,
                              pad.report, sizeof(pad.report)) == 48);
         pad.checkStage(!pad.frames ? HID_MT2_STAGE_MAKE :
-                       pad.frames == X1ETrackpadSwipe::kLift ? HID_MT2_STAGE_BREAK : HID_MT2_STAGE_TOUCH);
+                       pad.frames == X1TrackpadSwipe::kLift ? HID_MT2_STAGE_BREAK : HID_MT2_STAGE_TOUCH);
         ++pad.frames;
     }
 };
@@ -101,12 +101,12 @@ static void testFourFingerSwipe(bool interrupt)
         TestTrackpad::decoded
     };
     auto layout = makeLayout();
-    assert(X1ETrackpadSwipe::compatible(layout));
+    assert(X1TrackpadSwipe::compatible(layout));
     hid_ptp_engine_init(&engine, &layout);
     assert(hid_mt2_init(&pad.sensor, &layout) == HID_MT2_OK);
-    X1ETrackpadSwipe swipe;
+    X1TrackpadSwipe swipe;
     swipe.startedUs = pad.nowUs;
-    while (swipe.index <= X1ETrackpadSwipe::kLift) {
+    while (swipe.index <= X1TrackpadSwipe::kLift) {
         assert(pad.nowUs >= swipe.nextFrameUs);
         swipe.issue(layout, pad.nowUs, [&](const uint8_t *packet, uint32_t length) {
             assert(hid_ptp_engine_report(&engine, packet, length, pad.nowUs, 0, &sink) == HID_PTP_FRAME);
@@ -137,7 +137,7 @@ static void testFourFingerSwipe(bool interrupt)
     assert(hid_mt2_tick(&pad.sensor, pad.nowUs + 8000, pad.report, sizeof(pad.report)) == 12);
     assert(!hid_mt2_busy(&pad.sensor));
     layout.fingers = 2;
-    assert(!X1ETrackpadSwipe::compatible(layout));
+    assert(!X1TrackpadSwipe::compatible(layout));
 }
 
 int main()

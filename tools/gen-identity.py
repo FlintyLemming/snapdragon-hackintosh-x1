@@ -20,7 +20,7 @@ EXAMPLE = ROOT / "config" / "machine.env.example"
 # Apple's randomized 10-character serials (2021+) avoid vowels and look-alikes.
 SERIAL_ALPHABET = "CDFGHJKLMNPQRTVWXY0123456789"
 MLB_ALPHABET = "0123456789ABCDEFGHJKLMNPQRSTUVWXYZ"
-KEYS = ("X1E_SERIAL", "X1E_MLB", "X1E_ECID", "X1E_MAC_PREFIX")
+KEYS = ("X1_SERIAL", "X1_MLB", "X1_ECID", "X1_MAC_PREFIX")
 
 
 def new_identity() -> dict:
@@ -28,10 +28,10 @@ def new_identity() -> dict:
     mac = [secrets.randbits(8) for _ in range(4)]
     mac[0] = (mac[0] & 0xFC) | 0x02  # locally administered, unicast
     return {
-        "X1E_SERIAL": pick(SERIAL_ALPHABET, 10),
-        "X1E_MLB": pick(MLB_ALPHABET, 17),
-        "X1E_ECID": f"{secrets.randbits(56):016X}",
-        "X1E_MAC_PREFIX": ":".join(f"{b:02x}" for b in mac),
+        "X1_SERIAL": pick(SERIAL_ALPHABET, 10),
+        "X1_MLB": pick(MLB_ALPHABET, 17),
+        "X1_ECID": f"{secrets.randbits(56):016X}",
+        "X1_MAC_PREFIX": ":".join(f"{b:02x}" for b in mac),
     }
 
 

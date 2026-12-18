@@ -43,8 +43,8 @@
 #include <libkern/c++/OSData.h>
 #include <pexpert/pexpert.h>
 #include <sys/sysctl.h>
-#include "X1EPlatformShared.h"
-#include "X1EClickpad.h"
+#include "X1PlatformShared.h"
+#include "X1Clickpad.h"
 
 extern "C" {
 #include "geni-i2c.h"
@@ -58,8 +58,8 @@ IOReturn armcpu_spi_attach(uint32_t intid, bool edge, void (*handler)(void *), v
                            uint32_t *readback, uint64_t *router);
 }
 
-#include "X1ETlmmHidIrq.h"
-#include "X1ETrackpad.h"
+#include "X1TlmmHidIrq.h"
+#include "X1Trackpad.h"
 
 #define LOG_PREFIX "SnapI2CHID: "
 
@@ -140,10 +140,10 @@ static uint64_t uptimeUs(uint64_t abs)
 
 static int32_t gHidIrqMode = 0; /* 0 = poll (default), 1 = read-only TLMM survey + poll, 2 = TLMM GPIO IRQ */
 static bool gHidIrqSysctlRegistered = false;
-static int gX1EClickpadMode = 1;
+static int gX1ClickpadMode = 1;
 static thread_call_t gHidIrqSysctlCall = nullptr;
 
-static int x1eHidIrqSysctl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req)
+static int x1HidIrqSysctl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req)
 {
     (void)arg1;
     (void)arg2;
@@ -157,33 +157,33 @@ static int x1eHidIrqSysctl(struct sysctl_oid *oidp, void *arg1, int arg2, struct
     return 0;
 }
 
-SYSCTL_OID_MANUAL(_debug, OID_AUTO, x1e_hid_irq,
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, x1_hid_irq,
                   CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED,
-                  nullptr, 0, x1eHidIrqSysctl, "I",
-                  "X1E TLMM HID IRQ mode (0=poll, 1=survey, 2=irq)");
+                  nullptr, 0, x1HidIrqSysctl, "I",
+                  "X1 TLMM HID IRQ mode (0=poll, 1=survey, 2=irq)");
 
-static int x1eClickpadSysctl(struct sysctl_oid *oidp, void *, int, struct sysctl_req *req)
+static int x1ClickpadSysctl(struct sysctl_oid *oidp, void *, int, struct sysctl_req *req)
 {
-    int mode = __atomic_load_n(&gX1EClickpadMode, __ATOMIC_ACQUIRE);
+    int mode = __atomic_load_n(&gX1ClickpadMode, __ATOMIC_ACQUIRE);
     int error = sysctl_handle_int(oidp, &mode, 0, req);
     if (error || !req->newptr)
         return error;
     if (mode != 0 && mode != 1)
         return EINVAL;
-    __atomic_store_n(&gX1EClickpadMode, mode, __ATOMIC_RELEASE);
+    __atomic_store_n(&gX1ClickpadMode, mode, __ATOMIC_RELEASE);
     return 0;
 }
 
-SYSCTL_OID_MANUAL(_debug, OID_AUTO, x1e_clickpad,
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, x1_clickpad,
                   CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
-                  nullptr, 0, x1eClickpadSysctl, "I", "Physical click route (0=MT, 1=pointer)");
+                  nullptr, 0, x1ClickpadSysctl, "I", "Physical click route (0=MT, 1=pointer)");
 
-#if X1E_TRACKPAD_TEST
+#if X1_TRACKPAD_TEST
 static uint64_t gTrackpadTestState = 0;
 static constexpr uint64_t kTrackpadPending = 1ull << 63;
 static constexpr uint64_t kTrackpadRunning = 2, kTrackpadDone = 3, kTrackpadAborted = 4;
 
-static int x1eTrackpadTestSysctl(struct sysctl_oid *oidp, void *, int, struct sysctl_req *req)
+static int x1TrackpadTestSysctl(struct sysctl_oid *oidp, void *, int, struct sysctl_req *req)
 {
     uint64_t state = __atomic_load_n(&gTrackpadTestState, __ATOMIC_ACQUIRE);
     int value = state & kTrackpadPending ? 1 : state == kTrackpadAborted ? -1 : int(state);
@@ -201,32 +201,32 @@ static int x1eTrackpadTestSysctl(struct sysctl_oid *oidp, void *, int, struct sy
                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) ? 0 : EBUSY;
 }
 
-SYSCTL_OID_MANUAL(_debug, OID_AUTO, x1e_trackpad_test,
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, x1_trackpad_test,
                   CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
-                  nullptr, 0, x1eTrackpadTestSysctl, "I", "Lab only: one four-finger upward swipe");
+                  nullptr, 0, x1TrackpadTestSysctl, "I", "Lab only: one four-finger upward swipe");
 #endif
 
-static void x1eRegisterHidIrqSysctl(thread_call_param_t, thread_call_param_t)
+static void x1RegisterHidIrqSysctl(thread_call_param_t, thread_call_param_t)
 {
     if (gHidIrqSysctlRegistered)
         return;
-    sysctl_register_oid(&sysctl__debug_x1e_hid_irq);
-    sysctl_register_oid(&sysctl__debug_x1e_clickpad);
-#if X1E_TRACKPAD_TEST
-    sysctl_register_oid(&sysctl__debug_x1e_trackpad_test);
+    sysctl_register_oid(&sysctl__debug_x1_hid_irq);
+    sysctl_register_oid(&sysctl__debug_x1_clickpad);
+#if X1_TRACKPAD_TEST
+    sysctl_register_oid(&sysctl__debug_x1_trackpad_test);
 #endif
     gHidIrqSysctlRegistered = true;
-    IOLog(LOG_PREFIX "G6-1 sysctl debug.x1e_hid_irq registered\n");
+    IOLog(LOG_PREFIX "G6-1 sysctl debug.x1_hid_irq registered\n");
 }
 
-class X1EHidIrqManager;
-static X1EHidIrqManager *gHidIrqMgrPtr = nullptr;
+class X1HidIrqManager;
+static X1HidIrqManager *gHidIrqMgrPtr = nullptr;
 
-class X1EHidIrqManager {
+class X1HidIrqManager {
 public:
     IOLock *lock = nullptr;
     IOMemoryMap *gicdMap = nullptr;
-    X1ETlmmIrqCore core;
+    X1TlmmIrqCore core;
     bool initialized = false;
     bool surveyDone = false;
     bool spiAttempted = false;
@@ -243,7 +243,7 @@ public:
             gHidIrqMgrPtr->core.handleSummaryIrq(uptimeUs(abs));
     }
 
-    static X1EHidIrqManager &instance();
+    static X1HidIrqManager &instance();
 
     void ensureLock()
     {
@@ -257,7 +257,7 @@ public:
             return;
         surveyDone = true;
         IOMemoryDescriptor *md = IOMemoryDescriptor::withPhysicalAddress(
-            kX1ETlmmPhysBase, kX1ETlmmNumPins * kX1ETlmmPinStride, kIODirectionIn);
+            kX1TlmmPhysBase, kX1TlmmNumPins * kX1TlmmPinStride, kIODirectionIn);
         if (!md) {
             IOLog(LOG_PREFIX "G6-1 survey: failed to create TLMM descriptor\n");
             return;
@@ -270,16 +270,16 @@ public:
         }
         const volatile uint8_t *base = reinterpret_cast<const volatile uint8_t *>(map->getVirtualAddress());
         uint32_t appsEnabled = 0;
-        for (uint32_t pin = 0; pin < kX1ETlmmNumPins; pin++) {
-            if (x1e_tlmm_is_reserved_pin(pin))
+        for (uint32_t pin = 0; pin < kX1TlmmNumPins; pin++) {
+            if (x1_tlmm_is_reserved_pin(pin))
                 continue;
-            const volatile uint32_t *regs = reinterpret_cast<const volatile uint32_t *>(base + pin * kX1ETlmmPinStride);
-            const uint32_t cfg = regs[kX1ETlmmRegIntrCfg / 4u];
-            const bool isAppsEnabled = ((cfg & kX1EIntrTargetMask) == kX1EIntrTargetApps) && ((cfg & kX1EIntrEnable) != 0);
+            const volatile uint32_t *regs = reinterpret_cast<const volatile uint32_t *>(base + pin * kX1TlmmPinStride);
+            const uint32_t cfg = regs[kX1TlmmRegIntrCfg / 4u];
+            const bool isAppsEnabled = ((cfg & kX1IntrTargetMask) == kX1IntrTargetApps) && ((cfg & kX1IntrEnable) != 0);
             if (isAppsEnabled || pin == 3u || pin == 51u || pin == 67u) {
-                const uint32_t ctl = regs[kX1ETlmmRegCtl / 4u];
-                const uint32_t io  = regs[kX1ETlmmRegInOut / 4u];
-                const uint32_t sts = regs[kX1ETlmmRegIntrStatus / 4u];
+                const uint32_t ctl = regs[kX1TlmmRegCtl / 4u];
+                const uint32_t io  = regs[kX1TlmmRegInOut / 4u];
+                const uint32_t sts = regs[kX1TlmmRegIntrStatus / 4u];
                 IOLog(LOG_PREFIX "G6-1 survey pin=%u: CTL=0x%x IO=0x%x INTR_CFG=0x%x INTR_STS=0x%x%s\n",
                       pin, ctl, io, cfg, sts, isAppsEnabled ? " [APPS_EN]" : "");
                 if (isAppsEnabled)
@@ -300,20 +300,20 @@ public:
             initialized = true;
             core.reset();
             uint32_t bootMode = 0;
-            if (PE_parse_boot_argn("x1e-hid-irq", &bootMode, sizeof(bootMode)))
+            if (PE_parse_boot_argn("x1-hid-irq", &bootMode, sizeof(bootMode)))
                 gHidIrqMode = (int32_t)bootMode;
             IOMemoryDescriptor *gmd = IOMemoryDescriptor::withPhysicalAddress(
-                kX1EGicdPhysBase, kX1EGicdSize, kIODirectionInOut);
+                kX1GicdPhysBase, kX1GicdSize, kIODirectionInOut);
             if (gmd) {
                 gicdMap = gmd->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapInhibitCache);
                 gmd->release();
                 if (gicdMap)
                     core.gicdBase = reinterpret_cast<volatile uint32_t *>(gicdMap->getVirtualAddress());
             }
-            IOLog(LOG_PREFIX "G6-1 init: x1e-hid-irq=%d gicd=%s\n",
+            IOLog(LOG_PREFIX "G6-1 init: x1-hid-irq=%d gicd=%s\n",
                   gHidIrqMode, core.gicdBase ? "mapped" : "unmapped");
             if (!gHidIrqSysctlCall) {
-                gHidIrqSysctlCall = thread_call_allocate(x1eRegisterHidIrqSysctl, nullptr);
+                gHidIrqSysctlCall = thread_call_allocate(x1RegisterHidIrqSysctl, nullptr);
                 if (gHidIrqSysctlCall) {
                     uint64_t dl = 0;
                     clock_interval_to_deadline(3000, kMillisecondScale, &dl);
@@ -334,11 +334,11 @@ public:
         IOLockLock(lock);
         if (!spiAttempted) {
             spiAttempted = true;
-            spiRc = armcpu_spi_attach(kX1ETlmmSummaryIntid, false, summaryIrqHandler,
+            spiRc = armcpu_spi_attach(kX1TlmmSummaryIntid, false, summaryIrqHandler,
                                       nullptr, &spiReadback, &spiRouter);
             spiAttached = (spiRc == kIOReturnSuccess);
             IOLog(LOG_PREFIX "G6-1 TLMM summary SPI attach INTID=%u rc=0x%x rb=0x%x router=0x%llx\n",
-                  kX1ETlmmSummaryIntid, spiRc, spiReadback, (unsigned long long)spiRouter);
+                  kX1TlmmSummaryIntid, spiRc, spiReadback, (unsigned long long)spiRouter);
         }
         const bool ok = spiAttached;
         IOLockUnlock(lock);
@@ -367,8 +367,8 @@ public:
     }
 };
 
-static X1EHidIrqManager gHidIrqMgr;
-X1EHidIrqManager &X1EHidIrqManager::instance()
+static X1HidIrqManager gHidIrqMgr;
+X1HidIrqManager &X1HidIrqManager::instance()
 {
     gHidIrqMgrPtr = &gHidIrqMgr;
     return gHidIrqMgr;
@@ -526,11 +526,11 @@ private:
      * and what the registry above it showed last (SnapI2CHIDMultitouch::kStack*). */
     SnapI2CHIDMultitouch *fMT = nullptr;
     uint32_t fMTStack = ~0u;
-    X1ETrackpadSchedule fMTSchedule;
-#if X1E_TRACKPAD_TEST
+    X1TrackpadSchedule fMTSchedule;
+#if X1_TRACKPAD_TEST
     void advanceTrackpadTest();
     void cancelTrackpadTest();
-    X1ETrackpadSwipe fSwipe;
+    X1TrackpadSwipe fSwipe;
 #endif
     bool fStopping = false;
     volatile bool fSystemSuspended = false;
@@ -573,7 +573,7 @@ public:
     void handleClose(IOService *client, IOOptionBits options) override;
     void deliverReport(const uint8_t *report, uint32_t len);
     void logRegistry(const char *when);
-    /* x1e-touch-native=2 (4.82): publish touch-native.h's descriptor instead of the Goodix one and re-pack every Goodix
+    /* x1-touch-native=2 (4.82): publish touch-native.h's descriptor instead of the Goodix one and re-pack every Goodix
      * report through its slot router (In Range, Touch Valid, Untouch; Contact Identifier = slot + 1). Before start. */
     bool enableTouchSynth();
 
@@ -590,7 +590,7 @@ private:
     uint16_t fVendor = 0, fProductID = 0, fVersion = 0;
     uint32_t fInterval = 0;
     bool fTouchSynth = false;
-    x1etouch::Router fTouchRouter;
+    x1touch::Router fTouchRouter;
 };
 
 /* The armed touchpad as an Apple multitouch device (hid-mt2.h has the formats and their 26A428
@@ -780,7 +780,7 @@ private:
     uint32_t fTwoFrames = 0, fThreeFrames = 0, fFourFrames = 0, fReleases = 0;
     bool fTouching = false;
     bool fSuppressed = false, fHandover = false;
-    X1EClickpad fClickpad;
+    X1Clickpad fClickpad;
 };
 
 class SnapI2CHIDTouchscreen : public IOHIDEventService {
@@ -839,20 +839,20 @@ OSDefineMetaClassAndStructors(SnapI2CHIDTouchscreen, IOHIDEventService)
 
 extern "C" {
 #include <mach/kmod.h>
-kern_return_t x1e_i2c_hid_start(kmod_info_t *, void *)
+kern_return_t x1_i2c_hid_start(kmod_info_t *, void *)
 {
     if (!gGeniBusLock)
         gGeniBusLock = IORecursiveLockAlloc();
     return KERN_SUCCESS;
 }
-kern_return_t x1e_i2c_hid_stop(kmod_info_t *, void *)
+kern_return_t x1_i2c_hid_stop(kmod_info_t *, void *)
 {
     if (gHidIrqSysctlRegistered) {
-#if X1E_TRACKPAD_TEST
-        sysctl_unregister_oid(&sysctl__debug_x1e_trackpad_test);
+#if X1_TRACKPAD_TEST
+        sysctl_unregister_oid(&sysctl__debug_x1_trackpad_test);
 #endif
-        sysctl_unregister_oid(&sysctl__debug_x1e_clickpad);
-        sysctl_unregister_oid(&sysctl__debug_x1e_hid_irq);
+        sysctl_unregister_oid(&sysctl__debug_x1_clickpad);
+        sysctl_unregister_oid(&sysctl__debug_x1_hid_irq);
         gHidIrqSysctlRegistered = false;
     }
     return KERN_SUCCESS;

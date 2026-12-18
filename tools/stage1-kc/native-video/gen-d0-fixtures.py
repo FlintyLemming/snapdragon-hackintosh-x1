@@ -6,14 +6,14 @@
 - HEVC：本机 ffmpeg/libx265 自编 320x240 Main 单帧 IDR（testsrc2 图样），Annex-B，去掉 SEI。
 - 金样：ffmpeg 软解为 NV12 后按“活动像素行”遍历（Y 240 行 x 320 B，UV 120 行 x 320 B），
   计算 SHA-256 与 FNV-1a 64；若本机 Linux 有 /dev/video0（qcom-iris），再用 GStreamer v4l2 硬解交叉核对。
-输出：tools/stage1-kc/native-video/X1EVpu33DecFixture.h 与 research/.../d0-fixtures/ 下的原始文件。
+输出：tools/stage1-kc/native-video/X1Vpu33DecFixture.h 与 research/.../d0-fixtures/ 下的原始文件。
 """
 import hashlib, os, re, subprocess, sys, tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 PIANO = ROOT / "refs/lenzhang_UniXNU-xiaomipad8pro/package/PianoVideo/VideoFixture.h"
-OUT_H = ROOT / "tools/stage1-kc/native-video/X1EVpu33DecFixture.h"
+OUT_H = ROOT / "tools/stage1-kc/native-video/X1Vpu33DecFixture.h"
 OUT_DIR = ROOT / "build/vpu33-d0-fixtures"
 W, H = 320, 240
 
@@ -117,25 +117,25 @@ def main():
     hdr = [
         "/* SPDX-License-Identifier: BSD-2-Clause-Patent",
         " *",
-        " * X1EVpu33DecFixture.h — VPU33 解码 D0 自检夹具（由 tools/stage1-kc/native-video/gen-d0-fixtures.py 生成，勿手改）。",
+        " * X1Vpu33DecFixture.h — VPU33 解码 D0 自检夹具（由 tools/stage1-kc/native-video/gen-d0-fixtures.py 生成，勿手改）。",
         " *",
-        " * kX1EDecAvcAu: 借用自 UniXNU-piano package/PianoVideo/VideoFixture.h",
+        " * kX1DecAvcAu: 借用自 UniXNU-piano package/PianoVideo/VideoFixture.h",
         " *   Copyright (c) 2026 Leo Zhang. SPDX-License-Identifier: BSD-2-Clause-Patent",
         " *   (Own encode of constant Y/Cb/Cr 64/96/160, Annex-B SPS/PPS/one Baseline IDR, SEI removed.)",
-        " * kX1EDecHevcAu: 本项目用 ffmpeg/libx265 自编的 320x240 Main 单帧 IDR（testsrc2），去掉 SEI。",
+        " * kX1DecHevcAu: 本项目用 ffmpeg/libx265 自编的 320x240 Main 单帧 IDR（testsrc2），去掉 SEI。",
         " * 金样：活动像素行（Y 240x320、UV 120x320）的 FNV-1a 64，由 ffmpeg 软解得到；"
         + ("Linux qcom-iris 硬解逐位一致。" if all(v["hw"] for v in res.values()) else "Linux 硬解核对见生成日志。"),
         " */",
         "#pragma once",
         "#include <stdint.h>",
         "",
-        f"#define X1E_DEC_FIX_WIDTH  {W}u",
-        f"#define X1E_DEC_FIX_HEIGHT {H}u",
-        f"#define X1E_DEC_FIX_AVC_FNV  0x{res['avc']['fnv']:016x}ull",
-        f"#define X1E_DEC_FIX_HEVC_FNV 0x{res['hevc']['fnv']:016x}ull",
+        f"#define X1_DEC_FIX_WIDTH  {W}u",
+        f"#define X1_DEC_FIX_HEIGHT {H}u",
+        f"#define X1_DEC_FIX_AVC_FNV  0x{res['avc']['fnv']:016x}ull",
+        f"#define X1_DEC_FIX_HEVC_FNV 0x{res['hevc']['fnv']:016x}ull",
         "",
-        carray("kX1EDecAvcAu", avc),
-        carray("kX1EDecHevcAu", hevc),
+        carray("kX1DecAvcAu", avc),
+        carray("kX1DecHevcAu", hevc),
     ]
     OUT_H.write_text("\n".join(hdr))
     (OUT_DIR / "README.txt").write_text("\n".join(f"{k}: au={v['au']}B auSHA={v['au_sha']} nv12SHA={v['sha']} fnv=0x{v['fnv']:016x} hwMatch={v['hw']}" for k, v in res.items()) + "\n")

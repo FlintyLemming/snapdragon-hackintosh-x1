@@ -16,7 +16,7 @@
 #include <cstring>
 #include <vector>
 
-namespace x1e_hevc {
+namespace x1_hevc {
 
 struct BitReader {
     std::vector<uint8_t> rbsp;
@@ -750,4 +750,4 @@ public:
     }
 };
 
-} /* namespace x1e_hevc */
+} /* namespace x1_hevc */

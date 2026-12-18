@@ -5,13 +5,13 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleExecutable</key>
-	<string>X1EAudio</string>
+	<string>X1Audio</string>
 	<key>CFBundleIdentifier</key>
-	<string>com.x1e.audio.hal</string>
+	<string>com.x1.audio.hal</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>X1EAudio</string>
+	<string>X1Audio</string>
 	<key>CFBundlePackageType</key>
 	<string>BNDL</string>
 	<key>CFBundleShortVersionString</key>
@@ -25,7 +25,7 @@
 	<key>CFPlugInFactories</key>
 	<dict>
 		<key>E1A8D5C2-4B73-4F21-9A60-8C3D2E1F4A77</key>
-		<string>X1EAudio_Create</string>
+		<string>X1Audio_Create</string>
 	</dict>
 	<key>CFPlugInTypes</key>
 	<dict>

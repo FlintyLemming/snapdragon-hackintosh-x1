@@ -52,7 +52,7 @@
 - 一個 PR 只做一件事。大型改動請先開 Issue 討論。
 - 新的開機參數寫進 `config/unixnu.toml` 並在 PR 中說明，預設值必須維持原有行為。
 - 能在宿主上做單元測試的邏輯（例如 `tools/stage1-kc/native-*/test_*.c*`），請補上測試並以 ASan / UBSan 執行通過。
-- 核心改動以修補檔形式放進 `patches/xnu-x1e/`，並加入 `series`。
+- 核心改動以修補檔形式放進 `patches/xnu-x1/`，並加入 `series`。
 - 改動了使用者可見的行為，請同步更新三種語言的文件（简体中文、繁體中文、English）。若翻譯有困難，可以在 PR 中請維護者協助。
 
 ## 回報 Issue

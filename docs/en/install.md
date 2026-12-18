@@ -40,7 +40,7 @@ This guide takes you from nothing to a working macOS 27 boot on a Lenovo Yoga Sl
 - Linux packages: `git`, `clang`, `lld`, `llvm`, `python3`, `make`, `patch`, `gptfdisk` (for `sgdisk`), `efibootmgr`, `rsync`, plus the `uuid` development headers.
 - Your machine's firmware in `/lib/firmware` (read locally, never redistributed):
   - `qcom/gen70500_gmu.bin`, `qcom/gen70500_sqe.fw` (GPU, from linux-firmware)
-  - `qcom/x1e80100/LENOVO/83ED/` (GPU ZAP, ADSP, CDSP, …, from your distro's X1E support package or extracted from the Windows drivers)
+  - `qcom/x1e80100/LENOVO/83ED/` (GPU ZAP, ADSP, CDSP, …, from your distro's X1 support package or extracted from the Windows drivers)
   - `ath12k/WCN7850/hw2.0/` and `qca/` (Wi-Fi / Bluetooth, from linux-firmware)
 - The macOS **27.3 (26C60)** UniversalMac IPSW, which is the version this project is tested on. [blacktop/ipsw](https://github.com/blacktop/ipsw) can list the download URL:
 
@@ -110,7 +110,7 @@ Follow DroidVM's `REPO-LAYOUT.md` for these two steps:
 | Apple kernelcache | `scripts/product.py inputs` with DroidVM's own `configs/macos-27.2-26B123.json` | `out/kc/kc27.bin` |
 
 - The default `legacy` build pairs 27.2 (26B123) vma2 drivers with the 27.3 system disk. The experimental `26C60` profile uses matching 27.3 drivers. `26C60-control` uses the 27.2 drivers for comparison.
-- DroidVM has no license, so this project does not ship any of its code or patches. The maintainer's local changes to it are host tweaks only: the distribution's LLVM path, no Darling / AppleClang, and `-Wno-unused-but-set-global` for newer clang. Which Apple kexts the KC keeps (`tools/stage1-kc/kc-keep-x1e.txt`) and the `__BOOTDATA` segment layout are handled by `build-kc-x1e.sh` itself, so DroidVM's `kc-keep.txt` and `kc27-layout.py` need no changes.
+- DroidVM has no license, so this project does not ship any of its code or patches. The maintainer's local changes to it are host tweaks only: the distribution's LLVM path, no Darling / AppleClang, and `-Wno-unused-but-set-global` for newer clang. Which Apple kexts the KC keeps (`tools/stage1-kc/kc-keep-x1.txt`) and the `__BOOTDATA` segment layout are handled by `build-kc-x1.sh` itself, so DroidVM's `kc-keep.txt` and `kc27-layout.py` need no changes.
 
 ### 4.2 System disk (made on an Apple Silicon Mac)
 
@@ -119,17 +119,17 @@ The system disk is **not** made with DroidVM's `product.py disk`. What the maint
 1. On the Mac, install a VM with [tart](https://github.com/cirruslabs/tart) from a `UniversalMac_27.3_26C60_Restore.ipsw` you downloaded yourself. This runs Apple's own installer (Virtualization.framework). Keep the disk no larger than `pA` from step 3:
 
    ```bash
-   tart create x1e-mac --from-ipsw UniversalMac_27.3_26C60_Restore.ipsw --disk-size 100
+   tart create x1-mac --from-ipsw UniversalMac_27.3_26C60_Restore.ipsw --disk-size 100
    ```
 
-   The resulting `~/.tart/vms/x1e-mac/disk.img` has the full Apple Silicon layout. Partition 1 is the iBootSystemContainer, holding three volumes (iSCPreboot, xART, Hardware), all made by Apple's installer; this project does not build them. Partition 2 is the main APFS container (System, Data, and Preboot with the cryptexes). Partition 3 is Recovery, which is not needed. The maintainer first installed an earlier build and later upgraded it offline to 26C60 on the Mac. Installing from the 26C60 IPSW directly should give the same result (inferred).
+   The resulting `~/.tart/vms/x1-mac/disk.img` has the full Apple Silicon layout. Partition 1 is the iBootSystemContainer, holding three volumes (iSCPreboot, xART, Hardware), all made by Apple's installer; this project does not build them. Partition 2 is the main APFS container (System, Data, and Preboot with the cryptexes). Partition 3 is Recovery, which is not needed. The maintainer first installed an earlier build and later upgraded it offline to 26C60 on the Mac. Installing from the 26C60 IPSW directly should give the same result (inferred).
 2. Customize the Data volume with [xnulinux](https://github.com/AFK-surf/xnulinux)'s `scripts/mk-macvm-disk.sh` (GPL-2.0, runs on the Mac). It sets up:
    - the local user and automatic login, with Setup Assistant skipped;
    - daemons for missing hardware turned off;
    - the cryptex contents where dyld finds them without a graft;
    - and a few more changes.
 
-   Point it at the input with `SRC=~/.tart/vms/x1e-mac/disk.img`. It writes `../macvm/mac.img`, plus a `mac.conf` next to it that holds the `ROOT_UUID` and `BOOT_UUID` used in step 5.
+   Point it at the input with `SRC=~/.tart/vms/x1-mac/disk.img`. It writes `../macvm/mac.img`, plus a `mac.conf` next to it that holds the `ROOT_UUID` and `BOOT_UUID` used in step 5.
 
    The script was written for xnulinux's hosted setup, so two things differ here. It needs `GPU=` pointing at a CPU Metal bundle (xnulinux's `gpu/xnu-cpu-metal`). Its last lines copy the image into the xnulinux VM; without that VM they fail, but by then `mac.img` and `mac.conf` are already written, so the error can be ignored.
 3. Copy `mac.img` to Linux on the Yoga and write it into the partitions from step 3 (**check the partition numbers again before writing**):
@@ -172,8 +172,8 @@ sudo tools/detect-disk-layout.py /dev/nvme0n1 --write
 
 **③ Fill in the APFS volume UUIDs.** The `mac.conf` from 4.2 step 2 already has both (`ROOT_UUID`, `BOOT_UUID`); you can also run `diskutil apfs list` on a Mac with the image attached:
 
-- `X1E_ROOT_UUID`: the UUID of the `Macintosh HD` volume (Role: System)
-- `X1E_BOOT_UUID`: the UUID of the Data volume's Volume Group, which is also the name of the folder under `Preboot/`
+- `X1_ROOT_UUID`: the UUID of the `Macintosh HD` volume (Role: System)
+- `X1_BOOT_UUID`: the UUID of the Data volume's Volume Group, which is also the name of the folder under `Preboot/`
 
 Open `config/machine.env` and check that all 10 fields are filled in.
 
@@ -196,28 +196,28 @@ tools/stage5-wifi/prepare-ath12k.sh
 ```
 
 ```bash
-export X1E_MACOS_BUILD=custom
+export X1_MACOS_BUILD=custom
 ```
 
 ```bash
-tools/stage1-kc/build-kc-x1e.sh
+tools/stage1-kc/build-kc-x1.sh
 ```
 
 - `fetch-refs.sh` shallow-clones UniXNU, DarwinBoot, Ath12kWifi and the other reference repos into `refs/`.
   - The repos the build reads are pinned to the commits the releases were built from: UniXNU `60f7305`, DarwinBoot `5243c68` (`patches/efi/` only applies there), lenzhang/UniXNU-xiaomipad8pro `223b22c`, NativeMetal `f884d7e` and Ath12kWifi `61c3fac`. `--update` leaves them where they are.
   - `build-unixnu-efi.sh` also pins mu_basecore to `20fa8d2`, and stops if the refs are not at their pinned commits.
 - `build-unixnu-efi.sh` produces `build/efi/UniXNU.efi` and `DarwinBoot.efi`.
-- `prepare-tree.sh` applies `patches/xnu-x1e/` on top of DroidVM's k27 kernel tree.
-- `prepare-ath12k.sh` clones UniXNU/Ath12kWifi at the pinned commit `61c3fac`, applies [Ath12kWifi-x1e-overlay.patch](../../patches/drivers/Ath12kWifi-x1e-overlay.patch) (the AWDL / AirDrop engine and WCN7850 datapath fixes), downloads the locked Linux and wpa_supplicant sources and lays out `build/ath12k/src`. The X1EWifi driver and wpa_supplicant are both built from it.
-- `build-kc-x1e.sh` compiles the kernel and every native kext, links them with Apple's kexts into `build/efi/kc-x1e.macho`, and writes the `.adt` (device tree, which carries your serial) and the `.gpuaddon` (Wi-Fi / Bluetooth firmware package).
-- `build-kc-x1e.sh` clones Apple's open-source [IONetworkingFamily-188](https://github.com/apple-oss-distributions/IONetworkingFamily/tree/IONetworkingFamily-188) headers into `build/` by itself (APSL; point `IONETWORKING_DIR` at a copy you already have).
-- `X1E_MACOS_BUILD=custom` skips the hash check that only matches the maintainer's own 26C60 trust cache. The trust cache must be from the same macOS build as the system disk, so make it from the IPSW used in 4.2. Keep it in your local `build/`; don't commit or share it:
+- `prepare-tree.sh` applies `patches/xnu-x1/` on top of DroidVM's k27 kernel tree.
+- `prepare-ath12k.sh` clones UniXNU/Ath12kWifi at the pinned commit `61c3fac`, applies [Ath12kWifi-x1-overlay.patch](../../patches/drivers/Ath12kWifi-x1-overlay.patch) (the AWDL / AirDrop engine and WCN7850 datapath fixes), downloads the locked Linux and wpa_supplicant sources and lays out `build/ath12k/src`. The X1Wifi driver and wpa_supplicant are both built from it.
+- `build-kc-x1.sh` compiles the kernel and every native kext, links them with Apple's kexts into `build/efi/kc-x1.macho`, and writes the `.adt` (device tree, which carries your serial) and the `.gpuaddon` (Wi-Fi / Bluetooth firmware package).
+- `build-kc-x1.sh` clones Apple's open-source [IONetworkingFamily-188](https://github.com/apple-oss-distributions/IONetworkingFamily/tree/IONetworkingFamily-188) headers into `build/` by itself (APSL; point `IONETWORKING_DIR` at a copy you already have).
+- `X1_MACOS_BUILD=custom` skips the hash check that only matches the maintainer's own 26C60 trust cache. The trust cache must be from the same macOS build as the system disk, so make it from the IPSW used in 4.2. Keep it in your local `build/`; don't commit or share it:
 
 ```bash
 tools/build-trustcache.py --ipsw UniversalMac_27.3_26C60_Restore.ipsw
 ```
 
-  It extracts three trust caches from the IPSW (StaticTrustCache, plus the Cryptex1 SystemOS and AppOS ones) and writes them to `build/efi/kc-x1e.macho.trustcache`.
+  It extracts three trust caches from the IPSW (StaticTrustCache, plus the Cryptex1 SystemOS and AppOS ones) and writes them to `build/efi/kc-x1.macho.trustcache`.
 
   The maintainer's copy differs in one way: it has one extra module at the front, holding the CDHashes of a re-signed MenuBarAgent. That module is optional; add it with `--extra`. Otherwise the two are byte-identical (measured).
 
@@ -225,19 +225,19 @@ tools/build-trustcache.py --ipsw UniversalMac_27.3_26C60_Restore.ipsw
 
 ### 6.1 Optional 26C60 kernel and drivers
 
-After preparing dependencies and the source tree, substitute the following for the default KC build. For an existing tree, back up local edits and recreate it with `FORCE=1 tools/stage1-kernel/prepare-tree.sh` to apply 0040–0042. Extract `kernelcache.release.vma2` from your 27.3 IPSW, decompress the LZFSE payload inside IM4P and save it as `build/26C60/kc-26C60-vma2.bin`. The build checks its SHA-256. For camera support, first export `X1E_CAMERA_LINUX` pointing to a local Linux v7.3.8 source root. The build reads two hardware register specifications and generates tables in the build directory.
+After preparing dependencies and the source tree, substitute the following for the default KC build. For an existing tree, back up local edits and recreate it with `FORCE=1 tools/stage1-kernel/prepare-tree.sh` to apply 0040–0042. Extract `kernelcache.release.vma2` from your 27.3 IPSW, decompress the LZFSE payload inside IM4P and save it as `build/26C60/kc-26C60-vma2.bin`. The build checks its SHA-256. For camera support, first export `X1_CAMERA_LINUX` pointing to a local Linux v7.3.8 source root. The build reads two hardware register specifications and generates tables in the build directory.
 
 ```bash
 profile=26C60
-tools/build-trustcache.py --ipsw UniversalMac_27.3_26C60_Restore.ipsw --out "build/xnu-x1e/$profile/efi/kc-x1e.macho.trustcache"
-X1E_KC_PROFILE="$profile" tools/stage1-kc/build-kc-x1e.sh
+tools/build-trustcache.py --ipsw UniversalMac_27.3_26C60_Restore.ipsw --out "build/xnu-x1/$profile/efi/kc-x1.macho.trustcache"
+X1_KC_PROFILE="$profile" tools/stage1-kc/build-kc-x1.sh
 ```
 
-For the control, set `profile` to `26C60-control` and repeat both commands with the input from step 4.1. Each profile writes to `build/xnu-x1e/<profile>/efi/`. Back up as in step 2 and use `sudo tools/deploy-esp.sh --kc-profile 26C60` in step 7 to select the experimental build. To roll back, boot Linux and use the default command with a prepared `legacy` build. The first hardware boot had an unexpected reset. See [measurements](benchmarks.md).
+For the control, set `profile` to `26C60-control` and repeat both commands with the input from step 4.1. Each profile writes to `build/xnu-x1/<profile>/efi/`. Back up as in step 2 and use `sudo tools/deploy-esp.sh --kc-profile 26C60` in step 7 to select the experimental build. To roll back, boot Linux and use the default command with a prepared `legacy` build. The first hardware boot had an unexpected reset. See [measurements](benchmarks.md).
 
-- **Battery**. For charge limits, place `tools/macos/x1e-smc-boot.sh` in `/usr/local/libexec/` and `com.x1e.smc-enable.plist` in `/Library/LaunchDaemons/`, both owned by `root:wheel`. After reboot check `system_profiler SPPowerDataType`. For optional battery history and CPU monitoring, `x1e-powerlog.sh` supports `status`, `enable`, `disable` and `guard 300 60`.
-- **Camera**. Append `x1e-camera=3` to the chosen boot entry. Run `bash tools/stage5-camera/build-macos.sh` for local preview and `bash tools/stage5-camera/cmio/build.sh` for the extension and installer. System camera access requires signing and approval in System Settings. Hardware measurements used a development signing environment. Activation under default settings remains unverified.
-- **NPU experiments**. Both 26C60 profiles include the CDSP driver. Run `bash tools/cdsp-npu/build.sh` on Linux with Hexagon LLVM and on an arm64 Mac for the respective components in `build/cdsp-npu/`. Runtime requires local CDSP firmware, the DSP module, the RPC library and a signed `x1e-aned`. `ane_system/install-aned.sh` switches system services and `rollback-aned.sh` reverts the switch.
+- **Battery**. For charge limits, place `tools/macos/x1-smc-boot.sh` in `/usr/local/libexec/` and `com.x1.smc-enable.plist` in `/Library/LaunchDaemons/`, both owned by `root:wheel`. After reboot check `system_profiler SPPowerDataType`. For optional battery history and CPU monitoring, `x1-powerlog.sh` supports `status`, `enable`, `disable` and `guard 300 60`.
+- **Camera**. Append `x1-camera=3` to the chosen boot entry. Run `bash tools/stage5-camera/build-macos.sh` for local preview and `bash tools/stage5-camera/cmio/build.sh` for the extension and installer. System camera access requires signing and approval in System Settings. Hardware measurements used a development signing environment. Activation under default settings remains unverified.
+- **NPU experiments**. Both 26C60 profiles include the CDSP driver. Run `bash tools/cdsp-npu/build.sh` on Linux with Hexagon LLVM and on an arm64 Mac for the respective components in `build/cdsp-npu/`. Runtime requires local CDSP firmware, the DSP module, the RPC library and a signed `x1-aned`. `ane_system/install-aned.sh` switches system services and `rollback-aned.sh` reverts the switch.
 
 ## 7. Deploy and boot
 
@@ -248,7 +248,7 @@ sudo tools/deploy-esp.sh
 The script:
 
 1. backs up any existing `EFI/UniXNU/` on the ESP;
-2. copies `UniXNU.efi`, `DarwinBoot.efi`, `kc-x1e.macho*` and [config/unixnu.toml](../../config/unixnu.toml), verifying each file's SHA-256;
+2. copies `UniXNU.efi`, `DarwinBoot.efi`, `kc-x1.macho*` and [config/unixnu.toml](../../config/unixnu.toml), verifying each file's SHA-256;
 3. creates a "UniXNU (macOS)" boot entry with `efibootmgr --create-only` (**not added to BootOrder**) and sets a one-time `BootNext`.
 
 Reboot and the UniXNU menu appears:
@@ -262,10 +262,10 @@ The first boot prints a lot of verbose logging; that's expected. To boot macOS a
 
 | Item | How |
 | --- | --- |
-| **Grow APFS** | Add `x1e-apfs-grow=1` to the boot args for one boot; the container grows to fill the partition |
+| **Grow APFS** | Add `x1-apfs-grow=1` to the boot args for one boot; the container grows to fill the partition |
 | **GPU acceleration** | On a Mac, run `MAC_HOST=<your Mac> tools/stage4-native-metal/prepare-sources-on-mac.sh` once (fetches NativeMetal `f884d7e` and Mesa `85fda3b`, applies the `v59` patches and builds Mesa), then `MAC_HOST=<your Mac> tools/stage4-native-metal/build-bundle-on-mac.sh` to build `NativeAdrenoMetalV2.bundle`, then install it with `TARGET=user@<Yoga IP> tools/macos/install-native-metal.sh` |
-| **External displays / touch monitors** | On a Mac, run `clang -O2 -arch arm64 -o x1e-dp0d tools/stage1-kc/native-display/x1e-dp0d.c`. Copy `x1e-dp0d` and `x1e-display-ready.sh` to `/usr/local/libexec/` on the Yoga and `org.x1e.dp0.plist` and `org.x1e.display-ready.plist` to `/Library/LaunchDaemons/` (owner `root:wheel`), then pick `macOS 27 (90 Hz, native GPU, USB-C displays)` in the boot menu. All 3 USB-C ports drive DP monitors; a touch monitor needs just one cable |
-| **Wi-Fi** | In Terminal on the Yoga: `sysctl -b debug.x1e_wifi_install > /tmp/i.sh && sudo sh /tmp/i.sh`, then pick a network from the menu bar |
+| **External displays / touch monitors** | On a Mac, run `clang -O2 -arch arm64 -o x1-dp0d tools/stage1-kc/native-display/x1-dp0d.c`. Copy `x1-dp0d` and `x1-display-ready.sh` to `/usr/local/libexec/` on the Yoga and `org.x1.dp0.plist` and `org.x1.display-ready.plist` to `/Library/LaunchDaemons/` (owner `root:wheel`), then pick `macOS 27 (90 Hz, native GPU, USB-C displays)` in the boot menu. All 3 USB-C ports drive DP monitors; a touch monitor needs just one cable |
+| **Wi-Fi** | In Terminal on the Yoga: `sysctl -b debug.x1_wifi_install > /tmp/i.sh && sudo sh /tmp/i.sh`, then pick a network from the menu bar |
 | **Audio / sensor firmware** | Copy `/lib/firmware/qcom/x1e80100/LENOVO/83ED/` to `/private/var/firmware/qcom/x1e80100/LENOVO/83ED/` in macOS |
 | **Audio HAL / video acceleration** | On a Mac, run `tools/stage1-kc/native-audio/hal/build-hal-on-mac.sh` and `tools/stage1-kc/native-video/daemon/build-daemon-on-mac.sh` |
 

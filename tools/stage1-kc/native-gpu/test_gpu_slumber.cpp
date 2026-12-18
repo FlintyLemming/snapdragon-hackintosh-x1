@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-#include "X1EGpuSlumberPolicy.h"
+#include "X1GpuSlumberPolicy.h"
 #include <cassert>
 #include <cstdio>
 
-using namespace x1e_slumber;
+using namespace x1_slumber;
 
-static X1EGpuSlumberInput makeIdleInput()
+static X1GpuSlumberInput makeIdleInput()
 {
-    X1EGpuSlumberInput in{};
+    X1GpuSlumberInput in{};
     in.slumberEnabled = true;
     in.currentlySlumbering = false;
     in.systemSleeping = false;
@@ -26,49 +26,49 @@ static X1EGpuSlumberInput makeIdleInput()
 
 int main()
 {
-    const X1EGpuSlumberConfig cfg{ 1u, kDefaultIdleThresholdMs };
+    const X1GpuSlumberConfig cfg{ 1u, kDefaultIdleThresholdMs };
 
     // 1. Active rendering / ringBusy / swap / oppLock / DDR floor blocks runtime Slumber.
     {
         auto in = makeIdleInput();
         in.idleDurationMs = 1000;
         in.ringBusy = true;
-        assert(evaluateSlumberAction(cfg, in) == X1EGpuSlumberAction::kNone);
+        assert(evaluateSlumberAction(cfg, in) == X1GpuSlumberAction::kNone);
 
         in = makeIdleInput();
         in.idleDurationMs = 1000;
         in.swapActive = true;
-        assert(evaluateSlumberAction(cfg, in) == X1EGpuSlumberAction::kNone);
+        assert(evaluateSlumberAction(cfg, in) == X1GpuSlumberAction::kNone);
 
         in = makeIdleInput();
         in.idleDurationMs = 1000;
         in.computeActive = true;
-        assert(evaluateSlumberAction(cfg, in) == X1EGpuSlumberAction::kNone);
+        assert(evaluateSlumberAction(cfg, in) == X1GpuSlumberAction::kNone);
 
         in = makeIdleInput();
         in.idleDurationMs = 1000;
         in.oppLock = 1;
-        assert(evaluateSlumberAction(cfg, in) == X1EGpuSlumberAction::kNone);
+        assert(evaluateSlumberAction(cfg, in) == X1GpuSlumberAction::kNone);
 
         in = makeIdleInput();
         in.idleDurationMs = 1000;
         in.ddrBwFloorIdx = kDdrBwFloorBlockIdx;
-        assert(evaluateSlumberAction(cfg, in) == X1EGpuSlumberAction::kNone);
+        assert(evaluateSlumberAction(cfg, in) == X1GpuSlumberAction::kNone);
     }
 
     // 2. Idle < 500 ms holds 300 MHz; >= 500 ms enters Slumber; displayOff enters immediately.
     {
         auto in = makeIdleInput();
         in.idleDurationMs = 499;
-        assert(evaluateSlumberAction(cfg, in) == X1EGpuSlumberAction::kNone);
+        assert(evaluateSlumberAction(cfg, in) == X1GpuSlumberAction::kNone);
 
         in.idleDurationMs = 500;
-        assert(evaluateSlumberAction(cfg, in) == X1EGpuSlumberAction::kEnter);
+        assert(evaluateSlumberAction(cfg, in) == X1GpuSlumberAction::kEnter);
 
         in = makeIdleInput();
         in.idleDurationMs = 10;
         in.displayOff = true;
-        assert(evaluateSlumberAction(cfg, in) == X1EGpuSlumberAction::kEnter);
+        assert(evaluateSlumberAction(cfg, in) == X1GpuSlumberAction::kEnter);
     }
 
     // 3. Input pre-wake, submit wake, swap wake, compute wake, and DDR floor wake.
@@ -76,22 +76,22 @@ int main()
         auto in = makeIdleInput();
         in.currentlySlumbering = true;
         in.idleDurationMs = 5000;
-        assert(evaluateSlumberAction(cfg, in) == X1EGpuSlumberAction::kNone);
+        assert(evaluateSlumberAction(cfg, in) == X1GpuSlumberAction::kNone);
 
         in.inputActive = true;
-        assert(evaluateSlumberAction(cfg, in) == X1EGpuSlumberAction::kWake);
+        assert(evaluateSlumberAction(cfg, in) == X1GpuSlumberAction::kWake);
 
         in.inputActive = false;
         in.submitPending = true;
-        assert(evaluateSlumberAction(cfg, in) == X1EGpuSlumberAction::kWake);
+        assert(evaluateSlumberAction(cfg, in) == X1GpuSlumberAction::kWake);
 
         in.submitPending = false;
         in.swapActive = true;
-        assert(evaluateSlumberAction(cfg, in) == X1EGpuSlumberAction::kWake);
+        assert(evaluateSlumberAction(cfg, in) == X1GpuSlumberAction::kWake);
 
         in.swapActive = false;
         in.ddrBwFloorIdx = kDdrBwFloorBlockIdx;
-        assert(evaluateSlumberAction(cfg, in) == X1EGpuSlumberAction::kWake);
+        assert(evaluateSlumberAction(cfg, in) == X1GpuSlumberAction::kWake);
     }
 
     // 4. Timestamp interpolation stays strictly monotonic across slumber and clock skew guard.
@@ -109,19 +109,19 @@ int main()
         auto in = makeIdleInput();
         in.currentlySlumbering = true;
         in.consecutiveFailures = 3u;
-        assert(evaluateSlumberAction(cfg, in) == X1EGpuSlumberAction::kWake);
+        assert(evaluateSlumberAction(cfg, in) == X1GpuSlumberAction::kWake);
 
         in.currentlySlumbering = false;
         in.idleDurationMs = 10000;
-        assert(evaluateSlumberAction(cfg, in) == X1EGpuSlumberAction::kNone);
+        assert(evaluateSlumberAction(cfg, in) == X1GpuSlumberAction::kNone);
 
         in.systemSleeping = true;
         in.oppLock = 11;
         in.ddrBwFloorIdx = 10;
-        assert(evaluateSlumberAction(cfg, in) == X1EGpuSlumberAction::kEnter);
+        assert(evaluateSlumberAction(cfg, in) == X1GpuSlumberAction::kEnter);
 
         in.currentlySlumbering = true;
-        assert(evaluateSlumberAction(cfg, in) == X1EGpuSlumberAction::kNone);
+        assert(evaluateSlumberAction(cfg, in) == X1GpuSlumberAction::kNone);
     }
 
     std::printf("test_gpu_slumber: ALL PASSED\n");

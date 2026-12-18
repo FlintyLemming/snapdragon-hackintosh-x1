@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-#include "X1EGpuPageTable.h"
+#include "X1GpuPageTable.h"
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -57,17 +57,17 @@ static uint64_t translate(MockArena &a, uint64_t va, bool *outIs2m = nullptr) {
     uint32_t i3 = (va >> 12) & 0x1FFu;
     uint64_t e1 = a.pageVa(0)[i1];
     if ((e1 & 3ULL) != 3ULL) return 0;
-    uint64_t *l2 = a.pageVa(a.findPageByPhys(e1 & x1e_gpu_pt::kAddrMask48));
+    uint64_t *l2 = a.pageVa(a.findPageByPhys(e1 & x1_gpu_pt::kAddrMask48));
     uint64_t e2 = l2[i2];
     if ((e2 & 3ULL) == 1ULL) {
         if (outIs2m) *outIs2m = true;
-        return (e2 & ~x1e_gpu_pt::kBlockMask & x1e_gpu_pt::kAddrMask48) | (va & x1e_gpu_pt::kBlockMask);
+        return (e2 & ~x1_gpu_pt::kBlockMask & x1_gpu_pt::kAddrMask48) | (va & x1_gpu_pt::kBlockMask);
     }
     if ((e2 & 3ULL) != 3ULL) return 0;
-    uint64_t *l3 = a.pageVa(a.findPageByPhys(e2 & x1e_gpu_pt::kAddrMask48));
+    uint64_t *l3 = a.pageVa(a.findPageByPhys(e2 & x1_gpu_pt::kAddrMask48));
     uint64_t e3 = l3[i3];
     if ((e3 & 3ULL) != 3ULL) return 0;
-    return (e3 & x1e_gpu_pt::kAddrMask48) | (va & x1e_gpu_pt::kPageMask);
+    return (e3 & x1_gpu_pt::kAddrMask48) | (va & x1_gpu_pt::kPageMask);
 }
 
 int main() {
@@ -75,13 +75,13 @@ int main() {
     {
         MockArena a;
         MockSegs s{{{0x900000000ULL, 0x400000ULL}}};
-        assert(x1e_gpu_pt::mapRange(a, s, 0x100000000ULL, 0x400000ULL, true, 2u, true, false, true));
+        assert(x1_gpu_pt::mapRange(a, s, 0x100000000ULL, 0x400000ULL, true, 2u, true, false, true));
         assert(a.l2Blocks == 2);
         assert(a.used == 2); // only root L1 + 1 L2 page!
         bool is2m = false;
         assert(translate(a, 0x100000000ULL, &is2m) == 0x900000000ULL && is2m);
         assert(translate(a, 0x1003FE000ULL, &is2m) == 0x9003FE000ULL && is2m);
-        x1e_gpu_pt::unmapRange(a, 0x100000000ULL, 0x400000ULL);
+        x1_gpu_pt::unmapRange(a, 0x100000000ULL, 0x400000ULL);
         assert(a.l2Blocks == 0);
         assert(translate(a, 0x100000000ULL) == 0);
         assert(translate(a, 0x100200000ULL) == 0);
@@ -93,13 +93,13 @@ int main() {
         MockSegs s;
         for (uint64_t i = 0; i < 512; i++)
             s.segs.push_back({0x910000000ULL + i * 0x2000ULL, 0x1000ULL});
-        assert(x1e_gpu_pt::mapRange(a, s, 0x100000000ULL, 0x200000ULL, true, 2u, true, false, true));
+        assert(x1_gpu_pt::mapRange(a, s, 0x100000000ULL, 0x200000ULL, true, 2u, true, false, true));
         assert(a.l2Blocks == 0);
         bool is2m = false;
         assert(translate(a, 0x100000000ULL, &is2m) == 0x910000000ULL && !is2m);
         assert(translate(a, 0x100001000ULL, &is2m) == 0x910002000ULL && !is2m);
         assert(translate(a, 0x1001FF000ULL, &is2m) == 0x9103FE000ULL && !is2m);
-        x1e_gpu_pt::unmapRange(a, 0x100000000ULL, 0x200000ULL);
+        x1_gpu_pt::unmapRange(a, 0x100000000ULL, 0x200000ULL);
         assert(translate(a, 0x100001000ULL) == 0);
     }
 
@@ -112,7 +112,7 @@ int main() {
             {0x940000000ULL, 0x200000ULL}, // 2 MiB (2M-aligned VA & PA -> L2 Block!)
             {0x950000000ULL, 0x040000ULL}, // 256 KiB tail (4K)
         }};
-        assert(x1e_gpu_pt::mapRange(a, s, 0x100000000ULL, 0x440000ULL, true, 2u, true, false, true));
+        assert(x1_gpu_pt::mapRange(a, s, 0x100000000ULL, 0x440000ULL, true, 2u, true, false, true));
         assert(a.l2Blocks == 1);
         bool is2m = false;
         assert(translate(a, 0x100000000ULL, &is2m) == 0x920000000ULL && !is2m);
@@ -120,13 +120,13 @@ int main() {
         assert(translate(a, 0x100400000ULL, &is2m) == 0x950000000ULL && !is2m);
 
         // Partial unmap of 16 KiB inside the 2 MiB block -> splits to L3 while preserving neighbors
-        x1e_gpu_pt::unmapRange(a, 0x100210000ULL, 0x4000ULL);
+        x1_gpu_pt::unmapRange(a, 0x100210000ULL, 0x4000ULL);
         assert(a.l2Blocks == 0);
         assert(translate(a, 0x10020F000ULL, &is2m) == 0x94000F000ULL && !is2m);
         assert(translate(a, 0x100210000ULL) == 0);
         assert(translate(a, 0x100214000ULL, &is2m) == 0x940014000ULL && !is2m);
 
-        x1e_gpu_pt::unmapRange(a, 0x100000000ULL, 0x440000ULL);
+        x1_gpu_pt::unmapRange(a, 0x100000000ULL, 0x440000ULL);
         assert(translate(a, 0x10020F000ULL) == 0);
         assert(translate(a, 0x100400000ULL) == 0);
     }

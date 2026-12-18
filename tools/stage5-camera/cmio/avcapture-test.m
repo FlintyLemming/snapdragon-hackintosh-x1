@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /*
- * avcapture-test: opens the X1E system camera through AVFoundation (the path FaceTime / Photo Booth use), captures for
+ * avcapture-test: opens the X1 system camera through AVFoundation (the path FaceTime / Photo Booth use), captures for
  * N seconds, prints frame count / fps / format and writes the last frame as PNG.
  *   avcapture-test [seconds=5] [out.png=/tmp/c5-frame.png] [preset: 720|1080|480]
  */
@@ -42,9 +42,9 @@ int main(int argc, const char **argv)
         AVCaptureDevice *dev = nil;
         for (AVCaptureDevice *d in ds.devices) {
             printf("device: %s (%s) type %s\n", d.localizedName.UTF8String, d.uniqueID.UTF8String, d.deviceType.UTF8String);
-            if ([d.uniqueID isEqualToString:@"x1e-ov02c10-front"] || [d.localizedName containsString:@"X1E"]) dev = d;
+            if ([d.uniqueID isEqualToString:@"x1-ov02c10-front"] || [d.localizedName containsString:@"X1"]) dev = d;
         }
-        if (!dev) { printf("RESULT no X1E device\n"); return 1; }
+        if (!dev) { printf("RESULT no X1 device\n"); return 1; }
         for (AVCaptureDeviceFormat *f in dev.formats) {
             CMVideoDimensions dim = CMVideoFormatDescriptionGetDimensions(f.formatDescription);
             FourCharCode st = CMFormatDescriptionGetMediaSubType(f.formatDescription);

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Custom GPU & Memory & Blur Pipeline Microbenchmark for X1E Adreno Metal / M1 Max Reference
+// Custom GPU & Memory & Blur Pipeline Microbenchmark for X1 Adreno Metal / M1 Max Reference
 // Compiles on macOS arm64/arm64e:
 //   clang++ -O2 -std=c++17 -fobjc-arc -framework Foundation -framework Metal -framework OpenCL gpu_microbench.mm -o gpu_microbench
 

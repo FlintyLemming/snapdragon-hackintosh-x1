@@ -58,7 +58,7 @@ static int updateOverrides(BOOL install)
         return 2;
     }
     NSFileManager *manager = NSFileManager.defaultManager;
-    NSString *backup = [root stringByAppendingPathComponent:@".x1e-cys-bc5a-backup.plist"];
+    NSString *backup = [root stringByAppendingPathComponent:@".x1-cys-bc5a-backup.plist"];
     NSDictionary *files = overrides();
     BOOL saved = [manager fileExistsAtPath:backup];
     if (!install && !saved) {

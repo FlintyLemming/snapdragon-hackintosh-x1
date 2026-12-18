@@ -44,7 +44,7 @@ IOReturn SnapI2CHIDMultitouch::newReportDescriptor(IOMemoryDescriptor **descript
 }
 
 OSString *SnapI2CHIDMultitouch::newTransportString() const { return OSString::withCString("I2C"); }
-#ifdef X1E_BOARD_ASUS_X1407QA
+#ifdef X1_BOARD_ASUS_X1407QA
 OSString *SnapI2CHIDMultitouch::newManufacturerString() const { return OSString::withCString("ASUS"); }
 #else
 OSString *SnapI2CHIDMultitouch::newManufacturerString() const { return OSString::withCString("Lenovo"); }

@@ -17,11 +17,11 @@ def prepare(source, output):
     if "IOSurfaceIncrementUseCount(" in text:
         raise ValueError("前端已管理 IOSurface 使用计数，请先核对生命周期")
     marker = "    uintptr_t _retainedRecent[64];"
-    text = replace_once(text, marker, marker + "\n    id _x1eVideoLease;\n    BOOL _x1eHasMultiPlane;\n    BOOL _x1eInlineSafeWaitsAtCommit;")
+    text = replace_once(text, marker, marker + "\n    id _x1VideoLease;\n    BOOL _x1HasMultiPlane;\n    BOOL _x1InlineSafeWaitsAtCommit;")
     marker = "    cb->_retainedRecent[idx] = p;\n    [cb->_retainedObjects addObject:obj];"
     text = replace_once(text, marker, """    cb->_retainedRecent[idx] = p;
     [cb->_retainedObjects addObject:obj];
-    if (__builtin_expect(!cb->_x1eHasMultiPlane, 1)) {
+    if (__builtin_expect(!cb->_x1HasMultiPlane, 1)) {
         static Class const sTexCls = [NMV2Texture class];
         static Class const sBufCls = [NMV2Buffer class];
         const Class oCls = object_getClass(obj);
@@ -38,7 +38,7 @@ def prepare(source, output):
             srf = ((NMV2Buffer *)obj)->_iosurface;
         }
         if (srf && IOSurfaceGetPlaneCount(srf) >= 2)
-            cb->_x1eHasMultiPlane = YES;
+            cb->_x1HasMultiPlane = YES;
     }""")
     marker = "static inline BOOL nm_v2_ws_ring0_only_enabled(void) {\n    static std::atomic<uint64_t> sLastNs{0ULL};\n    static std::atomic<uint32_t> sEn{1u};\n    const uint64_t nowNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);"
     text = replace_once(text, marker, """static inline BOOL nm_v2_ws_ring0_only_enabled(void) {
@@ -48,8 +48,8 @@ def prepare(source, output):
     if ((sTick++ & 63u) != 0u && sLastNs.load(std::memory_order_relaxed) != 0ULL)
         return sEn.load(std::memory_order_relaxed) != 0u;
     const uint64_t nowNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);""")
-    marker = "static inline BOOL nm_v2_x1e_pass_ts_take_shot(void) {\n    if (!nm_v2_is_window_server_proc()) return NO;\n    static std::atomic<uint64_t> sLastNs{0ULL};\n    static std::atomic<int> sLastTok{0};\n    const uint64_t nowNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);"
-    text = replace_once(text, marker, """static inline BOOL nm_v2_x1e_pass_ts_take_shot(void) {
+    marker = "static inline BOOL nm_v2_x1_pass_ts_take_shot(void) {\n    if (!nm_v2_is_window_server_proc()) return NO;\n    static std::atomic<uint64_t> sLastNs{0ULL};\n    static std::atomic<int> sLastTok{0};\n    const uint64_t nowNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);"
+    text = replace_once(text, marker, """static inline BOOL nm_v2_x1_pass_ts_take_shot(void) {
     if (!nm_v2_is_window_server_proc()) return NO;
     static std::atomic<uint64_t> sLastNs{0ULL};
     static std::atomic<int> sLastTok{0};
@@ -59,13 +59,13 @@ def prepare(source, output):
     const uint64_t nowNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);""")
     marker = "@implementation NMV2CommandBuffer\n"
     text = replace_once(text, marker, """
-@interface X1EVideoLease : NSObject {
+@interface X1VideoLease : NSObject {
 @public
     std::vector<IOSurfaceRef> surfaces;
 }
 @end
 
-@implementation X1EVideoLease
+@implementation X1VideoLease
 - (void)dealloc {
     for (IOSurfaceRef surface : surfaces) {
         IOSurfaceDecrementUseCount(surface);
@@ -74,10 +74,10 @@ def prepare(source, output):
 }
 @end
 
-static X1EVideoLease *x1e_video_lease(NSArray *objects) NS_RETURNS_RETAINED {
+static X1VideoLease *x1_video_lease(NSArray *objects) NS_RETURNS_RETAINED {
     static Class const textureClass = [NMV2Texture class];
     static Class const bufferClass = [NMV2Buffer class];
-    X1EVideoLease *lease = nil;
+    X1VideoLease *lease = nil;
     for (__unsafe_unretained id object in objects) {
         IOSurfaceRef surface = nullptr;
         const Class type = object_getClass(object);
@@ -93,7 +93,7 @@ static X1EVideoLease *x1e_video_lease(NSArray *objects) NS_RETURNS_RETAINED {
             surface = ((NMV2Buffer *)object)->_iosurface;
         }
         if (!surface || IOSurfaceGetPlaneCount(surface) < 2) continue;
-        if (!lease) lease = [X1EVideoLease new];
+        if (!lease) lease = [X1VideoLease new];
         if (!lease) break;
         auto &held = lease->surfaces;
         if (std::find(held.begin(), held.end(), surface) != held.end()) continue;
@@ -107,22 +107,22 @@ static X1EVideoLease *x1e_video_lease(NSArray *objects) NS_RETURNS_RETAINED {
 // 5.37: 异步影子写回登记表。每个尚未完成写回的影子 CB 登记其涉及 IOSurface 的“整面”范围；
 // 后续 CB 在提交线程上若触及重叠范围（直接访问 / 影子根 / 影子 present），先等对应写回完成，
 // 保持与 5.36 同步路径一致的可见性，并避免写回的 CPU cache scope 反过来等待后续 CB 的 lease。
-struct X1EPendingShadowRetire {
+struct X1PendingShadowRetire {
     uint64_t id;
     std::vector<NMV2PhysRange> ranges;
 };
-static std::atomic<uint32_t> gX1EPendingRetireCount{0u};
-static NSCondition *x1e_retire_cond(void) {
+static std::atomic<uint32_t> gX1PendingRetireCount{0u};
+static NSCondition *x1_retire_cond(void) {
     static NSCondition *cond = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{ cond = [[NSCondition alloc] init]; });
     return cond;
 }
-static std::vector<X1EPendingShadowRetire> &x1e_retire_list(void) {
-    static std::vector<X1EPendingShadowRetire> *list = new std::vector<X1EPendingShadowRetire>();
+static std::vector<X1PendingShadowRetire> &x1_retire_list(void) {
+    static std::vector<X1PendingShadowRetire> *list = new std::vector<X1PendingShadowRetire>();
     return *list;
 }
-static NMV2PhysRange x1e_whole_surface_range(NMV2IoSurfaceShadowRoot *r) {
+static NMV2PhysRange x1_whole_surface_range(NMV2IoSurfaceShadowRoot *r) {
     NMV2PhysRange w = r->_physRange;
     const uint64_t rel = w.relOffset;
     uint64_t total = rel + w.byteExtent;
@@ -139,39 +139,39 @@ static NMV2PhysRange x1e_whole_surface_range(NMV2IoSurfaceShadowRoot *r) {
     w.byteExtent = total;
     return w;
 }
-static uint64_t x1e_retire_register(std::vector<NMV2PhysRange> &&ranges) {
+static uint64_t x1_retire_register(std::vector<NMV2PhysRange> &&ranges) {
     static uint64_t sNextId = 0ULL;
-    NSCondition *cond = x1e_retire_cond();
+    NSCondition *cond = x1_retire_cond();
     [cond lock];
     const uint64_t rid = ++sNextId;
-    x1e_retire_list().push_back(X1EPendingShadowRetire{rid, std::move(ranges)});
-    gX1EPendingRetireCount.fetch_add(1u, std::memory_order_acq_rel);
+    x1_retire_list().push_back(X1PendingShadowRetire{rid, std::move(ranges)});
+    gX1PendingRetireCount.fetch_add(1u, std::memory_order_acq_rel);
     [cond unlock];
     return rid;
 }
-static void x1e_retire_unregister(uint64_t rid) {
-    NSCondition *cond = x1e_retire_cond();
+static void x1_retire_unregister(uint64_t rid) {
+    NSCondition *cond = x1_retire_cond();
     [cond lock];
-    auto &list = x1e_retire_list();
+    auto &list = x1_retire_list();
     for (size_t i = 0; i < list.size(); ++i) {
         if (list[i].id == rid) {
             list.erase(list.begin() + (ptrdiff_t)i);
-            gX1EPendingRetireCount.fetch_sub(1u, std::memory_order_acq_rel);
+            gX1PendingRetireCount.fetch_sub(1u, std::memory_order_acq_rel);
             break;
         }
     }
     [cond broadcast];
     [cond unlock];
 }
-static void x1e_retire_wait_overlapping(const std::vector<NMV2PhysRange> &mine, BOOL waitAll) {
+static void x1_retire_wait_overlapping(const std::vector<NMV2PhysRange> &mine, BOOL waitAll) {
     if (!waitAll && mine.empty()) return;
     static std::atomic<uint64_t> sWaits{0ULL};
-    NSCondition *cond = x1e_retire_cond();
+    NSCondition *cond = x1_retire_cond();
     BOOL waited = NO;
     [cond lock];
     for (;;) {
         BOOL hit = NO;
-        for (const X1EPendingShadowRetire &p : x1e_retire_list()) {
+        for (const X1PendingShadowRetire &p : x1_retire_list()) {
             if (waitAll) { hit = YES; break; }
             for (const NMV2PhysRange &a : p.ranges) {
                 for (const NMV2PhysRange &b : mine) {
@@ -192,15 +192,15 @@ static void x1e_retire_wait_overlapping(const std::vector<NMV2PhysRange> &mine, 
 // 5.37: 完成执行器上按 FIFO 等待异步写回；正常情况下写回在 GPU 完成后几毫秒内结束。
 // 若 250 ms 内未完成（例如跨队列 CB 的 lease 需要排在本块之后的完成回调才能释放），
 // 把本块重新排到执行器队尾让出，保证活性，绝不永久阻塞 rt-completion。
-static std::atomic<uint64_t> gX1ERetireYields{0ULL};
-static void x1e_complete_after_retire(NMV2DeviceState *st, dispatch_semaphore_t done, dispatch_block_t complete) {
+static std::atomic<uint64_t> gX1RetireYields{0ULL};
+static void x1_complete_after_retire(NMV2DeviceState *st, dispatch_semaphore_t done, dispatch_block_t complete) {
     [st _dispatchCompletion:^{
         if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 250LL * NSEC_PER_MSEC)) != 0) {
-            const uint64_t n = gX1ERetireYields.fetch_add(1ULL, std::memory_order_relaxed) + 1ULL;
+            const uint64_t n = gX1RetireYields.fetch_add(1ULL, std::memory_order_relaxed) + 1ULL;
             if (n == 1ULL || (n & 63ULL) == 0ULL) {
-                nm_v2_diag_logf("x1e async shadow retire: completion yield #%llu", (unsigned long long)n);
+                nm_v2_diag_logf("x1 async shadow retire: completion yield #%llu", (unsigned long long)n);
             }
-            x1e_complete_after_retire(st, done, complete);
+            x1_complete_after_retire(st, done, complete);
             return;
         }
         complete();
@@ -210,8 +210,8 @@ static void x1e_complete_after_retire(NMV2DeviceState *st, dispatch_semaphore_t 
 """ + marker)
     marker = "        auto collectEntries = [&](NSArray<NMV2ShadowSyncEntry *> *list) {"
     text = replace_once(text, marker, """
-        if (protectVideo && _x1eHasMultiPlane && (_hasGpuCommands || _segments.count))
-            _x1eVideoLease = x1e_video_lease(_retainedObjects);
+        if (protectVideo && _x1HasMultiPlane && (_hasGpuCommands || _segments.count))
+            _x1VideoLease = x1_video_lease(_retainedObjects);
 """ + marker)
     marker = "    _commitRegState = 1u;\n    [_waitCond unlock];"
     text = replace_once(text, marker, marker + """
@@ -219,10 +219,10 @@ static void x1e_complete_after_retire(NMV2DeviceState *st, dispatch_semaphore_t 
         access("/Library/GPUBundles/NativeAdrenoMetal.novideolease", F_OK) != 0;""")
     marker = "        _completing = YES;\n        _gpuEndTime = nowSec;"
     text = replace_once(text, marker, marker + """
-        if (!fenceRetired && _x1eVideoLease)
-            [_retainedObjects addObject:_x1eVideoLease];""")
+        if (!fenceRetired && _x1VideoLease)
+            [_retainedObjects addObject:_x1VideoLease];""")
     marker = "    // Signal encoded events whether or not the command buffer succeeded"
-    text = replace_once(text, marker, "    _x1eVideoLease = nil;\n" + marker)
+    text = replace_once(text, marker, "    _x1VideoLease = nil;\n" + marker)
 
     # Inline fast-path for WindowServer CBs whose encodeWaitForEvent values are already signaled.
     # Evaluates event readiness BEFORE acquiring _queueCond to preserve strict lock hierarchy.
@@ -250,39 +250,39 @@ static void x1e_complete_after_retire(NMV2DeviceState *st, dispatch_semaphore_t 
     }
 """)
     marker = "            cb->_hasShadowAtCommit = hasShadow;\n"
-    text = replace_once(text, marker, marker + """            cb->_x1eInlineSafeWaitsAtCommit = (cbInlineSafeWaits && !hasShadow);
+    text = replace_once(text, marker, marker + """            cb->_x1InlineSafeWaitsAtCommit = (cbInlineSafeWaits && !hasShadow);
 """)
     marker = "                    if (item->_waitFlagAtCommit || item->_hasSegmentsAtCommit || item->_hasShadowAtCommit) {"
     text = replace_once(text, marker, """                    const BOOL blockedByWork =
                         item->_hasShadowAtCommit ||
-                        ((item->_waitFlagAtCommit || item->_hasSegmentsAtCommit) && !item->_x1eInlineSafeWaitsAtCommit);
+                        ((item->_waitFlagAtCommit || item->_hasSegmentsAtCommit) && !item->_x1InlineSafeWaitsAtCommit);
                     if (blockedByWork) {""")
 
     # 5.37: 提交线程上的重叠守卫（见登记表注释）。只有触及仍在异步写回中的 IOSurface 的 CB 才等待。
     marker = "    // Share one monotonic wait budget across all segments + tail wait of this command buffer.\n"
-    text = replace_once(text, marker, """    if (gX1EPendingRetireCount.load(std::memory_order_acquire) != 0u) {
-        std::vector<NMV2PhysRange> x1eMine;
-        BOOL x1eWaitAll = (tailDeferredUboCopies.count > 0);
-        for (const NMV2DirectAccessRecord &d : tailDirectAccesses) x1eMine.push_back(d.range);
+    text = replace_once(text, marker, """    if (gX1PendingRetireCount.load(std::memory_order_acquire) != 0u) {
+        std::vector<NMV2PhysRange> x1Mine;
+        BOOL x1WaitAll = (tailDeferredUboCopies.count > 0);
+        for (const NMV2DirectAccessRecord &d : tailDirectAccesses) x1Mine.push_back(d.range);
         for (NMV2ShadowSyncEntry *e in tailExplicitShadowSyncs) {
-            if (e && e->_root) x1eMine.push_back(e->_root->_physRange);
+            if (e && e->_root) x1Mine.push_back(e->_root->_physRange);
         }
         for (NMV2CmdSegment *seg in segs) {
             if (!seg) continue;
-            if (seg->_kind == kNMV2SegCpuBlit || seg->_deferredUboCopies.count > 0) x1eWaitAll = YES;
-            for (const NMV2DirectAccessRecord &d : seg->_directAccesses) x1eMine.push_back(d.range);
+            if (seg->_kind == kNMV2SegCpuBlit || seg->_deferredUboCopies.count > 0) x1WaitAll = YES;
+            for (const NMV2DirectAccessRecord &d : seg->_directAccesses) x1Mine.push_back(d.range);
             for (NMV2ShadowSyncEntry *e in seg->_shadowSyncs) {
-                if (e && e->_root) x1eMine.push_back(e->_root->_physRange);
+                if (e && e->_root) x1Mine.push_back(e->_root->_physRange);
             }
         }
         NMV2_LOCK(self) {
             for (NMV2PendingPresent *p in _presentedDrawables) {
                 if (!p || !p->_texture) continue;
-                if (p->_texture->_iosurfaceShadowRoot) x1eMine.push_back(p->_texture->_iosurfaceShadowRoot->_physRange);
-                if (p->_texture->_plane1ShadowRoot) x1eMine.push_back(p->_texture->_plane1ShadowRoot->_physRange);
+                if (p->_texture->_iosurfaceShadowRoot) x1Mine.push_back(p->_texture->_iosurfaceShadowRoot->_physRange);
+                if (p->_texture->_plane1ShadowRoot) x1Mine.push_back(p->_texture->_plane1ShadowRoot->_physRange);
             }
         }
-        x1e_retire_wait_overlapping(x1eMine, x1eWaitAll);
+        x1_retire_wait_overlapping(x1Mine, x1WaitAll);
     }
 """ + marker)
 
@@ -296,21 +296,21 @@ static void x1e_complete_after_retire(NMV2DeviceState *st, dispatch_semaphore_t 
     #   3) retire 队列只等待 GPU fence 与 _shadowCond，不依赖提交线程或 completion 执行器，无环。
     # 零重启回退开关：/Library/GPUBundles/NativeAdrenoMetal.noasyncshadow
     marker = "    if (needSyncRetire) {\n        int32_t finalRc = commitRc;\n        BOOL allRetired = allSubmittedFencesRetired;\n"
-    text = replace_once(text, marker, """    static const bool x1eAsyncShadowRetire =
+    text = replace_once(text, marker, """    static const bool x1AsyncShadowRetire =
         access("/Library/GPUBundles/NativeAdrenoMetal.noasyncshadow", F_OK) != 0;
-    if (needSyncRetire && x1eAsyncShadowRetire && submittedFence != 0 && st && st->_dev &&
+    if (needSyncRetire && x1AsyncShadowRetire && submittedFence != 0 && st && st->_dev &&
         st->_completionQueue) {
-        static dispatch_queue_t sX1EShadowRetireQ = nil;
-        static dispatch_once_t sX1EShadowRetireOnce;
-        dispatch_once(&sX1EShadowRetireOnce, ^{
+        static dispatch_queue_t sX1ShadowRetireQ = nil;
+        static dispatch_once_t sX1ShadowRetireOnce;
+        dispatch_once(&sX1ShadowRetireOnce, ^{
             dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(
                 DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
-            sX1EShadowRetireQ = dispatch_queue_create("org.x1e.NativeAdrenoMetalV2.shadow-retire", attr);
+            sX1ShadowRetireQ = dispatch_queue_create("org.x1.NativeAdrenoMetalV2.shadow-retire", attr);
         });
-        static std::atomic<uint64_t> sX1EAsyncRetireCount{0ULL};
-        const uint64_t asyncN = sX1EAsyncRetireCount.fetch_add(1ULL, std::memory_order_relaxed) + 1ULL;
+        static std::atomic<uint64_t> sX1AsyncRetireCount{0ULL};
+        const uint64_t asyncN = sX1AsyncRetireCount.fetch_add(1ULL, std::memory_order_relaxed) + 1ULL;
         if (asyncN == 1ULL || asyncN == 64ULL || (asyncN & 4095ULL) == 0ULL) {
-            nm_v2_diag_logf("x1e async shadow retire #%llu fence=%llu resHeld=%d shadowPresent=%d",
+            nm_v2_diag_logf("x1 async shadow retire #%llu fence=%llu resHeld=%d shadowPresent=%d",
                             (unsigned long long)asyncN, (unsigned long long)submittedFence,
                             (int)tailReservationsHeld, (int)hasShadowedPresent);
         }
@@ -327,21 +327,21 @@ static void x1e_complete_after_retire(NMV2DeviceState *st, dispatch_semaphore_t 
         NMV2DeviceState *asyncSt = st;
         std::vector<NMV2PhysRange> retireRanges;
         for (NMV2ShadowSyncEntry *e in mergedTailShadowSyncs) {
-            if (e && e->_root) retireRanges.push_back(x1e_whole_surface_range(e->_root));
+            if (e && e->_root) retireRanges.push_back(x1_whole_surface_range(e->_root));
         }
         NMV2_LOCK(self) {
             for (NMV2PendingPresent *p in _presentedDrawables) {
                 if (!p || !p->_texture) continue;
                 if (p->_texture->_iosurfaceShadowRoot)
-                    retireRanges.push_back(x1e_whole_surface_range(p->_texture->_iosurfaceShadowRoot));
+                    retireRanges.push_back(x1_whole_surface_range(p->_texture->_iosurfaceShadowRoot));
                 if (p->_texture->_plane1ShadowRoot)
-                    retireRanges.push_back(x1e_whole_surface_range(p->_texture->_plane1ShadowRoot));
+                    retireRanges.push_back(x1_whole_surface_range(p->_texture->_plane1ShadowRoot));
             }
         }
-        const uint64_t retireId = x1e_retire_register(std::move(retireRanges));
+        const uint64_t retireId = x1_retire_register(std::move(retireRanges));
         tailDirectLeaseId = 0ULL;
         tailReservationsHeld = NO;
-        dispatch_async(sX1EShadowRetireQ, ^{
+        dispatch_async(sX1ShadowRetireQ, ^{
             int32_t finalRc = asyncCommitRc;
             BOOL allRetired = asyncAllSegRetired;
             if (asyncSt->_dev) {
@@ -392,10 +392,10 @@ static void x1e_complete_after_retire(NMV2DeviceState *st, dispatch_semaphore_t 
             }
             asyncFinalRc = finalRc;
             asyncAllRetired = allRetired;
-            x1e_retire_unregister(retireId);
+            x1_retire_unregister(retireId);
             dispatch_semaphore_signal(retireDone);
         });
-        x1e_complete_after_retire(st, retireDone, ^{
+        x1_complete_after_retire(st, retireDone, ^{
             [self _completeWithWaitCode:asyncFinalRc
                            fenceRetired:asyncAllRetired
                             deviceState:asyncSt
@@ -473,8 +473,8 @@ static void x1e_complete_after_retire(NMV2DeviceState *st, dispatch_semaphore_t 
     if (funcs) nm_air_metallib_free_functions(funcs);
     return lib;""")
     dev_marker = "@implementation NativeAdrenoMetalDevice\n\n- (instancetype)initWithAcceleratorPort:(io_service_t)port {"
-    text = replace_once(text, dev_marker, """#include "X1ENpuOffload.hpp"
-static bool nm_v2_x1e_cmdbuf_clean(id cmdBuf) {
+    text = replace_once(text, dev_marker, """#include "X1NpuOffload.hpp"
+static bool nm_v2_x1_cmdbuf_clean(id cmdBuf) {
     if (!cmdBuf || ![cmdBuf isKindOfClass:[NMV2CommandBuffer class]]) return false;
     return !((NMV2CommandBuffer *)cmdBuf)->_hasGpuCommands;
 }
@@ -482,7 +482,7 @@ static bool nm_v2_x1e_cmdbuf_clean(id cmdBuf) {
 @implementation NativeAdrenoMetalDevice
 
 - (instancetype)initWithAcceleratorPort:(io_service_t)port {
-    x1e_metal_npu::x1e_npu_offload_install_once(nm_v2_x1e_cmdbuf_clean);""")
+    x1_metal_npu::x1_npu_offload_install_once(nm_v2_x1_cmdbuf_clean);""")
     output.write_text(text)
 
 

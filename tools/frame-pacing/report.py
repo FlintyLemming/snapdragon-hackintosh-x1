@@ -4,9 +4,9 @@
 
 Inputs (any number, mixed):
   *.json    saved by tools/frame-pacing/frame-pacing.html (requestAnimationFrame intervals; any OS / browser)
-  other     snapshots from tools/frame-pacing/collect-macos.sh (the kernel's X1EFrameTrace property, bare-metal macOS)
+  other     snapshots from tools/frame-pacing/collect-macos.sh (the kernel's X1FrameTrace property, bare-metal macOS)
 
-Supports X1EFrameTrace v1 (32 B) and v2 (48 B, with vblOffsetUs / gpuWaitUs / gpuMHz / flags / vblPeriodUs),
+Supports X1FrameTrace v1 (32 B) and v2 (48 B, with vblOffsetUs / gpuWaitUs / gpuMHz / flags / vblPeriodUs),
 exact ##X1FT-WINDOW-START / END## markers (or --ktrace-window / --window-ns), Safari 1 ms rAF quantization awareness,
 and optional --counters / --freq-log summaries.
 """
@@ -136,19 +136,19 @@ def load_ktrace(path, window=None, window_ns=None):
         except Exception:
             continue
         for entry in entries if isinstance(entries, list) else [entries]:
-            blob = entry.get('X1EFrameTrace') if isinstance(entry, dict) else None
+            blob = entry.get('X1FrameTrace') if isinstance(entry, dict) else None
             if not blob or len(blob) < HEADER.size:
                 continue
             h = HEADER.unpack_from(blob, 0)
             if h[0] != MAGIC:
-                raise ValueError(f'unexpected X1EFrameTrace magic {h[0]:#x}')
+                raise ValueError(f'unexpected X1FrameTrace magic {h[0]:#x}')
             ver, rec_sz = h[1], h[2]
             if ver == 1 and rec_sz == RECORD_V1.size:
                 rec_struct = RECORD_V1
             elif ver == 2 and rec_sz == RECORD_V2.size:
                 rec_struct = RECORD_V2
             else:
-                raise ValueError(f'unexpected X1EFrameTrace version/size {ver}/{rec_sz}')
+                raise ValueError(f'unexpected X1FrameTrace version/size {ver}/{rec_sz}')
             trace_ver = ver
             header = h
             for i in range(h[5]):
@@ -157,7 +157,7 @@ def load_ktrace(path, window=None, window_ns=None):
                 if old is None or (r[5] and not old[5]) or (ver >= 2 and r[4] and not old[4]):
                     records[r[0]] = r
     if not records:
-        raise ValueError('no X1EFrameTrace records')
+        raise ValueError('no X1FrameTrace records')
 
     seqs = sorted(records)
     frames = [records[s] for s in seqs]
@@ -239,11 +239,11 @@ def parse_counters(path):
     info = {}
     m_pid = re.search(r'^#\s*WindowServer pid:\s*(\S+)', txt, re.MULTILINE)
     info['ws_pid'] = m_pid.group(1) if m_pid else None
-    for key in ('X1EGpuResets', 'X1EGpuRecoveryFailures', 'X1EGpuIrqTimeouts',
-                'X1EDpuFlipFallbacks', 'X1EDpuUnderrunCount'):
+    for key in ('X1GpuResets', 'X1GpuRecoveryFailures', 'X1GpuIrqTimeouts',
+                'X1DpuFlipFallbacks', 'X1DpuUnderrunCount'):
         m = re.search(rf'"{key}"\s*=\s*(\d+)', txt)
         info[key] = int(m.group(1)) if m else None
-    m_oldw = re.search(r'"X1EScanoutSync"\s*=.*?\boldW=(\d+)', txt)
+    m_oldw = re.search(r'"X1ScanoutSync"\s*=.*?\boldW=(\d+)', txt)
     info['oldW'] = int(m_oldw.group(1)) if m_oldw else None
     return info
 
@@ -284,7 +284,7 @@ def main():
                     help='kernel traces: keep presents within [START_NS, END_NS]')
     ap.add_argument('--counters', nargs=2, metavar=('BEFORE', 'AFTER'),
                     help='compare two tools/lab/gpu-counters.sh snapshots')
-    ap.add_argument('--freq-log', help='optional CSV from X1E_COLLECT_FREQ_OUT')
+    ap.add_argument('--freq-log', help='optional CSV from X1_COLLECT_FREQ_OUT')
     args = ap.parse_args()
 
     results = []
@@ -343,8 +343,8 @@ def main():
         b = parse_counters(args.counters[0])
         a = parse_counters(args.counters[1])
         deltas = {}
-        for k in ('X1EGpuResets', 'X1EGpuRecoveryFailures', 'X1EGpuIrqTimeouts',
-                  'X1EDpuFlipFallbacks', 'X1EDpuUnderrunCount', 'oldW'):
+        for k in ('X1GpuResets', 'X1GpuRecoveryFailures', 'X1GpuIrqTimeouts',
+                  'X1DpuFlipFallbacks', 'X1DpuUnderrunCount', 'oldW'):
             if b.get(k) is not None and a.get(k) is not None:
                 deltas[k] = a[k] - b[k]
         ws_changed = (b.get('ws_pid') != a.get('ws_pid'))

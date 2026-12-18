@@ -9,16 +9,16 @@
   └─ 原厂 Insyde UEFI（Gunyah 虚拟机监控器占据 EL2）
        └─ UniXNU.efi           引导菜单，读取 EFI/UniXNU/unixnu.toml
             └─ DarwinBoot.efi  相当于 iBoot：加载 KC、ADT、信任缓存和固件 addon，ExitBootServices
-                 └─ XNU（EL1） xnu-12377 + patches/xnu-x1e，12 核三簇 SMP
+                 └─ XNU（EL1） xnu-12377 + patches/xnu-x1，12 核三簇 SMP
                       └─ 原生 kext + macOS 27.2 / 27.3 自带 kext → launchd → WindowServer → 桌面
 ```
 
 - **不替换 Gunyah**：XNU 和 Windows、Linux 一样运行在 EL1。看门狗、DSP 启动、部分 SMMU 由 Gunyah 或 TrustZone 处理，驱动通过 SCM / PAS 调用使用这些服务。
 - **DarwinBoot 内存窗口**（[问题 #4](https://github.com/sqlsec/Snapdragon-Hackintosh/issues/4)）：ADT 请求 8 GiB。连续空闲区至少有 8.5 GiB 时，优先在高端按内核偏移对齐，顶部留 256 MiB 给 DXE。分配失败回退到原低地址。0035 仅接管窗口下方的合格页。83ED 32 GB 历史实测接管 5,701,120 页，拒绝 0 页，`hw.memsize_usable` 为 31,941,722,112 字节。
-- **ADT**：由 `tools/stage1-kernel/build_x1e_adt.py` 生成，包含 CPU 拓扑、GIC、PSCI、机型身份（Mac17,11），以及从 `config/machine.env` 读取的序列号和卷 UUID。
+- **ADT**：由 `tools/stage1-kernel/build_x1_adt.py` 生成，包含 CPU 拓扑、GIC、PSCI、机型身份（Mac17,11），以及从 `config/machine.env` 读取的序列号和卷 UUID。
 - 默认 `legacy` 使用 27.2（26B123）vma2 驱动搭配 27.3 系统盘。实验配置 `26C60` 使用同版 27.3 驱动，`26C60-control` 用 27.2 驱动做对照。
 
-## 内核补丁（`patches/xnu-x1e/`）
+## 内核补丁（`patches/xnu-x1/`）
 
 基线是 macOS-DroidVM 的 k27 树（xnu-12377，提交 `2681bf7`），按 `series` 顺序打补丁。主要内容：
 
@@ -37,23 +37,23 @@
 
 | 目录 | 驱动 | 功能 |
 | --- | --- | --- |
-| `native-nvme/` | X1ENVMeBlock | NVMe 块设备、GPT 写入白名单、内核日志环、APFS 在线扩容 |
-| `native-display/` | X1EGopDisplay | DPU 扫描输出、90 Hz、HiDPI、PCC 色彩、10 bit、背光、环境光、电池、CPU 调频、内存调频、Type-C DP |
-| `native-gpu/` | X1EAdreno* | Adreno X1-85：GMU、CP 环、页表、抢占、DCVS、slumber、UBWC 扫描输出 |
-| `native-input/` | X1EI2CHID | GENI I²C + HID：键盘、精确式触控板、Goodix 触摸屏（基于 Snapintosh SnapI2CHID，MIT） |
-| `native-usb/` | X1EUsbXhci | DWC3 xHCI |
-| `native-wifi/` | X1EWifi | WCN7850 Wi-Fi（独立构建的 GPL Ath12k 组件）、Apple80211 接口、AWDL（隔空投送） |
-| `native-bt/` | X1EBluetooth | GENI UART + QCA 蓝牙、`/dev/cu.BLTH`、H4 |
-| `native-audio/` | X1EAudio | ADSP AudioReach、SoundWire，以及配套的 CoreAudio HAL 插件 |
-| `native-video/` | X1EVpu33 | Iris VPU 3.3 硬件编解码 + VideoToolbox 守护进程 |
-| `native-camera/` | X1ECamera | OV02C10 / CAMSS → `tools/stage5-camera/` (ISP, CMIO) |
-| `native-cdsp/` | X1ECdspNpu | Hexagon v73 / FastRPC → `tools/cdsp-npu/` (HMX, `x1e-npud`, `x1e-aned`) |
-| `native-aes/` | X1ESoftwareAES、X1EEAN | AES 与平台替身 |
+| `native-nvme/` | X1NVMeBlock | NVMe 块设备、GPT 写入白名单、内核日志环、APFS 在线扩容 |
+| `native-display/` | X1GopDisplay | DPU 扫描输出、90 Hz、HiDPI、PCC 色彩、10 bit、背光、环境光、电池、CPU 调频、内存调频、Type-C DP |
+| `native-gpu/` | X1Adreno* | Adreno X1-85：GMU、CP 环、页表、抢占、DCVS、slumber、UBWC 扫描输出 |
+| `native-input/` | X1I2CHID | GENI I²C + HID：键盘、精确式触控板、Goodix 触摸屏（基于 Snapintosh SnapI2CHID，MIT） |
+| `native-usb/` | X1UsbXhci | DWC3 xHCI |
+| `native-wifi/` | X1Wifi | WCN7850 Wi-Fi（独立构建的 GPL Ath12k 组件）、Apple80211 接口、AWDL（隔空投送） |
+| `native-bt/` | X1Bluetooth | GENI UART + QCA 蓝牙、`/dev/cu.BLTH`、H4 |
+| `native-audio/` | X1Audio | ADSP AudioReach、SoundWire，以及配套的 CoreAudio HAL 插件 |
+| `native-video/` | X1Vpu33 | Iris VPU 3.3 硬件编解码 + VideoToolbox 守护进程 |
+| `native-camera/` | X1Camera | OV02C10 / CAMSS → `tools/stage5-camera/` (ISP, CMIO) |
+| `native-cdsp/` | X1CdspNpu | Hexagon v73 / FastRPC → `tools/cdsp-npu/` (HMX, `x1-npud`, `x1-aned`) |
+| `native-aes/` | X1SoftwareAES、X1EAN | AES 与平台替身 |
 
 GPU 用户态是 Metal 插件 `NativeAdrenoMetalV2.bundle`，基于 UniXNU/NativeMetal（MIT）和 Mesa 编译器，补丁见 `tools/stage4-native-metal/`。
 
 ## 安全设计
 
-- NVMe 驱动只接受落在 `[X1E_NVME_SAFE_FIRST, X1E_NVME_SAFE_LAST]` 区间内、并且位于 Apple APFS 或 iSC 分区之内的写入。区间外的写入一律拒绝，找不到符合条件的分区时整块盘保持只读。
+- NVMe 驱动只接受落在 `[X1_NVME_SAFE_FIRST, X1_NVME_SAFE_LAST]` 区间内、并且位于 Apple APFS 或 iSC 分区之内的写入。区间外的写入一律拒绝，找不到符合条件的分区时整块盘保持只读。
 - 实验启动只用 `BootNext`，原有的 BootOrder 和回退启动项保持不变。
 - 每台机器的身份信息由 `tools/gen-identity.py` 随机生成，仓库里不保存任何真实序列号。

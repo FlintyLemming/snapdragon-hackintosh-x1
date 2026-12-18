@@ -1267,7 +1267,7 @@ int main() {
 
 def main():
     compiler = shutil.which("clang++") or "c++"
-    with tempfile.TemporaryDirectory(prefix="x1e-awdl-test-") as td:
+    with tempfile.TemporaryDirectory(prefix="x1-awdl-test-") as td:
         td_path = Path(td)
         src_file = td_path / "awdl_host_test.cpp"
         exe = td_path / "awdl_host_test"
@@ -1305,61 +1305,61 @@ def main():
     if "mode != 0u" in awdl_core_src:
         raise SystemExit("FAIL: WifiAwdlCore.h must not treat non-zero AWDL_OPER_MODE (2=SUSPENDED) as active")
 
-    awdl_src = (ROOT / "tools/stage1-kc/native-wifi/X1EWifiAwdl.cpp").read_text()
+    awdl_src = (ROOT / "tools/stage1-kc/native-wifi/X1WifiAwdl.cpp").read_text()
     rx_match = re.search(r"void onAwdlRx\([^)]*\)\s*\{.*?\n\}", awdl_src, re.S)
     if not rx_match:
-        raise SystemExit("FAIL: X1EWifiAwdl.cpp missing onAwdlRx()")
+        raise SystemExit("FAIL: X1WifiAwdl.cpp missing onAwdlRx()")
     rx_code = re.sub(r"//.*", "", rx_match.group(0))
     if not re.search(r"unsigned\s+(?:int\s+)?maxchunks\s*=\s*1u?\s*;", rx_code) or \
             "mbuf_allocpacket(MBUF_DONTWAIT, len + kAlign, &maxchunks, &m)" not in rx_code:
-        raise SystemExit("FAIL: X1EWifiAwdl.cpp onAwdlRx must pass &maxchunks (initialized to 1) to mbuf_allocpacket")
+        raise SystemExit("FAIL: X1WifiAwdl.cpp onAwdlRx must pass &maxchunks (initialized to 1) to mbuf_allocpacket")
     if "for (mbuf_t n = m; n; n = mbuf_next(n))" not in rx_code:
-        raise SystemExit("FAIL: X1EWifiAwdl.cpp onAwdlRx must copy safely across multi-chunk mbuf chains")
+        raise SystemExit("FAIL: X1WifiAwdl.cpp onAwdlRx must copy safely across multi-chunk mbuf chains")
     tap_pos = awdl_src.find("bpf_tap_in(ifp, DLT_EN10MB, m, nullptr, 0);")
     adj_pos = awdl_src.find("mbuf_adj(m, 14);")
     if "#include <net/bpf.h>" not in awdl_src or tap_pos < 0 or adj_pos < 0 or tap_pos >= adj_pos:
-        raise SystemExit("FAIL: X1EWifiAwdl.cpp must include <net/bpf.h> and call bpf_tap_in before mbuf_adj(m, 14)")
+        raise SystemExit("FAIL: X1WifiAwdl.cpp must include <net/bpf.h> and call bpf_tap_in before mbuf_adj(m, 14)")
     if "ifnet_stat_increment_in(ifp, 1," not in awdl_src:
-        raise SystemExit("FAIL: X1EWifiAwdl.cpp must increment RX ifnet stats on successful ifnet_input")
+        raise SystemExit("FAIL: X1WifiAwdl.cpp must increment RX ifnet stats on successful ifnet_input")
     if "nw_wifi_bss_count()" not in awdl_src:
-        raise SystemExit("FAIL: X1EWifiAwdl.cpp opsCountryGet must inspect 802.11d Country IEs from cached BSSes")
+        raise SystemExit("FAIL: X1WifiAwdl.cpp opsCountryGet must inspect 802.11d Country IEs from cached BSSes")
     if "gAwdlEthOps.postEvent(code, payload, length);" not in awdl_src:
-        raise SystemExit("FAIL: X1EWifiAwdl.cpp postAwdlEvent must push events to the awdl0 IOUC event pipe")
+        raise SystemExit("FAIL: X1WifiAwdl.cpp postAwdlEvent must push events to the awdl0 IOUC event pipe")
     for bridge_sym in ("onAwdlActionRx", "nw_wifi_awdl_tx_action", "nw_wifi_awdl_set_service_tlvs", "SHENG_A80211_EV_AWDL_AF_RX"):
         if bridge_sym not in awdl_src:
-            raise SystemExit(f"FAIL: X1EWifiAwdl.cpp must wire {bridge_sym}")
+            raise SystemExit(f"FAIL: X1WifiAwdl.cpp must wire {bridge_sym}")
     awdl_out_match = re.search(r"int awdlOutput\([^)]*\)\s*\{.*?\n\}", awdl_src, re.S)
     if not awdl_out_match:
-        raise SystemExit("FAIL: X1EWifiAwdl.cpp missing awdlOutput()")
+        raise SystemExit("FAIL: X1WifiAwdl.cpp missing awdlOutput()")
     awdl_out_code = re.sub(r"//.*", "", awdl_out_match.group(0))
     if "IOMallocData" in awdl_out_code or "ENOBUFS" in awdl_out_code or "return err;" in awdl_out_code:
-        raise SystemExit("FAIL: X1EWifiAwdl.cpp awdlOutput must avoid per-packet heap allocs and return 0 on tail-drop")
+        raise SystemExit("FAIL: X1WifiAwdl.cpp awdlOutput must avoid per-packet heap allocs and return 0 on tail-drop")
 
-    eth_src = (ROOT / "tools/stage1-kc/native-display/X1EEthernet.cpp").read_text()
-    eth_out_match = re.search(r"UInt32 X1EEthernet::outputPacket\([^)]*\)\s*\{.*?\n\}", eth_src, re.S)
+    eth_src = (ROOT / "tools/stage1-kc/native-display/X1Ethernet.cpp").read_text()
+    eth_out_match = re.search(r"UInt32 X1Ethernet::outputPacket\([^)]*\)\s*\{.*?\n\}", eth_src, re.S)
     if not eth_out_match or "ENOBUFS" in eth_out_match.group(0):
-        raise SystemExit("FAIL: X1EEthernet::outputPacket must use kIOReturnOutputSuccess tail-drop semantics without ENOBUFS")
+        raise SystemExit("FAIL: X1Ethernet::outputPacket must use kIOReturnOutputSuccess tail-drop semantics without ENOBUFS")
     if "#include <net/kpi_interface.h>" not in eth_src:
-        raise SystemExit("FAIL: X1EEthernet.cpp must include <net/kpi_interface.h>")
+        raise SystemExit("FAIL: X1Ethernet.cpp must include <net/kpi_interface.h>")
     if "kAwdlIfefFlags = 0x003e0000u" not in eth_src:
-        raise SystemExit("FAIL: X1EEthernet.cpp must define kAwdlIfefFlags = 0x003e0000u")
+        raise SystemExit("FAIL: X1Ethernet.cpp must define kAwdlIfefFlags = 0x003e0000u")
     if "IFEF_SKYWALK_NATIVE" in eth_src or "IFEF_TXSTART" in eth_src:
-        raise SystemExit("FAIL: X1EEthernet.cpp must not set IFEF_SKYWALK_NATIVE or IFEF_TXSTART")
+        raise SystemExit("FAIL: X1Ethernet.cpp must not set IFEF_SKYWALK_NATIVE or IFEF_TXSTART")
     if "ifnet_set_eflags(ifp, kAwdlIfefFlags, kAwdlIfefFlags)" not in eth_src:
-        raise SystemExit("FAIL: X1EEthernet.cpp attachToDataLinkLayer must call ifnet_set_eflags for awdl0")
+        raise SystemExit("FAIL: X1Ethernet.cpp attachToDataLinkLayer must call ifnet_set_eflags for awdl0")
     if '"IO80211VirtualInterfaceRole", "AirLink"' not in eth_src:
-        raise SystemExit('FAIL: X1EEthernet.cpp must set IO80211VirtualInterfaceRole = "AirLink" on awdl0')
+        raise SystemExit('FAIL: X1Ethernet.cpp must set IO80211VirtualInterfaceRole = "AirLink" on awdl0')
     if "!fIsAwdl && gAwdlEnabled" not in eth_src:
-        raise SystemExit("FAIL: X1EEthernet.cpp must gate en0 AWDL caps/VIF hooks strictly on gAwdlEnabled")
+        raise SystemExit("FAIL: X1Ethernet.cpp must gate en0 AWDL caps/VIF hooks strictly on gAwdlEnabled")
     if "setSelectedMedium(medium)" not in eth_src:
-        raise SystemExit("FAIL: X1EEthernet.cpp must call setSelectedMedium(medium)")
+        raise SystemExit("FAIL: X1Ethernet.cpp must call setSelectedMedium(medium)")
     if "case 5: return answerByte(args, fIsAwdl ? 1 : 0);" not in eth_src:
-        raise SystemExit("FAIL: X1EEthernet.cpp selector 5 must enable IOUC event pipe on awdl0 only")
+        raise SystemExit("FAIL: X1Ethernet.cpp selector 5 must enable IOUC event pipe on awdl0 only")
     if "clientMemoryForType(" not in eth_src or "awdlPostEvent(" not in eth_src:
-        raise SystemExit("FAIL: X1EEthernet.cpp must implement clientMemoryForType and awdlPostEvent")
+        raise SystemExit("FAIL: X1Ethernet.cpp must implement clientMemoryForType and awdlPostEvent")
     if re.search(r"\bvirtual\b", eth_src):
-        raise SystemExit("FAIL: X1EEthernet.cpp must not declare new virtual methods (vtable ABI lock)")
-    print("PASS: X1EWifiAwdl.cpp & X1EEthernet.cpp static invariants check")
+        raise SystemExit("FAIL: X1Ethernet.cpp must not declare new virtual methods (vtable ABI lock)")
+    print("PASS: X1WifiAwdl.cpp & X1Ethernet.cpp static invariants check")
 
 
 if __name__ == "__main__":

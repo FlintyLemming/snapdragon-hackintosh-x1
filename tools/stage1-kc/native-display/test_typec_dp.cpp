@@ -4,8 +4,8 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "X1ETypecDp.h"
-#include "X1EUcsi.h"
+#include "X1TypecDp.h"
+#include "X1Ucsi.h"
 
 namespace {
 
@@ -45,31 +45,31 @@ void testPs8830Encode()
     uint8_t regs[3] = {};
 
     /* Live Yoga Slim 7x Port 0 CYSBC5A observation: p0(v=1,o=0,m=2,pin=3,hpd=1,svid=0xff01) */
-    x1e_typec_dp::ps8830Encode(0u, 2u, 3u, 0xFF01u, true, regs);
+    x1_typec_dp::ps8830Encode(0u, 2u, 3u, 0xFF01u, true, regs);
     assert(regs[0] == 0x01u && regs[1] == 0x87u && regs[2] == 0x00u);
 
     /* Flipped Pin E (4-lane DP) */
-    x1e_typec_dp::ps8830Encode(1u, 2u, 5u, 0xFF01u, true, regs);
+    x1_typec_dp::ps8830Encode(1u, 2u, 5u, 0xFF01u, true, regs);
     assert(regs[0] == 0x03u && regs[1] == 0x87u && regs[2] == 0x00u);
 
     /* Pin D (2-lane DP + USB3), normal & flipped */
-    x1e_typec_dp::ps8830Encode(0u, 2u, 4u, 0xFF01u, true, regs);
+    x1_typec_dp::ps8830Encode(0u, 2u, 4u, 0xFF01u, true, regs);
     assert(regs[0] == 0x21u && regs[1] == 0x87u && regs[2] == 0x00u);
-    x1e_typec_dp::ps8830Encode(1u, 2u, 6u, 0xFF01u, true, regs);
+    x1_typec_dp::ps8830Encode(1u, 2u, 6u, 0xFF01u, true, regs);
     assert(regs[0] == 0x23u && regs[1] == 0x87u && regs[2] == 0x00u);
 
     /* Pure USB3 */
-    x1e_typec_dp::ps8830Encode(0u, 1u, 0u, 0xFF00u, false, regs);
+    x1_typec_dp::ps8830Encode(0u, 1u, 0u, 0xFF00u, false, regs);
     assert(regs[0] == 0x21u && regs[1] == 0x00u && regs[2] == 0x00u);
-    x1e_typec_dp::ps8830Encode(1u, 1u, 0u, 0xFF00u, false, regs);
+    x1_typec_dp::ps8830Encode(1u, 1u, 0u, 0xFF00u, false, regs);
     assert(regs[0] == 0x23u && regs[1] == 0x00u && regs[2] == 0x00u);
 
     /* USB4 */
-    x1e_typec_dp::ps8830Encode(0u, 4u, 0u, 0x0000u, false, regs);
+    x1_typec_dp::ps8830Encode(0u, 4u, 0u, 0x0000u, false, regs);
     assert(regs[0] == 0x05u && regs[1] == 0x00u && regs[2] == 0x80u);
 
     /* Disconnected */
-    x1e_typec_dp::ps8830Encode(0u, 0u, 0u, 0x0000u, false, regs);
+    x1_typec_dp::ps8830Encode(0u, 0u, 0u, 0x0000u, false, regs);
     assert(regs[0] == 0x00u && regs[1] == 0x00u && regs[2] == 0x00u);
 }
 
@@ -89,8 +89,8 @@ void testEdidParser()
     writeNameDesc(edid + 72u, "CYSBC5A");
     fillEdidChecksum(edid);
 
-    x1e_typec_dp::EdidSummary es{};
-    assert(x1e_typec_dp::parseEdidBlock0(edid, es));
+    x1_typec_dp::EdidSummary es{};
+    assert(x1_typec_dp::parseEdidBlock0(edid, es));
     assert(es.valid);
     assert(strcmp(es.mfg, "LEN") == 0);
     assert(es.product == 0x1234u);
@@ -101,36 +101,36 @@ void testEdidParser()
 
     /* Corrupt checksum must fail */
     edid[127] ^= 1u;
-    assert(!x1e_typec_dp::parseEdidBlock0(edid, es));
+    assert(!x1_typec_dp::parseEdidBlock0(edid, es));
     edid[127] ^= 1u;
 
     /* Corrupt header must fail */
     edid[0] = 0x01u;
-    assert(!x1e_typec_dp::parseEdidBlock0(edid, es));
+    assert(!x1_typec_dp::parseEdidBlock0(edid, es));
 }
 
 void testAuxHeaders()
 {
     uint8_t h[4] = {};
-    assert(x1e_typec_dp::buildAuxHeader(x1e_typec_dp::kAuxI2cWrMot, 0x50u, 1u, h));
+    assert(x1_typec_dp::buildAuxHeader(x1_typec_dp::kAuxI2cWrMot, 0x50u, 1u, h));
     /* Qualcomm AUX header: byte0 = bit4 R/W | addr[19:16]; MOT/native come from TRANS_CTRL */
     assert(h[0] == 0x00u && h[1] == 0x00u && h[2] == 0x50u && h[3] == 0x00u);
-    assert(x1e_typec_dp::buildAuxHeader(x1e_typec_dp::kAuxI2cRd, 0x50u, 16u, h));
+    assert(x1_typec_dp::buildAuxHeader(x1_typec_dp::kAuxI2cRd, 0x50u, 16u, h));
     assert(h[0] == 0x10u && h[1] == 0x00u && h[2] == 0x50u && h[3] == 0x0Fu);
-    assert(x1e_typec_dp::buildAuxHeader(x1e_typec_dp::kAuxNativeRd, 0x00720u, 8u, h));
+    assert(x1_typec_dp::buildAuxHeader(x1_typec_dp::kAuxNativeRd, 0x00720u, 8u, h));
     assert(h[0] == 0x10u && h[1] == 0x07u && h[2] == 0x20u && h[3] == 0x07u);
-    assert(x1e_typec_dp::buildAuxHeader(x1e_typec_dp::kAuxNativeWr, 0x30102u, 2u, h));
+    assert(x1_typec_dp::buildAuxHeader(x1_typec_dp::kAuxNativeWr, 0x30102u, 2u, h));
     assert(h[0] == 0x03u && h[1] == 0x01u && h[2] == 0x02u && h[3] == 0x01u);
-    assert(!x1e_typec_dp::buildAuxHeader(x1e_typec_dp::kAuxI2cWrMot, 0x50u, 0u, h));
+    assert(!x1_typec_dp::buildAuxHeader(x1_typec_dp::kAuxI2cWrMot, 0x50u, 0u, h));
 
-    using namespace x1e_typec_dp;
+    using namespace x1_typec_dp;
     assert(auxTransCtrlFor(kAuxNativeRd) == 0x200u);
     assert(auxTransCtrlFor(kAuxNativeWr) == 0x200u);
     assert(auxTransCtrlFor(kAuxI2cWrMot) == 0xF00u); /* I2C|GO|NO_SEND_ADDR|NO_SEND_STOP */
     assert(auxTransCtrlFor(kAuxI2cRd) == 0x700u);    /* I2C|GO|NO_SEND_ADDR, STOP at end */
-    assert(!x1e_typec_dp::buildAuxHeader(x1e_typec_dp::kAuxI2cRd, 0x80u, 1u, h));
-    assert(!x1e_typec_dp::buildAuxHeader(x1e_typec_dp::kAuxNativeRd, 0u, 0u, h));
-    assert(!x1e_typec_dp::buildAuxHeader(x1e_typec_dp::kAuxNativeRd, 0u, 17u, h));
+    assert(!x1_typec_dp::buildAuxHeader(x1_typec_dp::kAuxI2cRd, 0x80u, 1u, h));
+    assert(!x1_typec_dp::buildAuxHeader(x1_typec_dp::kAuxNativeRd, 0u, 0u, h));
+    assert(!x1_typec_dp::buildAuxHeader(x1_typec_dp::kAuxNativeRd, 0u, 17u, h));
 }
 
 
@@ -153,7 +153,7 @@ struct MockAux {
 uint32_t auxRd(void *c, uint32_t off)
 {
     auto *m = static_cast<MockAux *>(c);
-    using namespace x1e_typec_dp;
+    using namespace x1_typec_dp;
     if (off == kDpAuxCtrl) return m->auxCtrl;
     if (off == kDpAhbIntrStatus) return m->intr;
     if (off == kDpAuxTransCtrl) return m->trans;
@@ -164,7 +164,7 @@ uint32_t auxRd(void *c, uint32_t off)
 void auxWr(void *c, uint32_t off, uint32_t v)
 {
     auto *m = static_cast<MockAux *>(c);
-    using namespace x1e_typec_dp;
+    using namespace x1_typec_dp;
     if (off == kDpAuxCtrl) { m->auxCtrl = v; return; }
     if (off == kDpAuxTimeoutCount) { m->timeout = v; return; }
     if (off == kDpAuxLimits) { m->limits = v; return; }
@@ -212,7 +212,7 @@ void auxDelay(void *, uint32_t) {}
 
 void testAuxEdidMock()
 {
-    using namespace x1e_typec_dp;
+    using namespace x1_typec_dp;
     MockAux m{};
     /* Build a valid EDID block 0 */
     const uint8_t hdr[8] = {0x00u, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0x00u};
@@ -264,7 +264,7 @@ struct MockPhy {
 uint32_t phyRd(void *c, uint32_t off)
 {
     auto *m = static_cast<MockPhy *>(c);
-    using namespace x1e_typec_dp;
+    using namespace x1_typec_dp;
     if (!m->lockFail) {
         if (off == kQmpDpSerdesOff + kQmpComCReadyStatus) return 1u;
         if (off == kQmpDpSerdesOff + kQmpComCmnStatus) return 3u;
@@ -304,7 +304,7 @@ void sinkEval(MockSink &m)
 uint32_t sinkRd(void *c, uint32_t off)
 {
     auto *m = static_cast<MockSink *>(c);
-    using namespace x1e_typec_dp;
+    using namespace x1_typec_dp;
     if (off == kDpAhbIntrStatus) return m->intr;
     if (off == kDpAuxData) return uint32_t(m->reply[m->rdIdx < 17u ? m->rdIdx++ : 16u]) << 8;
     if (off == kDpMainlinkReady) return m->neverReady ? 0u : (m->regs[kDpStateCtrl >> 2] << 3);
@@ -313,7 +313,7 @@ uint32_t sinkRd(void *c, uint32_t off)
 void sinkWr(void *c, uint32_t off, uint32_t v)
 {
     auto *m = static_cast<MockSink *>(c);
-    using namespace x1e_typec_dp;
+    using namespace x1_typec_dp;
     if (off == kDpAhbIntrStatus) { m->intr &= ~((v >> 1) & kDpIntrAny); return; }
     if (off == kDpAuxData) {
         if (v & kDpAuxDataRead) { m->rdIdx = 0u; return; }
@@ -344,7 +344,7 @@ void sinkWr(void *c, uint32_t off, uint32_t v)
 
 void testPortRouting()
 {
-    using namespace x1e_typec_dp;
+    using namespace x1_typec_dp;
     MockPhy phy{};
     MmioOps io{&phy, phyRd, phyWr, auxDelay};
     PortRouting route{};
@@ -373,12 +373,12 @@ void testPortRouting()
 
 void testPhyAndLinkTrain()
 {
-    using namespace x1e_typec_dp;
+    using namespace x1_typec_dp;
     DpRate r{};
     assert(dpRateFor(5400u, r) && r.bwCode == 0x14u && r.vcoDiv == 2u && r.vcoDivKhz == 1350000u);
     assert(!dpRateFor(8100u, r));
 
-    /* PHY power-on writes the x1e tables and the 4-lane/normal mode values */
+    /* PHY power-on writes the x1 tables and the 4-lane/normal mode values */
     MockPhy ph{};
     MmioOps pio{&ph, phyRd, phyWr, auxDelay};
     assert(dpRateFor(5400u, r));
@@ -459,13 +459,13 @@ uint32_t mockGeniRd(void *c, uint32_t off)
 {
     auto *m = static_cast<MockGeniState *>(c);
     switch (off) {
-    case x1e_typec_dp::kGeniFwRevisionRo: return m->fwRev;
-    case x1e_typec_dp::kGeniDmaModeEn:    return m->dmaEn;
-    case x1e_typec_dp::kGeniStatus:       return m->status;
-    case x1e_typec_dp::kGeniMIrqEn:       return m->irqEn;
-    case x1e_typec_dp::kGeniMIrqStatus:   return m->irqStatus;
-    case x1e_typec_dp::kGeniRxFifoStatus: return m->rxFifoStatus;
-    case x1e_typec_dp::kGeniRxFifo:       m->rxFifoStatus = 0u; return m->rxWord;
+    case x1_typec_dp::kGeniFwRevisionRo: return m->fwRev;
+    case x1_typec_dp::kGeniDmaModeEn:    return m->dmaEn;
+    case x1_typec_dp::kGeniStatus:       return m->status;
+    case x1_typec_dp::kGeniMIrqEn:       return m->irqEn;
+    case x1_typec_dp::kGeniMIrqStatus:   return m->irqStatus;
+    case x1_typec_dp::kGeniRxFifoStatus: return m->rxFifoStatus;
+    case x1_typec_dp::kGeniRxFifo:       m->rxFifoStatus = 0u; return m->rxWord;
     default: return 0u;
     }
 }
@@ -473,10 +473,10 @@ uint32_t mockGeniRd(void *c, uint32_t off)
 void mockGeniWr(void *c, uint32_t off, uint32_t val)
 {
     auto *m = static_cast<MockGeniState *>(c);
-    if (off == x1e_typec_dp::kGeniMIrqEn) m->irqEn = val;
-    else if (off == x1e_typec_dp::kGeniTxTransLen) m->lastTxLen = val;
-    else if (off == x1e_typec_dp::kGeniRxTransLen) m->lastRxLen = val;
-    else if (off == x1e_typec_dp::kGeniMCmd0) m->lastCmd = val;
+    if (off == x1_typec_dp::kGeniMIrqEn) m->irqEn = val;
+    else if (off == x1_typec_dp::kGeniTxTransLen) m->lastTxLen = val;
+    else if (off == x1_typec_dp::kGeniRxTransLen) m->lastRxLen = val;
+    else if (off == x1_typec_dp::kGeniMCmd0) m->lastCmd = val;
 }
 
 void mockDelayUs(void *, uint32_t) {}
@@ -484,10 +484,10 @@ void mockDelayUs(void *, uint32_t) {}
 void testGeniI2cMock()
 {
     MockGeniState st{};
-    x1e_typec_dp::MmioOps io{&st, mockGeniRd, mockGeniWr, mockDelayUs};
+    x1_typec_dp::MmioOps io{&st, mockGeniRd, mockGeniWr, mockDelayUs};
     uint8_t tx = 0x00u;
     uint8_t rx[3] = {};
-    assert(x1e_typec_dp::geniI2cXfer(io, 0x08u, &tx, 1u, rx, 3u) == 0);
+    assert(x1_typec_dp::geniI2cXfer(io, 0x08u, &tx, 1u, rx, 3u) == 0);
     assert(st.lastTxLen == 1u && st.lastRxLen == 3u);
     assert(rx[0] == 0x01u && rx[1] == 0x87u && rx[2] == 0x00u);
     assert(st.irqEn == 0x55u);
@@ -495,12 +495,12 @@ void testGeniI2cMock()
 
 void testClockAndGdscOffsets()
 {
-    static_assert(x1e_typec_dp::kGccPhysSize == 0x200000ULL, "GCC size mismatch");
-    static_assert(x1e_typec_dp::kDispCcPhysSize == 0x20000ULL, "DISP_CC size mismatch");
-    using namespace x1e_typec_dp;
+    static_assert(x1_typec_dp::kGccPhysSize == 0x200000ULL, "GCC size mismatch");
+    static_assert(x1_typec_dp::kDispCcPhysSize == 0x20000ULL, "DISP_CC size mismatch");
+    using namespace x1_typec_dp;
     static_assert(kGccQupMAhbCbcr == 0x23000u && kGccQupSAhbCbcr == 0x23004u);
     static_assert(kGccQupVote == 0x52020u && (kGccQupMAhbEnBit | kGccQupSAhbEnBit) == 0xc0u);
-    static_assert(x1e_typec_dp::kGccDispAhbCbcr == 0x27004u, "GCC DISP AHB offset mismatch");
+    static_assert(x1_typec_dp::kGccDispAhbCbcr == 0x27004u, "GCC DISP AHB offset mismatch");
     static_assert(kDpPorts[0].usbBase == 0x39000 && kDpPorts[0].phyReset == 0x50000);
     static_assert(kDpPorts[1].usbBase == 0xa1000 && kDpPorts[1].phyReset == 0x2a000);
     static_assert(kDpPorts[2].usbBase == 0xa2000 && kDpPorts[2].phyReset == 0xa3000);
@@ -510,18 +510,18 @@ void testClockAndGdscOffsets()
     static_assert(kDpPorts[0].linkRcg + 0x18 == 0x818c && kDpPorts[0].pixelRcg == 0x8190);
     static_assert(kDpPorts[1].linkRcg + 0x18 == 0x8220 && kDpPorts[1].pixelRcg == 0x81d8);
     static_assert(kDpPorts[2].linkRcg + 0x18 == 0x8254 && kDpPorts[2].pixelRcg == 0x8258);
-    static_assert(x1e_typec_dp::kDispCcMdssGdscr == 0x9000u, "MDSS GDSCR offset mismatch");
-    static_assert(x1e_typec_dp::kDispCcNonGdscAhbCbcr == 0xC004u, "DISP_CC NON_GDSC AHB offset mismatch");
+    static_assert(x1_typec_dp::kDispCcMdssGdscr == 0x9000u, "MDSS GDSCR offset mismatch");
+    static_assert(x1_typec_dp::kDispCcNonGdscAhbCbcr == 0xC004u, "DISP_CC NON_GDSC AHB offset mismatch");
 
-    assert(x1e_typec_dp::kGccDispAhbCbcr == 0x27004u);
-    assert(x1e_typec_dp::kDispCcMdssGdscr == 0x9000u);
-    assert(x1e_typec_dp::kDispCcPhysSize == 0x20000ULL);
-    static_assert(x1e_typec_dp::kQmpComPhyModeCtrl == 0x0000u, "COM PHY_MODE_CTRL mismatch");
-    static_assert(x1e_typec_dp::kQmpComSwReset == 0x0004u, "COM SW_RESET mismatch");
-    static_assert(x1e_typec_dp::kQmpComPowerDownCtrl == 0x0008u, "COM POWER_DOWN_CTRL mismatch");
-    static_assert(x1e_typec_dp::kQmpComSwiCtrl == 0x000Cu, "COM SWI_CTRL mismatch");
-    static_assert(x1e_typec_dp::kQmpComTypecCtrl == 0x0010u, "COM TYPEC_CTRL mismatch");
-    static_assert(x1e_typec_dp::kQmpComResetOvrdCtrl == 0x001Cu, "COM RESET_OVRD_CTRL mismatch");
+    assert(x1_typec_dp::kGccDispAhbCbcr == 0x27004u);
+    assert(x1_typec_dp::kDispCcMdssGdscr == 0x9000u);
+    assert(x1_typec_dp::kDispCcPhysSize == 0x20000ULL);
+    static_assert(x1_typec_dp::kQmpComPhyModeCtrl == 0x0000u, "COM PHY_MODE_CTRL mismatch");
+    static_assert(x1_typec_dp::kQmpComSwReset == 0x0004u, "COM SW_RESET mismatch");
+    static_assert(x1_typec_dp::kQmpComPowerDownCtrl == 0x0008u, "COM POWER_DOWN_CTRL mismatch");
+    static_assert(x1_typec_dp::kQmpComSwiCtrl == 0x000Cu, "COM SWI_CTRL mismatch");
+    static_assert(x1_typec_dp::kQmpComTypecCtrl == 0x0010u, "COM TYPEC_CTRL mismatch");
+    static_assert(x1_typec_dp::kQmpComResetOvrdCtrl == 0x001Cu, "COM RESET_OVRD_CTRL mismatch");
 }
 
 struct MockQmpComState {
@@ -554,35 +554,35 @@ void testQmpComInitDp()
     /* Case 1: Normal orientation, 4-lane DP only */
     {
         MockQmpComState s{};
-        x1e_typec_dp::MmioOps io{&s, mockQmpRd, mockQmpWr, mockDelayUs};
-        assert(x1e_typec_dp::qmpComInitDp(io, 0u, false));
+        x1_typec_dp::MmioOps io{&s, mockQmpRd, mockQmpWr, mockDelayUs};
+        assert(x1_typec_dp::qmpComInitDp(io, 0u, false));
         assert(s.wrCnt == 7u);
-        assert(s.wrOff[0] == x1e_typec_dp::kQmpComPowerDownCtrl && s.wrVal[0] == 0x01u);
-        assert(s.wrOff[1] == x1e_typec_dp::kQmpComResetOvrdCtrl && s.wrVal[1] == 0x3Fu);
-        assert(s.wrOff[2] == x1e_typec_dp::kQmpComTypecCtrl && s.wrVal[2] == 0x02u);
-        assert(s.wrOff[3] == x1e_typec_dp::kQmpComPhyModeCtrl && s.wrVal[3] == 0x02u);
-        assert(s.wrOff[4] == x1e_typec_dp::kQmpComResetOvrdCtrl && s.wrVal[4] == 0x3Cu);
-        assert(s.wrOff[5] == x1e_typec_dp::kQmpComSwiCtrl && s.wrVal[5] == 0x00u);
-        assert(s.wrOff[6] == x1e_typec_dp::kQmpComSwReset && s.wrVal[6] == 0x00u);
+        assert(s.wrOff[0] == x1_typec_dp::kQmpComPowerDownCtrl && s.wrVal[0] == 0x01u);
+        assert(s.wrOff[1] == x1_typec_dp::kQmpComResetOvrdCtrl && s.wrVal[1] == 0x3Fu);
+        assert(s.wrOff[2] == x1_typec_dp::kQmpComTypecCtrl && s.wrVal[2] == 0x02u);
+        assert(s.wrOff[3] == x1_typec_dp::kQmpComPhyModeCtrl && s.wrVal[3] == 0x02u);
+        assert(s.wrOff[4] == x1_typec_dp::kQmpComResetOvrdCtrl && s.wrVal[4] == 0x3Cu);
+        assert(s.wrOff[5] == x1_typec_dp::kQmpComSwiCtrl && s.wrVal[5] == 0x00u);
+        assert(s.wrOff[6] == x1_typec_dp::kQmpComSwReset && s.wrVal[6] == 0x00u);
     }
 
     /* Case 2: Flipped orientation, 2-lane DP + USB3 Combo */
     {
         MockQmpComState s{};
-        x1e_typec_dp::MmioOps io{&s, mockQmpRd, mockQmpWr, mockDelayUs};
-        assert(x1e_typec_dp::qmpComInitDp(io, 1u, true));
-        assert(s.regs[x1e_typec_dp::kQmpComTypecCtrl >> 2] == 0x03u);
-        assert(s.regs[x1e_typec_dp::kQmpComPhyModeCtrl >> 2] == 0x03u);
-        assert(s.regs[x1e_typec_dp::kQmpComResetOvrdCtrl >> 2] == 0x30u);
-        assert(s.regs[x1e_typec_dp::kQmpComSwiCtrl >> 2] == 0x00u);
-        assert(s.regs[x1e_typec_dp::kQmpComSwReset >> 2] == 0x00u);
+        x1_typec_dp::MmioOps io{&s, mockQmpRd, mockQmpWr, mockDelayUs};
+        assert(x1_typec_dp::qmpComInitDp(io, 1u, true));
+        assert(s.regs[x1_typec_dp::kQmpComTypecCtrl >> 2] == 0x03u);
+        assert(s.regs[x1_typec_dp::kQmpComPhyModeCtrl >> 2] == 0x03u);
+        assert(s.regs[x1_typec_dp::kQmpComResetOvrdCtrl >> 2] == 0x30u);
+        assert(s.regs[x1_typec_dp::kQmpComSwiCtrl >> 2] == 0x00u);
+        assert(s.regs[x1_typec_dp::kQmpComSwReset >> 2] == 0x00u);
     }
 }
 
 void testVideoStreamMath()
 {
-    using namespace x1e_typec_dp;
-    /* Real EDID block 0 of the lab monitor (research/2026-12-12-x1e-541) */
+    using namespace x1_typec_dp;
+    /* Real EDID block 0 of the lab monitor (research/2026-12-12-x1-541) */
     static const uint8_t kEdid[128] = {0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00, 0x0f, 0x33, 0x5a, 0xbc, 0x25, 0x01, 0x01, 0x01, 0x05, 0x21, 0x01, 0x04, 0xb5, 0x3d, 0x00, 0x78, 0x2f, 0x82, 0x37, 0xa5, 0x53, 0x4a, 0x9e, 0x26, 0x0f, 0x50, 0x57, 0x21, 0x08, 0x00, 0xd1, 0x00, 0xb3, 0x00, 0x95, 0x00, 0x81, 0x00, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x9c, 0x68, 0x00, 0xa0, 0xa0, 0x40, 0x29, 0x60, 0x30, 0x20, 0x35, 0x00, 0x68, 0xbe, 0x10, 0x00, 0x00, 0x1a, 0x3a, 0xd1, 0x00, 0xa0, 0xa0, 0x40, 0x29, 0x60, 0x30, 0x20, 0x35, 0x00, 0x68, 0xbe, 0x10, 0x00, 0x00, 0x1a, 0x00, 0x00, 0x00, 0xfc, 0x00, 0x54, 0x59, 0x50, 0x45, 0x43, 0x0a, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x00, 0x00, 0x00, 0xfd, 0x00, 0x30, 0xa5, 0xfe, 0xfe, 0x48, 0x01, 0x0a, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x01, 0x6a};
     EdidSummary e{};
     assert(parseEdidBlock0(kEdid, e) && e.valid);
@@ -624,7 +624,7 @@ void testVideoStreamMath()
 
 void testUcsi()
 {
-    using Session = x1e_batt::UcsiSession;
+    using Session = x1_batt::UcsiSession;
     Session session{};
     Session::Stage target;
     uint8_t packet[52] = {0x20, 1};
@@ -701,7 +701,7 @@ void testUcsi()
 
 void testFastMirror()
 {
-    using namespace x1e_typec_dp;
+    using namespace x1_typec_dp;
     uint8_t edid[128] = {0, 255, 255, 255, 255, 255, 255, 0};
     writeDtd(edid + 54, 26780, 2560, 160, 1600, 41);
     edid[62] = 48;
@@ -794,7 +794,7 @@ void testFastMirror()
 
 void testConnectorSelection()
 {
-    using namespace x1e_typec_dp;
+    using namespace x1_typec_dp;
     DpConnectors connectors{};
     const uint32_t usb = packPort(1, 1, 0, 0xff00, false);
     const uint32_t dp = packPort(0, 2, 3, 0xff01, true);
@@ -845,7 +845,7 @@ void testConnectorSelection()
 
 void testDpuMirror()
 {
-    using namespace x1e_typec_dp;
+    using namespace x1_typec_dp;
     assert(desktopPort(unpackPort(packPort(0, 2, 3, 0xff01, true))));
     assert(desktopPort(unpackPort(packPort(1, 2, 5, 0xff01, true))));
     assert(!desktopPort(unpackPort(packPort(1, 2, 3, 0xff01, false))));
@@ -1098,7 +1098,7 @@ void testDpuMirror()
 
 int main()
 {
-    using namespace x1e_typec_dp;
+    using namespace x1_typec_dp;
     assert(displayUsbBus(0) == 2 && displayUsbBus(1) == 3 && displayUsbBus(2) == 1 && !displayUsbBus(3));
     assert(displayUsbNeedsReset(0xe0206e1));
     assert(!displayUsbNeedsReset(0xe000e03));

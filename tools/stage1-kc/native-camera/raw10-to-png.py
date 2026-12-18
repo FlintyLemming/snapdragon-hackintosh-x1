@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""Preview a level-3 frame (sysctl -b debug.x1e_camera_frame): MIPI RAW10, 1928x1092, stride 2416.
+"""Preview a level-3 frame (sysctl -b debug.x1_camera_frame): MIPI RAW10, 1928x1092, stride 2416.
 
 Takes the high 8 bits of each pixel (bytes 0-3 of every 5) and folds each 2x2 Bayer quad into one RGB pixel, so the PNG is
 half size (964x546). No demosaic, no white balance: enough to see colour bars or a scene. Pure Python, no numpy.

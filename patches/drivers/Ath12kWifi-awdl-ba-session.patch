@@ -248,7 +248,7 @@
        }
 +      awdl_hwdp_drain_ba_events(rt, dp_ops, dp_ctx);
        /* HWDP 锁驻 5 GHz 时射频根本不去 ch6：不再按 idle_chanseq 里的 ch6 上报 2.4 GHz 共存，
-        * 否则 X1EBtH4 会把 sharingd 的 BLE 扫描从 75% 无谓压到 10%，拖慢 AirDrop 发现（2026-12-10 分析）。 */
+        * 否则 X1BtH4 会把 sharingd 的 BLE 扫描从 75% 无谓压到 10%，拖慢 AirDrop 发现（2026-12-10 分析）。 */
        awdl_notify_bt_coex((coex.radio_enabled && !coex.sleeping && dp_freq < 4000u) ? ch6_active : 0);
 @@ -2504,17 +2569,29 @@
              bool on_action_ok_chan = !(coex.connected && coex.home_freq_mhz >= 5180u &&

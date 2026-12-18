@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent
  *
- * vt_dec_e2e.mm — VideoToolbox hardware decoder E2E test harness for X1E VPU33 (D1 / D2)
+ * vt_dec_e2e.mm — VideoToolbox hardware decoder E2E test harness for X1 VPU33 (D1 / D2)
  * Tests:
  *   vt_dec_e2e d1                  # Single-frame AVC/HEVC golden FNV check + 20x loop + fallback check
  *   vt_dec_e2e d2 <mp4>            # Full-stream MP4 decode via AVAssetReader + VTDecompressionSession
@@ -23,7 +23,7 @@
 #include <thread>
 #include <vector>
 
-#include "../X1EVpu33DecFixture.h"
+#include "../X1Vpu33DecFixture.h"
 
 static uint64_t hashPixelBufferNv12(CVPixelBufferRef pb) {
     if (!pb || CVPixelBufferGetPlaneCount(pb) < 2) return 0;
@@ -135,9 +135,9 @@ static bool createDecSession(CMVideoFormatDescriptionRef fmt, DecOutCtx *ctx,
 }
 
 static bool testSingleFixture(bool hevc, bool verbose) {
-    const uint8_t *raw = hevc ? kX1EDecHevcAu : kX1EDecAvcAu;
-    const size_t rawLen = hevc ? sizeof(kX1EDecHevcAu) : sizeof(kX1EDecAvcAu);
-    const uint64_t wantFnv = hevc ? X1E_DEC_FIX_HEVC_FNV : X1E_DEC_FIX_AVC_FNV;
+    const uint8_t *raw = hevc ? kX1DecHevcAu : kX1DecAvcAu;
+    const size_t rawLen = hevc ? sizeof(kX1DecHevcAu) : sizeof(kX1DecAvcAu);
+    const uint64_t wantFnv = hevc ? X1_DEC_FIX_HEVC_FNV : X1_DEC_FIX_AVC_FNV;
 
     std::vector<std::vector<uint8_t>> nals;
     splitAnnexB(raw, rawLen, nals);

@@ -325,7 +325,7 @@ static bool saveCGImageAndStats(CGImageRef img, const char *path,
                                                                backing:NSBackingStoreBuffered
                                                                  defer:NO];
             self.previewWindow.releasedWhenClosed = NO;
-            self.previewWindow.title = @"X1E HighPerf E2E Probe";
+            self.previewWindow.title = @"X1 HighPerf E2E Probe";
             self.previewWindow.contentView.wantsLayer = YES;
             self.videoLayer = [CALayer layer];
             self.videoLayer.frame = self.previewWindow.contentView.bounds;

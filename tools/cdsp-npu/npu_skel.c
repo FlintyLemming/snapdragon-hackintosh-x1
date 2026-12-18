@@ -15,8 +15,8 @@
 #define VLEN_BYTES 128u
 #define MAX_THREADS 4u
 #define STACK_BYTES 16384u
-#define X1E_NPU_SKEL_ABI_VER  0x00010009u /* bump on every skel op/precision change */
-#define X1E_NPU_SKEL_TAG_HASH 0x76313069u /* "v10i" */
+#define X1_NPU_SKEL_ABI_VER  0x00010009u /* bump on every skel op/precision change */
+#define X1_NPU_SKEL_TAG_HASH 0x76313069u /* "v10i" */
 #define ENABLE_WORKER_THREADS 1
 #define ENABLE_HAP_POWER 1
 #define ENABLE_HVX_RESERVE 1
@@ -78,8 +78,8 @@ __attribute__((weak)) extern int compute_resource_release(uint32_t rctx);
 __attribute__((weak)) extern int compute_resource_acquire_cached(uint32_t rctx, uint32_t timeout_us);
 __attribute__((weak)) extern int compute_resource_release_cached(uint32_t rctx);
 
-uint32_t x1e_npu_skel_handle_invoke_qaic_version = 10047u;
-const char x1e_npu_skel_handle_invoke_uri[] = "file:///libx1e_npu_skel.so?x1e_npu_skel_handle_invoke&_modver=1.0";
+uint32_t x1_npu_skel_handle_invoke_qaic_version = 10047u;
+const char x1_npu_skel_handle_invoke_uri[] = "file:///libx1_npu_skel.so?x1_npu_skel_handle_invoke&_modver=1.0";
 
 static inline uint64_t read_pcycles(void) {
     uint64_t c = 0;
@@ -182,15 +182,15 @@ static pool_t g_pool;
 static uint32_t g_hap_pwr_ctx = 0x58314E50u;
 
 static void hap_power_init(void) {
-    x1e_hap_power_req_t req;
+    x1_hap_power_req_t req;
     __builtin_memset(&req, 0, sizeof(req));
-    req.type = X1E_HAP_PWR_SET_APPTYPE;
-    req.apptype.apptype = X1E_HAP_CLIENT_COMPUTE;
+    req.type = X1_HAP_PWR_SET_APPTYPE;
+    req.apptype.apptype = X1_HAP_CLIENT_COMPUTE;
     g_pool.hap_app_rc = HAP_power_set(&g_hap_pwr_ctx, &req);
 
     /* Boost CDSP frequency to ~1401 MHz via MIPS_BW (do NOT call DCVS_v2 which throttles to 441 MHz) */
     __builtin_memset(&req, 0, sizeof(req));
-    req.type = X1E_HAP_PWR_SET_MIPS_BW;
+    req.type = X1_HAP_PWR_SET_MIPS_BW;
     req.raw[0] = 1u; /* set_mips */
     *(uint32_t *)&req.raw[4] = 1500u;
     *(uint32_t *)&req.raw[8] = 3000u;
@@ -200,30 +200,30 @@ static void hap_power_init(void) {
     g_pool.hap_mips_rc = HAP_power_set(&g_hap_pwr_ctx, &req);
 
     __builtin_memset(&req, 0, sizeof(req));
-    req.type = X1E_HAP_PWR_SET_HVX;
+    req.type = X1_HAP_PWR_SET_HVX;
     req.hvx.power_up = 1u;
     g_pool.hap_hvx_rc = HAP_power_set(&g_hap_pwr_ctx, &req);
 
     __builtin_memset(&req, 0, sizeof(req));
-    req.type = X1E_HAP_PWR_SET_HMX;
+    req.type = X1_HAP_PWR_SET_HMX;
     req.hmx.power_up = 1u;
     g_pool.hap_hmx_rc = HAP_power_set(&g_hap_pwr_ctx, &req);
 }
 
 static void hap_power_shutdown(void) {
-    x1e_hap_power_req_t req;
+    x1_hap_power_req_t req;
     __builtin_memset(&req, 0, sizeof(req));
-    req.type = X1E_HAP_PWR_SET_HMX;
+    req.type = X1_HAP_PWR_SET_HMX;
     req.hmx.power_up = 0u;
     (void)HAP_power_set(&g_hap_pwr_ctx, &req);
     __builtin_memset(&req, 0, sizeof(req));
-    req.type = X1E_HAP_PWR_SET_HVX;
+    req.type = X1_HAP_PWR_SET_HVX;
     req.hvx.power_up = 0u;
     (void)HAP_power_set(&g_hap_pwr_ctx, &req);
 }
 #endif
 
-static uint32_t x1e_measure_dsp_mhz(void) {
+static uint32_t x1_measure_dsp_mhz(void) {
     uint64_t t0 = HAP_perf_get_time_us(), c0 = read_pcycles();
     volatile uint32_t s = 0u;
     for (uint32_t i = 0u; i < 400000u; ++i) s += i;
@@ -306,7 +306,7 @@ static void vtcm_init(void) {
     g_pool.hmx_lock_rc = lrc;
     g_pool.hmx_locked = (lrc == 0) ? 1u : 0u;
     g_pool.hmx_flags = 1u | (g_pool.hmx_locked ? 2u : 0u);
-    g_pool.hmx_mhz = x1e_measure_dsp_mhz();
+    g_pool.hmx_mhz = x1_measure_dsp_mhz();
 }
 
 static void vtcm_shutdown(void) {
@@ -1284,8 +1284,8 @@ static void dwconv3_worker(uint32_t tid, uint32_t nt, void *vctx) {
 
 #include "npu_graph.h"
 
-static inline void x1e_sync_hmx_rctx(void) {
-    g_x1e_hmx_rctx = g_pool.hmx_locked ? g_pool.vtcm_rctx : 0u;
+static inline void x1_sync_hmx_rctx(void) {
+    g_x1_hmx_rctx = g_pool.hmx_locked ? g_pool.vtcm_rctx : 0u;
 }
 
 static void pool_enter_busy(void) {
@@ -1300,7 +1300,7 @@ static void pool_enter_busy(void) {
     int lrc = qurt_hvx_lock(1);
     g_pool.main_hvx_held = (lrc == 0) ? 1u : 0u;
     g_pool.tid_hvx_ok[0] = g_pool.main_hvx_held;
-    g_x1e_hvx_held = g_pool.main_hvx_held;
+    g_x1_hvx_held = g_pool.main_hvx_held;
     while (atomic_load_explicit(&g_pool.done_cnt, memory_order_acquire) < g_pool.spawned) {
         __asm__ volatile("pause(#64)\n" ::: "memory");
     }
@@ -1315,7 +1315,7 @@ static void pool_leave_busy(void) {
             __asm__ volatile("pause(#64)\n" ::: "memory");
         }
     }
-    g_x1e_hvx_held = 0u;
+    g_x1_hvx_held = 0u;
     g_pool.tid_hvx_ok[0] = 0u;
     if (g_pool.main_hvx_held) {
         (void)qurt_hvx_unlock();
@@ -1325,7 +1325,7 @@ static void pool_leave_busy(void) {
 
 /* ==================== FastRPC Dispatcher Entrypoint ==================== */
 
-int x1e_npu_skel_handle_invoke(uint64_t handle, uint32_t sc, dsp_remote_arg_t *pra) {
+int x1_npu_skel_handle_invoke(uint64_t handle, uint32_t sc, dsp_remote_arg_t *pra) {
     (void)handle;
     if ((sc & 0xFFFFFFFFu) == 0x00020001u) {
         if (!pra) return -1;
@@ -1360,7 +1360,7 @@ int x1e_npu_skel_handle_invoke(uint64_t handle, uint32_t sc, dsp_remote_arg_t *p
     case 6u: { /* SYS_INFO: -> out0(16B..32B) */
         if (n_out < 1u || pra[0].buf.nLen < 16u) return -1;
         pool_init_once();
-        x1e_sync_hmx_rctx();
+        x1_sync_hmx_rctx();
         uint32_t *out = (uint32_t *)pra[0].buf.pv;
         uint64_t c0 = read_pcycles();
         volatile uint32_t sink = 0u;
@@ -1378,16 +1378,16 @@ int x1e_npu_skel_handle_invoke(uint64_t handle, uint32_t sc, dsp_remote_arg_t *p
             out[4] = g_pool.vtcm_size / 1024u;
             out[5] = g_pool.hmx_flags;
             out[6] = (uint32_t)g_pool.hmx_lock_rc;
-            out[7] = x1e_measure_dsp_mhz();
-            out[8] = X1E_NPU_SKEL_ABI_VER;
-            out[9] = X1E_NPU_SKEL_TAG_HASH;
+            out[7] = x1_measure_dsp_mhz();
+            out[8] = X1_NPU_SKEL_ABI_VER;
+            out[9] = X1_NPU_SKEL_TAG_HASH;
             g_pool.hmx_mhz = out[7];
             l2flush_range(out, 40u);
         } else if (pra[0].buf.nLen >= 32u) {
             out[4] = g_pool.vtcm_size / 1024u;
             out[5] = g_pool.hmx_flags;
             out[6] = (uint32_t)g_pool.hmx_lock_rc;
-            out[7] = x1e_measure_dsp_mhz();
+            out[7] = x1_measure_dsp_mhz();
             g_pool.hmx_mhz = out[7];
             l2flush_range(out, 32u);
         } else {
@@ -1400,25 +1400,25 @@ int x1e_npu_skel_handle_invoke(uint64_t handle, uint32_t sc, dsp_remote_arg_t *p
     case 5u: { /* VECMAT_FP16 */
         if (n_in < 3u || n_out < 1u || pra[0].buf.nLen < 16u) return -1;
         pool_init_once();
-        x1e_sync_hmx_rctx();
+        x1_sync_hmx_rctx();
         const uint32_t *prm = (const uint32_t *)pra[0].buf.pv;
         const uint32_t M = prm[0], N = prm[1], K = prm[2], flags = prm[3];
         const __fp16 *A = (const __fp16 *)pra[1].buf.pv;
         const __fp16 *B = (const __fp16 *)pra[2].buf.pv;
-        const __fp16 *bias = ((flags & X1E_NPU_GEMM_FLAG_HAS_BIAS) && n_in >= 4u)
+        const __fp16 *bias = ((flags & X1_NPU_GEMM_FLAG_HAS_BIAS) && n_in >= 4u)
                            ? (const __fp16 *)pra[3].buf.pv : NULL;
         __fp16 *C = (__fp16 *)pra[n_in].buf.pv;
         if (!M || !N || !K) return -2;
         if (pra[1].buf.nLen < (uint32_t)M * K * 2u ||
             pra[n_in].buf.nLen < (uint32_t)M * N * 2u) return -3;
-        if (!(flags & X1E_NPU_GEMM_FLAG_B_PREPACKED) && pra[2].buf.nLen < (uint32_t)K * N * 2u) return -3;
+        if (!(flags & X1_NPU_GEMM_FLAG_B_PREPACKED) && pra[2].buf.nLen < (uint32_t)K * N * 2u) return -3;
 
-        const uint32_t force_hvx = (flags & X1E_NPU_GEMM_FLAG_FORCE_HVX) ? 1u : 0u;
-        const uint32_t force_hmx = (flags & (X1E_NPU_GEMM_FLAG_FORCE_HMX | X1E_NPU_GEMM_FLAG_B_PREPACKED)) ? 1u : 0u;
+        const uint32_t force_hvx = (flags & X1_NPU_GEMM_FLAG_FORCE_HVX) ? 1u : 0u;
+        const uint32_t force_hmx = (flags & (X1_NPU_GEMM_FLAG_FORCE_HMX | X1_NPU_GEMM_FLAG_B_PREPACKED)) ? 1u : 0u;
         if (!force_hvx && g_pool.hmx_locked && g_pool.vtcm_base &&
             ((M >= 16u && N >= 32u && K >= 32u) || force_hmx)) {
-            const uint32_t scratch_cap = g_pool.vtcm_size - X1E_VTCM_SCRATCH_BASE_OFF;
-            int rc = x1e_hmx_gemm_f16(g_pool.vtcm_base, scratch_cap, pool_run,
+            const uint32_t scratch_cap = g_pool.vtcm_size - X1_VTCM_SCRATCH_BASE_OFF;
+            int rc = x1_hmx_gemm_f16(g_pool.vtcm_base, scratch_cap, pool_run,
                                       M, N, K, flags, A, B, bias, 0u, C);
             if (rc == 0) {
                 l2flush_range(C, (size_t)M * N * 2u);
@@ -1428,8 +1428,8 @@ int x1e_npu_skel_handle_invoke(uint64_t handle, uint32_t sc, dsp_remote_arg_t *p
 
         /* HVX fallback (small M / decode / forced HVX) */
         gemm_f16_ctx_t ctx = { M, N, K, flags & 1u, A, B, C };
-        if (g_pool.vtcm_base && g_pool.vtcm_size >= 65536u && !(flags & X1E_NPU_GEMM_FLAG_B_PREPACKED)) {
-            const size_t vtcm_cap = (size_t)X1E_VTCM_SCRATCH_BASE_OFF + 1024u * 1024u;
+        if (g_pool.vtcm_base && g_pool.vtcm_size >= 65536u && !(flags & X1_NPU_GEMM_FLAG_B_PREPACKED)) {
+            const size_t vtcm_cap = (size_t)X1_VTCM_SCRATCH_BASE_OFF + 1024u * 1024u;
             const size_t lim = (vtcm_cap < g_pool.vtcm_size - 4096u) ? vtcm_cap : (g_pool.vtcm_size - 4096u);
             if ((ctx.flags & 1u) != 0u) {
                 const size_t a_bytes = (size_t)ctx.M * ctx.K * 2u;
@@ -1455,13 +1455,13 @@ int x1e_npu_skel_handle_invoke(uint64_t handle, uint32_t sc, dsp_remote_arg_t *p
         uint32_t nt = (ctx.M >= 4u || ((ctx.flags & 1u) && ctx.N >= 16u)) ? 4u : ctx.M;
         if ((ctx.M * ctx.N) < 256u) nt = 1u;
         pool_run(nt, gemm_f16_worker, &ctx);
-        const uint32_t act = (flags & X1E_NPU_FLAG_ACT_MASK) >> X1E_NPU_FLAG_ACT_SHIFT;
-        if (bias || act != X1E_NPU_ACT_NONE) {
+        const uint32_t act = (flags & X1_NPU_FLAG_ACT_MASK) >> X1_NPU_FLAG_ACT_SHIFT;
+        if (bias || act != X1_NPU_ACT_NONE) {
             for (uint32_t m = 0u; m < M; ++m) {
                 __fp16 *cr = C + (size_t)m * N;
                 for (uint32_t n = 0u; n < N; ++n) {
                     float v = (float)cr[n] + (bias ? (float)bias[n] : 0.0f);
-                    if (act != X1E_NPU_ACT_NONE) v = x1e_apply_act(v, act);
+                    if (act != X1_NPU_ACT_NONE) v = x1_apply_act(v, act);
                     cr[n] = (__fp16)v;
                 }
             }
@@ -1497,25 +1497,25 @@ int x1e_npu_skel_handle_invoke(uint64_t handle, uint32_t sc, dsp_remote_arg_t *p
     case 3u: { /* CONV2D_FP16: in0=12..13xu32, in1=in, in2=wt(+optional bias), out0=out */
         if (n_in < 3u || n_out < 1u || pra[0].buf.nLen < 48u) return -1;
         pool_init_once();
-        x1e_sync_hmx_rctx();
+        x1_sync_hmx_rctx();
         const uint32_t *prm = (const uint32_t *)pra[0].buf.pv;
         const uint32_t N_b = prm[0], C_in = prm[1], H_in = prm[2], W_in = prm[3];
         const uint32_t C_out = prm[4], KH = prm[5], KW = prm[6];
         const uint32_t stride = prm[7] ? prm[7] : 1u, pad = prm[8], H_out = prm[9], W_out = prm[10];
         const uint32_t act_relu = prm[11];
-        const uint32_t flags = (pra[0].buf.nLen >= 52u) ? prm[12] : (act_relu ? X1E_NPU_FLAG_WITH_ACT(X1E_NPU_ACT_RELU) : 0u);
+        const uint32_t flags = (pra[0].buf.nLen >= 52u) ? prm[12] : (act_relu ? X1_NPU_FLAG_WITH_ACT(X1_NPU_ACT_RELU) : 0u);
         const size_t wt_bytes = (size_t)C_out * C_in * KH * KW * 2u;
         const __fp16 *wt = (const __fp16 *)pra[2].buf.pv;
-        const __fp16 *bias = ((flags & X1E_NPU_GEMM_FLAG_B_PREPACKED) && n_in >= 4u)
+        const __fp16 *bias = ((flags & X1_NPU_GEMM_FLAG_B_PREPACKED) && n_in >= 4u)
                            ? (const __fp16 *)pra[3].buf.pv
                            : ((pra[2].buf.nLen >= wt_bytes + (size_t)C_out * 2u)
                               ? (const __fp16 *)((const uint8_t *)wt + wt_bytes) : NULL);
         __fp16 *out = (__fp16 *)pra[n_in].buf.pv;
 
-        if (!(flags & X1E_NPU_GEMM_FLAG_FORCE_HVX) && g_pool.hmx_locked && g_pool.vtcm_base &&
+        if (!(flags & X1_NPU_GEMM_FLAG_FORCE_HVX) && g_pool.hmx_locked && g_pool.vtcm_base &&
             C_in * KH * KW >= 16u && C_in * KH * KW <= 2048u && C_out >= 16u && (N_b * H_out * W_out) >= 16u) {
-            const uint32_t scratch_cap = g_pool.vtcm_size - X1E_VTCM_SCRATCH_BASE_OFF;
-            int rc = x1e_hmx_conv2d_f16(g_pool.vtcm_base, scratch_cap, pool_run,
+            const uint32_t scratch_cap = g_pool.vtcm_size - X1_VTCM_SCRATCH_BASE_OFF;
+            int rc = x1_hmx_conv2d_f16(g_pool.vtcm_base, scratch_cap, pool_run,
                                         N_b, C_in, H_in, W_in, C_out, KH, KW,
                                         stride, stride, pad, pad, 1u, 1u, H_out, W_out,
                                         flags, (const __fp16 *)pra[1].buf.pv, wt, bias, out);
@@ -1545,11 +1545,11 @@ int x1e_npu_skel_handle_invoke(uint64_t handle, uint32_t sc, dsp_remote_arg_t *p
                            ? (const __fp16 *)((const uint8_t *)wt + wt_bytes) : NULL;
         const uint32_t flags = (pra[0].buf.nLen >= 36u) ? prm[8] : 0u;
         const uint32_t N_b = (pra[0].buf.nLen >= 40u && prm[9]) ? prm[9] : 1u;
-        const uint32_t act = (flags & X1E_NPU_FLAG_ACT_MASK) ? ((flags & X1E_NPU_FLAG_ACT_MASK) >> X1E_NPU_FLAG_ACT_SHIFT)
-                                                             : (prm[5] ? X1E_NPU_ACT_RELU : X1E_NPU_ACT_NONE);
+        const uint32_t act = (flags & X1_NPU_FLAG_ACT_MASK) ? ((flags & X1_NPU_FLAG_ACT_MASK) >> X1_NPU_FLAG_ACT_SHIFT)
+                                                             : (prm[5] ? X1_NPU_ACT_RELU : X1_NPU_ACT_NONE);
         dwconv3_v2_ctx_t ctx = {
             C, prm[1], prm[2], prm[3] ? prm[3] : 1u, prm[4], act, prm[6], prm[7],
-            (flags & X1E_NPU_FLAG_NHWC) ? 1u : 0u, N_b,
+            (flags & X1_NPU_FLAG_NHWC) ? 1u : 0u, N_b,
             (const __fp16 *)pra[1].buf.pv, wt, bias, (__fp16 *)pra[n_in].buf.pv
         };
         pool_run(4u, dwconv3_v2_worker, &ctx);
@@ -1578,15 +1578,15 @@ int x1e_npu_skel_handle_invoke(uint64_t handle, uint32_t sc, dsp_remote_arg_t *p
     case 8u: { /* GEMM_INT8_W8A8: in0={M,N,K,flags}, in1=A(f16/u8), in2=B(s8), [in3=w_scales(f32)], [in4=bias(f16)], out0=C(f16) */
         if (n_in < 3u || n_out < 1u || pra[0].buf.nLen < 16u) return -1;
         pool_init_once();
-        x1e_sync_hmx_rctx();
+        x1_sync_hmx_rctx();
         if (!g_pool.hmx_locked || !g_pool.vtcm_base) return -4;
         const uint32_t *prm = (const uint32_t *)pra[0].buf.pv;
         const uint32_t M = prm[0], N = prm[1], K = prm[2], flags = prm[3];
         const float *w_scales = (n_in >= 4u) ? (const float *)pra[3].buf.pv : NULL;
         const __fp16 *bias = (n_in >= 5u) ? (const __fp16 *)pra[4].buf.pv : NULL;
         __fp16 *C = (__fp16 *)pra[n_in].buf.pv;
-        const uint32_t scratch_cap = g_pool.vtcm_size - X1E_VTCM_SCRATCH_BASE_OFF;
-        int rc = x1e_hmx_gemm_w8a8(g_pool.vtcm_base, scratch_cap, M, N, K, flags,
+        const uint32_t scratch_cap = g_pool.vtcm_size - X1_VTCM_SCRATCH_BASE_OFF;
+        int rc = x1_hmx_gemm_w8a8(g_pool.vtcm_base, scratch_cap, M, N, K, flags,
                                    pra[1].buf.pv, (const int8_t *)pra[2].buf.pv, w_scales, bias, C);
         if (rc == 0) l2flush_range(C, (size_t)M * N * 2u);
         return rc;
@@ -1598,22 +1598,22 @@ int x1e_npu_skel_handle_invoke(uint64_t handle, uint32_t sc, dsp_remote_arg_t *p
         const uint32_t *prm = (const uint32_t *)pra[0].buf.pv;
         const uint32_t N = prm[0], K = prm[1], transB = prm[2];
         const uint32_t n_nt = (N + 31u) >> 5, n_kt = (K + 31u) >> 5;
-        const size_t out_bytes = (size_t)n_nt * n_kt * X1E_HMX_TILE_BYTES;
+        const size_t out_bytes = (size_t)n_nt * n_kt * X1_HMX_TILE_BYTES;
         if (pra[n_in].buf.nLen < out_bytes) return -3;
         __fp16 *B_out = (__fp16 *)pra[n_in].buf.pv;
-        int rc = x1e_hmx_prepack_b_f16(g_pool.vtcm_base, pool_run, N, K, transB,
+        int rc = x1_hmx_prepack_b_f16(g_pool.vtcm_base, pool_run, N, K, transB,
                                         (const __fp16 *)pra[1].buf.pv, B_out);
         if (rc == 0) l2flush_range(B_out, out_bytes);
         return rc;
     }
 
     case 10u: { /* EXEC_GRAPH: in0=plan_bytes, in1..=ext bufs, out0..=ext out bufs */
-        if (n_in < 1u || pra[0].buf.nLen < sizeof(x1e_npu_graph_hdr_t)) return -1;
+        if (n_in < 1u || pra[0].buf.nLen < sizeof(x1_npu_graph_hdr_t)) return -1;
         pool_init_once();
-        x1e_sync_hmx_rctx();
+        x1_sync_hmx_rctx();
         if (!g_pool.vtcm_base) return -4;
         pool_enter_busy();
-        int rc = x1e_exec_graph(g_pool.vtcm_base, g_pool.vtcm_size, pool_run,
+        int rc = x1_exec_graph(g_pool.vtcm_base, g_pool.vtcm_size, pool_run,
                                 (const uint8_t *)pra[0].buf.pv, pra[0].buf.nLen,
                                 pra, n_in + n_out);
         pool_leave_busy();

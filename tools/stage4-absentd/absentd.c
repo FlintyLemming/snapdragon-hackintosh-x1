@@ -1,5 +1,5 @@
 // Copied from UniXNU scripts/absent-service/absentd.c (Copyright (c) 2026, UniXNU contributors; BSD-2-Clause-Patent, see
-// refs/UniXNU_UniXNU/LICENSE). Installed on the X1E target as /usr/local/libexec/x1e-absentd (kernel boot-arg k27-exec-stand-in).
+// refs/UniXNU_UniXNU/LICENSE). Installed on the X1 target as /usr/local/libexec/x1-absentd (kernel boot-arg k27-exec-stand-in).
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // The stand-in for a system daemon that cannot run on a board (the kernel's deny-exec list; macOS: mobileactivationd, which needs the
 // Secure Enclave's device identity, and cryptexd, which needs grafted cryptex volumes). The kernel executes this program in the
@@ -7,7 +7,7 @@
 // then gets "connection invalid" at once, as it does from a daemon that is not there. Without a process behind the services launchd
 // keeps each request queued for the next start of the job, and a client that waits for its reply never returns (macOS run41/run42:
 // mdmclient in -[MobileActivationMacOS getUCRTDEPEnrollmentState:], so the login never finished).
-// X1E change (2026-12-02): the job's plist is found by its Label, not only as LaunchDaemons/<label>.plist. dasd's job
+// X1 change (2026-12-02): the job's plist is found by its Label, not only as LaunchDaemons/<label>.plist. dasd's job
 // com.apple.dasd lives in com.apple.dasd-OSX.plist; LaunchAgents (user jobs) are searched too.
 #include <CoreFoundation/CoreFoundation.h>
 #include <dirent.h>
@@ -110,8 +110,8 @@ int main(void)
     CFPropertyListRef job = job_for_label(label);
     CFTypeRef services = job ? CFDictionaryGetValue(job, CFSTR("MachServices")) : NULL;
     if (services && CFGetTypeID(services) != CFDictionaryGetTypeID()) services = NULL;
-    // X1E_ABSENTD_DRYRUN=1 (a check run by hand, as any user): print the services the job would refuse, take none of them.
-    if (getenv("X1E_ABSENTD_DRYRUN")) {
+    // X1_ABSENTD_DRYRUN=1 (a check run by hand, as any user): print the services the job would refuse, take none of them.
+    if (getenv("X1_ABSENTD_DRYRUN")) {
         printf("%s: %s, %ld Mach services\n", label, job ? "job found" : "no job", services ? (long)CFDictionaryGetCount(services) : 0L);
         if (services) CFDictionaryApplyFunction(services, print_each, NULL);
         return job ? 0 : 1;

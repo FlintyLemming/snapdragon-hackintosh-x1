@@ -155,8 +155,8 @@ public:
     virtual IOReturn get_ap_power_debug_trace(void*, unsigned long, unsigned long) const;                                          // 378 0x3a25
 };
 
-// X1E: the 26C60 vma2 MetaClass grew, with the same 483 virtual slots.
-#ifdef X1E_IOMFB_26C60
+// X1: the 26C60 vma2 MetaClass grew, with the same 483 virtual slots.
+#ifdef X1_IOMFB_26C60
 static constexpr size_t kIomfbLegacySize = 0x23a0;
 #else
 static constexpr size_t kIomfbLegacySize = 0x1de0;

@@ -8,7 +8,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 OUT_LOCAL="${OUT_LOCAL:-$ROOT/build/stage4-native-metal}"
 MAC_HOST="${MAC_HOST:-mac-builder}"  # SSH alias of an Apple Silicon Mac (or 'local' to run directly on this Mac)
-WORK_DIR="${X1E_NM_WORK:-x1e-native-metal}"
+WORK_DIR="${X1_NM_WORK:-x1-native-metal}"
 mkdir -p "$OUT_LOCAL"
 
 HELPER_FILES=(
@@ -16,8 +16,8 @@ HELPER_FILES=(
   "$ROOT/tools/stage4-native-metal/prepare-air-sources.py"
   "$ROOT/tools/stage4-native-metal/prepare-pm4-sources.py"
   "$ROOT/tools/stage4-native-metal/prepare-frontend.py"
-  "$ROOT/tools/stage4-native-metal/X1EAirDigest.hpp"
-  "$ROOT/tools/stage4-native-metal/X1ENpuOffload.hpp"
+  "$ROOT/tools/stage4-native-metal/X1AirDigest.hpp"
+  "$ROOT/tools/stage4-native-metal/X1NpuOffload.hpp"
 )
 
 run_build() {
@@ -33,7 +33,7 @@ run_build() {
 
 run_build <<'REMOTE_EOF'
 set -eu
-WORK="$HOME/${WORK_DIR:-x1e-native-metal}"
+WORK="$HOME/${WORK_DIR:-x1-native-metal}"
 export PATH="$WORK/venv/bin:/opt/homebrew/opt/bison/bin:/opt/homebrew/bin:$HOME/.cargo/bin:$PATH"
 SRC="$WORK/src"
 MESA_SRC="$WORK/mesa"
@@ -60,8 +60,8 @@ COMMON_FLAGS=(
 echo "==> [1/5] Compiling air-to-nir (arm64e, NM_AIR_HAS_MESA=1, X1-85/X1-45 enabled)..."
 python3 "$WORK/prepare-air-sources.py" "$SRC/cpp/air-to-nir/src" "$OBJ/air"
 python3 "$WORK/prepare-frontend.py" "$SRC/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm" "$OBJ/NativeAdrenoMetalV2.mm"
-cp "$WORK/X1EAirDigest.hpp" "$OBJ/air/"
-cp "$WORK/X1ENpuOffload.hpp" "$OBJ/"
+cp "$WORK/X1AirDigest.hpp" "$OBJ/air/"
+cp "$WORK/X1NpuOffload.hpp" "$OBJ/"
 compile_pids=()
 AIR_FLAGS=(
   "${COMMON_FLAGS[@]}"
@@ -174,7 +174,7 @@ cat > "$BUNDLE/Contents/Info.plist" <<'PLIST'
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleIdentifier</key><string>org.x1e.NativeAdrenoMetalV2</string>
+  <key>CFBundleIdentifier</key><string>org.x1.NativeAdrenoMetalV2</string>
   <key>CFBundleExecutable</key><string>NativeAdrenoMetalV2</string>
   <key>CFBundlePackageType</key><string>BNDL</string>
   <key>CFBundleVersion</key><string>1</string>
@@ -185,7 +185,7 @@ cat > "$BUNDLE/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-codesign --force --sign - --pagesize 4096 --identifier org.x1e.NativeAdrenoMetalV2 "$BUNDLE"
+codesign --force --sign - --pagesize 4096 --identifier org.x1.NativeAdrenoMetalV2 "$BUNDLE"
 codesign --verify --strict "$BUNDLE"
 echo "=== otool -L (verifying ZERO Vulkan/Turnip/LLVM deps) ==="
 otool -L "$EXE"

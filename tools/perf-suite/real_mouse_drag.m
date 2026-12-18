@@ -2,7 +2,7 @@
 // real_mouse_drag.m: Authentic WindowServer titlebar drag driver using CGEvent
 // (LeftMouseDown -> 120Hz LeftMouseDragged along smooth ellipse -> LeftMouseUp).
 // Exercises the exact user-interactive WindowServer compositing + HID input path,
-// paired with kernel X1EFrameTrace (AppleParavirtDisplay) for zero-observer 90Hz frame measurement.
+// paired with kernel X1FrameTrace (AppleParavirtDisplay) for zero-observer 90Hz frame measurement.
 
 #import <Cocoa/Cocoa.h>
 #import <CoreGraphics/CoreGraphics.h>

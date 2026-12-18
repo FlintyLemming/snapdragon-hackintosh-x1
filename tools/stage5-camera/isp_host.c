@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /*
- * Host run of x1e_isp.h on a saved frame: isp_host <frame.raw> <out.ppm> [exposure] [--no-wb] [--mirror]
+ * Host run of x1_isp.h on a saved frame: isp_host <frame.raw> <out.ppm> [exposure] [--no-wb] [--mirror]
  * Prints the channel means, the gray-world gains and the time per frame; writes a 1920x1080 binary PPM.
  * cc -O2 -std=c11 -Wall -Wextra -Werror -I. isp_host.c -lm -o /tmp/isp_host
  */
@@ -9,7 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include "x1e_isp.h"
+#include "x1_isp.h"
 
 enum { W = 1928, H = 1092, STRIDE = 2416, OW = 1920, OH = 1080 };
 
@@ -27,19 +27,19 @@ int main(int argc, char **argv)
     FILE *f = fopen(argv[1], "rb");
     if (!f || fread(raw, 1, sizeof(raw), f) != sizeof(raw)) { fprintf(stderr, "short frame\n"); return 1; }
     fclose(f);
-    static struct x1e_isp isp;
-    x1e_isp_init(&isp, 64);
+    static struct x1_isp isp;
+    x1_isp_init(&isp, 64);
     isp.exposure = exposure;
     float mean[3];
-    x1e_isp_means(raw, STRIDE, W, H, 64, mean);
-    if (wb) x1e_isp_gray_world(&isp, mean, 1.0f);
+    x1_isp_means(raw, STRIDE, W, H, 64, mean);
+    if (wb) x1_isp_gray_world(&isp, mean, 1.0f);
     printf("means r=%.1f g=%.1f b=%.1f  wb r=%.3f b=%.3f\n", mean[0], mean[1], mean[2], isp.wb[0], isp.wb[2]);
     static uint8_t rgb[OW * OH * 3];
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
     const int reps = 5;
     for (int i = 0; i < reps; ++i)
-        x1e_isp_process(&isp, raw, STRIDE, W, H, (W - OW) / 2, (H - OH) / 2, OW, OH, rgb, OW * 3, X1E_ISP_RGB, mirror);
+        x1_isp_process(&isp, raw, STRIDE, W, H, (W - OW) / 2, (H - OH) / 2, OW, OH, rgb, OW * 3, X1_ISP_RGB, mirror);
     clock_gettime(CLOCK_MONOTONIC, &t1);
     printf("process %.2f ms/frame\n", ((t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6) / reps);
     FILE *o = fopen(argv[2], "wb");

@@ -426,7 +426,7 @@ def build_image_cnn(root: str):
     write_mlmodelc(os.path.join(root, "img_cnn_e2e.mlmodelc"), "ImgCnnE2E", "image", [1, 3, 224, 224], "y", [1, 8], mil, bw, in_image_wh=(224, 224))
 
 if __name__ == "__main__":
-    out = sys.argv[1] if len(sys.argv) > 1 else "/tmp/x1e_coreml_models"
+    out = sys.argv[1] if len(sys.argv) > 1 else "/tmp/x1_coreml_models"
     os.makedirs(out, exist_ok=True)
     build_cnn(out)
     build_transformer(out)

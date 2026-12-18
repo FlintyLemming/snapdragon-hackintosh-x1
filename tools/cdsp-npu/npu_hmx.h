@@ -11,8 +11,8 @@
  *   - HAP_power_set type enum (1..13) & 120-byte HAP_power_request_t offsets
  *     verified against fastrpc_shell_unsigned_3 ELF.
  */
-#ifndef X1E_NPU_HMX_H
-#define X1E_NPU_HMX_H
+#ifndef X1_NPU_HMX_H
+#define X1_NPU_HMX_H
 
 #include <hexagon_types.h>
 #include <stdint.h>
@@ -20,35 +20,35 @@
 
 /* ==================== HAP_power_set ABI (0x78-byte payload) ==================== */
 
-#define X1E_HAP_PWR_SET_MIPS_BW      1u
-#define X1E_HAP_PWR_SET_HVX          2u
-#define X1E_HAP_PWR_SET_APPTYPE      3u
-#define X1E_HAP_PWR_SET_DCVS_V2      7u
-#define X1E_HAP_PWR_SET_DCVS_V2_UPD 10u
-#define X1E_HAP_PWR_SET_DCVS_V3     12u
-#define X1E_HAP_PWR_SET_HMX         13u
+#define X1_HAP_PWR_SET_MIPS_BW      1u
+#define X1_HAP_PWR_SET_HVX          2u
+#define X1_HAP_PWR_SET_APPTYPE      3u
+#define X1_HAP_PWR_SET_DCVS_V2      7u
+#define X1_HAP_PWR_SET_DCVS_V2_UPD 10u
+#define X1_HAP_PWR_SET_DCVS_V3     12u
+#define X1_HAP_PWR_SET_HMX         13u
 
-#define X1E_HAP_CLIENT_COMPUTE       4u
+#define X1_HAP_CLIENT_COMPUTE       4u
 
 /* HAP_dcvs_voltage_corner_t */
-#define X1E_HAP_VCORNER_DISABLE      0u
-#define X1E_HAP_VCORNER_SVS2         1u
-#define X1E_HAP_VCORNER_SVS          2u
-#define X1E_HAP_VCORNER_SVS_PLUS     3u
-#define X1E_HAP_VCORNER_NOM          4u
-#define X1E_HAP_VCORNER_NOM_PLUS     5u
-#define X1E_HAP_VCORNER_TURBO        6u
-#define X1E_HAP_VCORNER_TURBO_PLUS   7u
-#define X1E_HAP_VCORNER_TURBO_L2     8u
-#define X1E_HAP_VCORNER_TURBO_L3     9u
-#define X1E_HAP_VCORNER_MAX          0xFFu
+#define X1_HAP_VCORNER_DISABLE      0u
+#define X1_HAP_VCORNER_SVS2         1u
+#define X1_HAP_VCORNER_SVS          2u
+#define X1_HAP_VCORNER_SVS_PLUS     3u
+#define X1_HAP_VCORNER_NOM          4u
+#define X1_HAP_VCORNER_NOM_PLUS     5u
+#define X1_HAP_VCORNER_TURBO        6u
+#define X1_HAP_VCORNER_TURBO_PLUS   7u
+#define X1_HAP_VCORNER_TURBO_L2     8u
+#define X1_HAP_VCORNER_TURBO_L3     9u
+#define X1_HAP_VCORNER_MAX          0xFFu
 
 /* HAP_dcvs_v2_option_t */
-#define X1E_HAP_DCVS_V2_ADJUST_UP_DOWN 0x01u
-#define X1E_HAP_DCVS_V2_ADJUST_ONLY_UP 0x02u
-#define X1E_HAP_DCVS_V2_POWER_SAVER    0x04u
-#define X1E_HAP_DCVS_V2_PERFORMANCE    0x10u
-#define X1E_HAP_DCVS_V2_DUTY_CYCLE     0x20u
+#define X1_HAP_DCVS_V2_ADJUST_UP_DOWN 0x01u
+#define X1_HAP_DCVS_V2_ADJUST_ONLY_UP 0x02u
+#define X1_HAP_DCVS_V2_POWER_SAVER    0x04u
+#define X1_HAP_DCVS_V2_PERFORMANCE    0x10u
+#define X1_HAP_DCVS_V2_DUTY_CYCLE     0x20u
 
 /* Verified against fastrpc_shell_unsigned_3: total size = 0x78 (120) bytes, union at +0x08 */
 typedef struct __attribute__((packed, aligned(8))) {
@@ -92,9 +92,9 @@ typedef struct __attribute__((packed, aligned(8))) {
         } dcvs_v3;
         uint8_t raw[112];
     };
-} x1e_hap_power_req_t;
+} x1_hap_power_req_t;
 
-_Static_assert(sizeof(x1e_hap_power_req_t) == 120, "HAP_power_request_t must be 0x78 bytes");
+_Static_assert(sizeof(x1_hap_power_req_t) == 120, "HAP_power_request_t must be 0x78 bytes");
 
 /* ==================== Hexagon v73 HMX Instruction Encodings ==================== */
 /*
@@ -203,4 +203,4 @@ static inline void hmx_init_scales_1_0(void *scales_vtcm) {
     pv[1] = Q6_V_vzero();
 }
 
-#endif /* X1E_NPU_HMX_H */
+#endif /* X1_NPU_HMX_H */

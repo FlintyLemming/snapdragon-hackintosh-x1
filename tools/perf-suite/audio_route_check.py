@@ -16,7 +16,7 @@ from pathlib import Path
 
 
 def audio_status():
-    return subprocess.check_output(["sysctl", "-b", "debug.x1e_audio_status"], timeout=2).decode()
+    return subprocess.check_output(["sysctl", "-b", "debug.x1_audio_status"], timeout=2).decode()
 
 
 def dout_status():
@@ -29,7 +29,7 @@ def dout_status():
 def switch_dout(enable):
     control = 60 if enable else 61
     prefix = [] if os.geteuid() == 0 else ["sudo", "-n"]
-    subprocess.run([*prefix, "sysctl", "-w", f"debug.x1e_audio_ctrl={control}"], check=True, timeout=2,
+    subprocess.run([*prefix, "sysctl", "-w", f"debug.x1_audio_ctrl={control}"], check=True, timeout=2,
                    stdout=subprocess.DEVNULL)
     deadline = time.monotonic() + 2
     while time.monotonic() < deadline:

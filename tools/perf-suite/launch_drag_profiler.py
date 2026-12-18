@@ -6,7 +6,7 @@ Captures:
      so spikes in the 0-5s post-launch window are isolated quantitatively.
   2. Synchronized 250ms hardware telemetry: CPU 3-cluster freqs/util, GPU freq/OPP/BwIdx/BusyPct/
      Preempt/ScanoutSync/IrqTimeouts/Contig2mMiB, vm_stat pagefaults/pageins/compressions, top CPU procs.
-  3. Kernel X1EFrameTrace (submit->ready->flip) before/after counters.
+  3. Kernel X1FrameTrace (submit->ready->flip) before/after counters.
   4. WindowServer 4s 1ms call-stack sample during the launch+drag window.
 """
 import argparse, json, os, re, statistics, subprocess, sys, time
@@ -108,10 +108,10 @@ def analyze_intervals(intervals_ms, bucket_sec=1.0):
 def run_scenario(host, key, out_dir, name, launch_apps, dur=10, launch_delay=1.0, sample_ws=True):
     sdir = Path(out_dir) / name
     sdir.mkdir(parents=True, exist_ok=True)
-    remote_json = f"/tmp/x1e_drag_{name}.json"
-    remote_telem = f"/tmp/x1e_telem_{name}.log"
-    remote_ws = f"/tmp/x1e_ws_{name}.sample"
-    remote_ftrace = f"/tmp/x1e_ftrace_{name}.plist"
+    remote_json = f"/tmp/x1_drag_{name}.json"
+    remote_telem = f"/tmp/x1_telem_{name}.log"
+    remote_ws = f"/tmp/x1_ws_{name}.sample"
+    remote_ftrace = f"/tmp/x1_ftrace_{name}.plist"
 
     # Build remote script
     kill_cmds = []
@@ -142,18 +142,18 @@ sleep 0.5
 
 # Snapshot pre-run counters
 echo "=== PRE_COUNTERS ===" > "{remote_telem}"
-ioreg -lw0 -r -c NativeAdrenoGpuPublished 2>/dev/null | grep -E "X1EGpu(FreqMHz|OppIdx|BwIdx|DcvsBusyPct|DcvsChanges|Preempt|IrqTimeouts|ManifestSubmits|Contig2mMiB|PtPagesUsed|PtL2Blocks|Resets)|X1EScanoutSync" >> "{remote_telem}" || true
+ioreg -lw0 -r -c NativeAdrenoGpuPublished 2>/dev/null | grep -E "X1Gpu(FreqMHz|OppIdx|BwIdx|DcvsBusyPct|DcvsChanges|Preempt|IrqTimeouts|ManifestSubmits|Contig2mMiB|PtPagesUsed|PtL2Blocks|Resets)|X1ScanoutSync" >> "{remote_telem}" || true
 vm_stat >> "{remote_telem}"
 
 # Enable ftrace cleanly
-sudo -n sysctl -w debug.x1e_ftrace_enable=1 >/dev/null 2>&1 || true
+sudo -n sysctl -w debug.x1_ftrace_enable=1 >/dev/null 2>&1 || true
 
 # Start 250ms hardware telemetry sampler
 (
   for i in $(seq 1 {int(dur * 4 + 4)}); do
     ts=$(python3 -c 'import time; print(f"{{time.monotonic():.3f}}")')
-    cpu=$(sysctl -n debug.x1e_cpufreq_clusters 2>/dev/null || echo NA)
-    gpu=$(ioreg -lw0 -r -c NativeAdrenoGpuPublished 2>/dev/null | awk -F= '/X1EGpuFreqMHz|X1EGpuOppIdx|X1EGpuBwIdx|X1EGpuDcvsBusyPct|X1EGpuIrqTimeouts|X1EGpuPreempt|X1EScanoutSync/{{gsub(/^[ \t|"]+/,"",$1); gsub(/"/,"",$1); gsub(/^[ \t]+/,"",$2); printf "%s=%s ",$1,$2}}')
+    cpu=$(sysctl -n debug.x1_cpufreq_clusters 2>/dev/null || echo NA)
+    gpu=$(ioreg -lw0 -r -c NativeAdrenoGpuPublished 2>/dev/null | awk -F= '/X1GpuFreqMHz|X1GpuOppIdx|X1GpuBwIdx|X1GpuDcvsBusyPct|X1GpuIrqTimeouts|X1GpuPreempt|X1ScanoutSync/{{gsub(/^[ \t|"]+/,"",$1); gsub(/"/,"",$1); gsub(/^[ \t]+/,"",$2); printf "%s=%s ",$1,$2}}')
     top3=$(ps -Ao pid,pcpu,comm -r | sed -n '2,6p' | awk '{{printf "%s(%s%%) ", $3, $2}}')
     echo "T=$ts CPU=[$cpu] GPU=[$gpu] TOP=[$top3]" >> "{remote_telem}"
     sleep 0.25
@@ -184,7 +184,7 @@ if [ "{1 if sample_ws else 0}" = "1" ]; then
 fi
 
 # Run auto_safari_drag for {dur}s
-/Users/xnu/bench/auto_safari_drag --seconds {dur} --label "{name}" --out "{remote_json}" > /tmp/x1e_drag_stdout.txt 2>&1
+/Users/xnu/bench/auto_safari_drag --seconds {dur} --label "{name}" --out "{remote_json}" > /tmp/x1_drag_stdout.txt 2>&1
 DRAG_RC=$?
 
 wait "$LAUNCH_PID" 2>/dev/null || true
@@ -193,15 +193,15 @@ wait "$TELEM_PID" 2>/dev/null || true
 
 # Snapshot post-run counters + ftrace
 echo "=== POST_COUNTERS ===" >> "{remote_telem}"
-ioreg -lw0 -r -c NativeAdrenoGpuPublished 2>/dev/null | grep -E "X1EGpu(FreqMHz|OppIdx|BwIdx|DcvsBusyPct|DcvsChanges|Preempt|IrqTimeouts|ManifestSubmits|Contig2mMiB|PtPagesUsed|PtL2Blocks|Resets)|X1EScanoutSync" >> "{remote_telem}" || true
+ioreg -lw0 -r -c NativeAdrenoGpuPublished 2>/dev/null | grep -E "X1Gpu(FreqMHz|OppIdx|BwIdx|DcvsBusyPct|DcvsChanges|Preempt|IrqTimeouts|ManifestSubmits|Contig2mMiB|PtPagesUsed|PtL2Blocks|Resets)|X1ScanoutSync" >> "{remote_telem}" || true
 vm_stat >> "{remote_telem}"
-sudo -n sysctl -w debug.x1e_ftrace_publish=1 >/dev/null 2>&1 || true
+sudo -n sysctl -w debug.x1_ftrace_publish=1 >/dev/null 2>&1 || true
 sleep 0.2
-ioreg -a -r -c AppleParavirtDisplay -k X1EFrameTrace -d 1 2>/dev/null > "{remote_ftrace}" || true
-sudo -n sysctl -w debug.x1e_ftrace_enable=0 >/dev/null 2>&1 || true
+ioreg -a -r -c AppleParavirtDisplay -k X1FrameTrace -d 1 2>/dev/null > "{remote_ftrace}" || true
+sudo -n sysctl -w debug.x1_ftrace_enable=0 >/dev/null 2>&1 || true
 
 echo "DRAG_RC=$DRAG_RC"
-cat /tmp/x1e_drag_stdout.txt
+cat /tmp/x1_drag_stdout.txt
 """
     res = ssh_cmd(host, key, remote_script, timeout=int(dur + 40))
     (sdir / "runner.log").write_text(res.stdout + "\nSTDERR:\n" + res.stderr)

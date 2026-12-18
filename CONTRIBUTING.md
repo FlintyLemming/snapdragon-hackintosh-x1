@@ -52,7 +52,7 @@
 - 一个 PR 只做一件事。大改动先开 Issue 讨论。
 - 新的启动参数写进 `config/unixnu.toml` 并在 PR 里说明，默认值必须保持原有行为。
 - 能在宿主上做单元测试的逻辑（例如 `tools/stage1-kc/native-*/test_*.c*`），请补测试并用 ASan / UBSan 跑通。
-- 内核改动以补丁形式放进 `patches/xnu-x1e/`，并加入 `series`。
+- 内核改动以补丁形式放进 `patches/xnu-x1/`，并加入 `series`。
 - 改了用户可见的行为，请同步更新三种语言的文档（简体中文、繁體中文、English）。如果翻译有困难，可以在 PR 里请维护者帮忙。
 
 ## 提交 Issue

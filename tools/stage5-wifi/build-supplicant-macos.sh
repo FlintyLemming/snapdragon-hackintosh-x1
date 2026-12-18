@@ -3,7 +3,7 @@
 # 并生成 launchd 作业与安装脚本，供 make-wifi-addon.py 打进 addon（内核经 sysctl 只读提供给靶机）。
 #
 # 输入：build/ath12k/src（refs/UniXNU_Ath12kWifi 的副本，fetch-sources + prepare 已跑过；含锁定的 supplicant 源码包）。
-# 输出：build/stage5-wifi/bundle/{x1e-wpa_supplicant, org.x1e.wifi.supplicant.plist, x1e-wifi-install.sh}
+# 输出：build/stage5-wifi/bundle/{x1-wpa_supplicant, org.x1.wifi.supplicant.plist, x1-wifi-install.sh}
 #
 # 许可：wpa_supplicant 是 BSD 许可；driver_sheng / nw_control_client 等适配代码来自 UniXNU Ath12kWifi，按其原许可作为独立组件使用，
 # 不进本仓库源码。产物只在 build/ 和实验 ESP 上，不进 git。
@@ -28,23 +28,23 @@ if ! make -C "$SRC/out/wpa-src/wpa_supplicant" -j"$(nproc)" wpa_supplicant V=1 C
   grep -E "error|Error" "$OBJ/build.log" | head -30
   exit 1
 fi
-install -m 0755 "$SRC/out/wpa-src/wpa_supplicant/wpa_supplicant" "$OUT/x1e-wpa_supplicant"
+install -m 0755 "$SRC/out/wpa-src/wpa_supplicant/wpa_supplicant" "$OUT/x1-wpa_supplicant"
 # 不 strip：保留 lld 的 ad-hoc 签名（即使靶机上的 codesign 重签失败也能运行）。
-file "$OUT/x1e-wpa_supplicant" | grep -q "Mach-O 64-bit arm64 executable"
+file "$OUT/x1-wpa_supplicant" | grep -q "Mach-O 64-bit arm64 executable"
 
-cat > "$OUT/org.x1e.wifi.supplicant.plist" <<'PLIST'
+cat > "$OUT/org.x1.wifi.supplicant.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
 	<key>Label</key>
-	<string>org.x1e.wifi.supplicant</string>
+	<string>org.x1.wifi.supplicant</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>/usr/local/libexec/x1e-wpa_supplicant</string>
+		<string>/usr/local/libexec/x1-wpa_supplicant</string>
 		<string>-Dsheng</string>
 		<string>-ien0</string>
-		<string>-c/usr/local/etc/x1e-wifi/wpa_supplicant.conf</string>
+		<string>-c/usr/local/etc/x1-wifi/wpa_supplicant.conf</string>
 		<string>-s</string>
 	</array>
 	<key>RunAtLoad</key>
@@ -63,40 +63,40 @@ cat > "$OUT/org.x1e.wifi.supplicant.plist" <<'PLIST'
 </plist>
 PLIST
 
-SUP_SHA=$(sha256sum "$OUT/x1e-wpa_supplicant" | cut -d' ' -f1)
-PLIST_SHA=$(sha256sum "$OUT/org.x1e.wifi.supplicant.plist" | cut -d' ' -f1)
-cat > "$OUT/x1e-wifi-install.sh" <<EOF
+SUP_SHA=$(sha256sum "$OUT/x1-wpa_supplicant" | cut -d' ' -f1)
+PLIST_SHA=$(sha256sum "$OUT/org.x1.wifi.supplicant.plist" | cut -d' ' -f1)
+cat > "$OUT/x1-wifi-install.sh" <<EOF
 #!/bin/sh
-# X1E W5 Wi-Fi supplicant installer. Get and run it on the target (Terminal, macOS on the Yoga):
-#   sysctl -b debug.x1e_wifi_install > /tmp/x1e-wifi-install.sh && sudo sh /tmp/x1e-wifi-install.sh
-# Installs /usr/local/libexec/x1e-wpa_supplicant + /Library/LaunchDaemons/org.x1e.wifi.supplicant.plist from the
-# kernel's addon (sysctl debug.x1e_wifi_supplicant / debug.x1e_wifi_plist), checks SHA-256, starts the job.
-# Undo: sudo launchctl bootout system/org.x1e.wifi.supplicant; sudo rm /Library/LaunchDaemons/org.x1e.wifi.supplicant.plist
+# X1 W5 Wi-Fi supplicant installer. Get and run it on the target (Terminal, macOS on the Yoga):
+#   sysctl -b debug.x1_wifi_install > /tmp/x1-wifi-install.sh && sudo sh /tmp/x1-wifi-install.sh
+# Installs /usr/local/libexec/x1-wpa_supplicant + /Library/LaunchDaemons/org.x1.wifi.supplicant.plist from the
+# kernel's addon (sysctl debug.x1_wifi_supplicant / debug.x1_wifi_plist), checks SHA-256, starts the job.
+# Undo: sudo launchctl bootout system/org.x1.wifi.supplicant; sudo rm /Library/LaunchDaemons/org.x1.wifi.supplicant.plist
 set -e
 [ "\$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
-BIN=/usr/local/libexec/x1e-wpa_supplicant
-PLIST=/Library/LaunchDaemons/org.x1e.wifi.supplicant.plist
-mkdir -p /usr/local/libexec /usr/local/etc/x1e-wifi
-sysctl -b debug.x1e_wifi_supplicant > "\$BIN.new"
+BIN=/usr/local/libexec/x1-wpa_supplicant
+PLIST=/Library/LaunchDaemons/org.x1.wifi.supplicant.plist
+mkdir -p /usr/local/libexec /usr/local/etc/x1-wifi
+sysctl -b debug.x1_wifi_supplicant > "\$BIN.new"
 echo "$SUP_SHA  \$BIN.new" | shasum -a 256 -c -
-sysctl -b debug.x1e_wifi_plist > "\$PLIST.new"
+sysctl -b debug.x1_wifi_plist > "\$PLIST.new"
 echo "$PLIST_SHA  \$PLIST.new" | shasum -a 256 -c -
 chown root:wheel "\$BIN.new" "\$PLIST.new"
 chmod 755 "\$BIN.new"
 chmod 644 "\$PLIST.new"
-codesign --force --sign - --identifier org.x1e.wifi.supplicant "\$BIN.new" || echo "codesign failed; keeping the linker ad-hoc signature"
-printf '# Networks arrive from the kernel control channel (join.txt in the addon).\nap_scan=1\n' > /usr/local/etc/x1e-wifi/wpa_supplicant.conf
-chmod 600 /usr/local/etc/x1e-wifi/wpa_supplicant.conf
-launchctl bootout system/org.x1e.wifi.supplicant 2>/dev/null || true
+codesign --force --sign - --identifier org.x1.wifi.supplicant "\$BIN.new" || echo "codesign failed; keeping the linker ad-hoc signature"
+printf '# Networks arrive from the kernel control channel (join.txt in the addon).\nap_scan=1\n' > /usr/local/etc/x1-wifi/wpa_supplicant.conf
+chmod 600 /usr/local/etc/x1-wifi/wpa_supplicant.conf
+launchctl bootout system/org.x1.wifi.supplicant 2>/dev/null || true
 mv -f "\$BIN.new" "\$BIN"
 mv -f "\$PLIST.new" "\$PLIST"
 launchctl bootstrap system "\$PLIST"
 sleep 3
-launchctl print system/org.x1e.wifi.supplicant | grep -E "state|pid|runs|last exit" || true
+launchctl print system/org.x1.wifi.supplicant | grep -E "state|pid|runs|last exit" || true
 echo "installed; en0 should get an address within ~30 s:"
 sleep 20
 ipconfig getifaddr en0 || { echo "no address yet; asking for DHCP"; ipconfig set en0 DHCP; sleep 10; ipconfig getifaddr en0 || true; }
 EOF
-chmod 755 "$OUT/x1e-wifi-install.sh"
+chmod 755 "$OUT/x1-wifi-install.sh"
 ls -l "$OUT"
 echo "supplicant sha256 $SUP_SHA"

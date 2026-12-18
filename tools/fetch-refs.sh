@@ -26,8 +26,8 @@ declare -A PIN=(
   [UniXNU/UniXNU]=60f73051caf28c05c8833412d10a07d5dab2943e          # package/ for build-unixnu-efi.sh
   [UniXNU/DarwinBoot]=5243c68ec332a227fe3680cd5da6d5a0e127035c      # patches/efi/*.patch apply here, not on later main
   [lenzhang/UniXNU-xiaomipad8pro]=223b22cc92e5acff648c715b906cb41df5c450a1  # xhci-abi.py + usb-xhci ABI data, video fixtures
-  [UniXNU/NativeMetal]=f884d7ea60213e366d6b3da4d3427ac151b41ad2      # base of NativeMetal-x1e-v59.patch
-  [UniXNU/Ath12kWifi]=61c3fac122ccfdc54c4adc70eae93c545918928c       # base of Ath12kWifi-x1e-overlay.patch
+  [UniXNU/NativeMetal]=f884d7ea60213e366d6b3da4d3427ac151b41ad2      # base of NativeMetal-x1-v59.patch
+  [UniXNU/Ath12kWifi]=61c3fac122ccfdc54c4adc70eae93c545918928c       # base of Ath12kWifi-x1-overlay.patch
 )
 
 pin() {  # check out the pinned commit of $1 in $2 (a shallow clone fetches just that commit)

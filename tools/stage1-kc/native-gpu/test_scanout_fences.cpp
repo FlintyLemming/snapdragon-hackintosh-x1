@@ -1,14 +1,14 @@
-#include "X1EAdrenoPreempt.h"
-#include "X1ESurfaceFence.h"
+#include "X1AdrenoPreempt.h"
+#include "X1SurfaceFence.h"
 #include <cassert>
 #include <cstdio>
 
-using namespace x1e_gpu;
+using namespace x1_gpu;
 
 static void checkTable()
 {
     SurfaceFenceTable table;
-    X1ESurfaceFenceReply reply{};
+    X1SurfaceFenceReply reply{};
     const uint64_t desktop = 0x1000;
     const uint64_t background = 0x8000;
     table.recordSubmit(&desktop, 1, true, 1, 0);
@@ -50,7 +50,7 @@ static void checkTable()
 
 static void checkDeadlines()
 {
-    X1ESurfaceFenceReply reply{};
+    X1SurfaceFenceReply reply{};
     reply.ringFence[0] = 10;
     reply.ringFence[1] = 12;
     reply.globalFence = 12;

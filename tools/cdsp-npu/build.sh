@@ -8,16 +8,16 @@ mkdir -p "$out"
 case "$(uname -s)" in
   Linux)
     clang --target=hexagon -mv73 -mhvx -mhvx-length=128b -O2 -fPIC -shared -nostdlib -fuse-ld=lld \
-      -Wl,--hash-style=sysv -T hexagon_skel.lds -o "$out/libx1e_npu_skel.so" npu_skel.c
+      -Wl,--hash-style=sysv -T hexagon_skel.lds -o "$out/libx1_npu_skel.so" npu_skel.c
     ;;
   Darwin)
-    clang -arch arm64 -O2 -dynamiclib libcdsprpc.c ../stage1-kc/native-display/X1EFastRpcCore.c \
+    clang -arch arm64 -O2 -dynamiclib libcdsprpc.c ../stage1-kc/native-display/X1FastRpcCore.c \
       -framework CoreFoundation -framework IOKit -install_name /usr/local/lib/libcdsprpc.dylib \
       -o "$out/libcdsprpc.dylib"
-    clang -arch arm64 -O2 npud/x1e_npud.c "$out/libcdsprpc.dylib" -o "$out/x1e-npud"
-    clang++ -arch arm64 -std=c++17 -O2 -DACCELERATE_NEW_LAPACK -fobjc-arc ane_system/x1e_aned.mm \
+    clang -arch arm64 -O2 npud/x1_npud.c "$out/libcdsprpc.dylib" -o "$out/x1-npud"
+    clang++ -arch arm64 -std=c++17 -O2 -DACCELERATE_NEW_LAPACK -fobjc-arc ane_system/x1_aned.mm \
       -framework Foundation -framework IOSurface -framework IOKit -framework CoreFoundation \
-      -framework Accelerate -o "$out/x1e-aned"
+      -framework Accelerate -o "$out/x1-aned"
     ;;
   *) echo 'Use Linux for Hexagon or macOS for arm64.' >&2; exit 1 ;;
 esac

@@ -58,7 +58,7 @@ if __name__ == "__main__":
     parser.add_argument("kernel", type=Path)
     parser.add_argument("--source", type=Path)
     args = parser.parse_args()
-    if os.environ.get("X1E_MACOS_BUILD", "26C60") == "26C60":
+    if os.environ.get("X1_MACOS_BUILD", "26C60") == "26C60":
         try:
             desktop_payload(args.kernel, args.source)
         except (ValueError, OSError, KeyError) as error:

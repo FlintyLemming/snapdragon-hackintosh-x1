@@ -3,7 +3,7 @@
 # Unattended frame-pacing run on bare-metal macOS (or Mac reference):
 # - Opens a single dedicated Safari window and reuses its tab across workloads (closes the window on exit via trap).
 # - Snapshots GPU/display counters before and after via tools/lab/gpu-counters.sh.
-# - Collects kernel X1EFrameTrace (if enabled) + per-second GPU MHz & WindowServer %CPU.
+# - Collects kernel X1FrameTrace (if enabled) + per-second GPU MHz & WindowServer %CPU.
 # - Reads rAF JSON back via Safari window title (&title=json), then runs report.py.
 #
 # Usage: tools/frame-pacing/run-auto-macos.sh <label> <out_dir> [seconds=30] [workloads=idle,drag,scroll,glass,canvas] [--no-ktrace]
@@ -16,8 +16,8 @@ WORKLOADS="${4:-idle,drag,scroll,glass,canvas}"
 NO_KTRACE="${5:-}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
-KEY="${X1E_LAB_KEY:-$HOME/.ssh/id_ed25519}"
-MACOS_HOST="${X1E_MACOS_HOST:-user@yoga.local}"
+KEY="${X1_LAB_KEY:-$HOME/.ssh/id_ed25519}"
+MACOS_HOST="${X1_MACOS_HOST:-user@yoga.local}"
 SSH=(ssh -i "$KEY" -o IdentitiesOnly=yes -o ConnectTimeout=5 -o BatchMode=yes "$MACOS_HOST")
 
 case "$SECS" in (*[!0-9]*|'') echo "seconds must be a number" >&2; exit 2;; esac
@@ -25,7 +25,7 @@ case "$LABEL" in (*[!A-Za-z0-9._-]*) echo "label: letters, digits, . _ - only" >
 mkdir -p "$OUT"
 
 if [ "$NO_KTRACE" != "--no-ktrace" ] && [ -x "$ROOT/tools/lab/gpu-counters.sh" ]; then
-  X1E_MACOS_HOST="$MACOS_HOST" "$ROOT/tools/lab/gpu-counters.sh" "$OUT/counters-before.txt" || true
+  X1_MACOS_HOST="$MACOS_HOST" "$ROOT/tools/lab/gpu-counters.sh" "$OUT/counters-before.txt" || true
 fi
 
 scp -q -i "$KEY" -o IdentitiesOnly=yes "$HERE/frame-pacing.html" "$MACOS_HOST:/tmp/fp.html"
@@ -54,7 +54,7 @@ for w in "${LIST[@]}"; do
   # The page starts after 3 s and warms up for 2 s; record the kernel trace over the measured window.
   sleep 5
   if [ "$NO_KTRACE" != "--no-ktrace" ]; then
-    X1E_MACOS_HOST="$MACOS_HOST" X1E_COLLECT_FREQ_OUT="$OUT/freq-$LABEL-$w.csv" \
+    X1_MACOS_HOST="$MACOS_HOST" X1_COLLECT_FREQ_OUT="$OUT/freq-$LABEL-$w.csv" \
       "$HERE/collect-macos.sh" "$SECS" "$OUT/ktrace-$LABEL-$w.plists" || echo "[run-auto] $w: kernel trace missing" >&2
   else
     sleep "$SECS"
@@ -93,7 +93,7 @@ for w in "${LIST[@]}"; do
 done
 
 if [ "$NO_KTRACE" != "--no-ktrace" ] && [ -x "$ROOT/tools/lab/gpu-counters.sh" ]; then
-  X1E_MACOS_HOST="$MACOS_HOST" "$ROOT/tools/lab/gpu-counters.sh" "$OUT/counters-after.txt" || true
+  X1_MACOS_HOST="$MACOS_HOST" "$ROOT/tools/lab/gpu-counters.sh" "$OUT/counters-after.txt" || true
 fi
 
 if ls "$OUT"/ktrace-"$LABEL"-*.plists "$OUT"/raf-"$LABEL"-*.json >/dev/null 2>&1; then

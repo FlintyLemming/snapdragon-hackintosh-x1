@@ -1,4 +1,4 @@
-# UniXNU boot menu for the Yoga Slim 7x. Copied to <ESP>/EFI/UniXNU/unixnu.toml by tools/deploy-esp.sh.
+# UniXNU boot menu for Snapdragon X laptops. Copied to <ESP>/EFI/UniXNU/unixnu.toml by tools/deploy-esp.sh.
 version = 1
 
 [boot]
@@ -8,7 +8,7 @@ connect_all = true
 default = "macos"
 
 [ui]
-title = "Snapdragon Hackintosh - Yoga Slim 7x"
+title = "Snapdragon Hackintosh - X1"
 theme = "oc-like"
 console = "auto"
 
@@ -17,27 +17,27 @@ path = "Drivers/DarwinBoot.efi"
 connect = false
 enabled = true
 
-# Optional OV02C10 build only: append x1e-camera=3 to the chosen desktop entry to allow streaming.
-# x1e-camera-auto and x1e-camera-opts are bring-up diagnostics (default 0).
-# 26C60 CDSP diagnostics: x1e-cdsp=0, x1e-cdsp-fw selects the local firmware source.
+# Optional OV02C10 build only: append x1-camera=3 to the chosen desktop entry to allow streaming.
+# x1-camera-auto and x1-camera-opts are bring-up diagnostics (default 0).
+# 26C60 CDSP diagnostics: x1-cdsp=0, x1-cdsp-fw selects the local firmware source.
 # Full desktop: native Adreno Metal (needs NativeAdrenoMetalV2.bundle installed), 90 Hz, Wi-Fi, BT, audio, battery.
 [[entry]]
 id = "macos"
 title = "macOS 27 (90 Hz, native GPU)"
 type = "xnu"
-path = "Payloads/kc-x1e.macho"
-args = "-v vc-text=1 cpus=12 sheng-smp=1 rootauth=0 amfi_get_out_of_my_way=1 lp-sip0=2050 droidvm-display-hz=90 droidvm-timebase-hz=24000000 ca-free-wakeup=1 ca-triple-buffer=1 x1e-panic-wait=25 k27-deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/ospredictiond,/usr/libexec/dasd x1e-native-metal=1 x1e-fb-bgra=1 x1e-gpu-irq=1 x1e-gpu-dcvs=1 x1e-dpu-irq=1 x1e-dpu-flip=2 x1e-scale=1 x1e-gpu-va-gib=7 x1e-wifi-aj=0 x1e-wifi-irq=1 x1e-bt=4 x1e-bt-irq=1 x1e-bt-vsc-shim=1 x1e-bt-lemask=1 x1e-dpu-90hz=2 x1e-relbuf-info=1 x1e-surface-fence=1 x1e-gpu-preempt=3 x1e-hid-irq=2 x1e-cpufreq=3 x1e-memlat=1 x1e-batt=1 x1e-qrtr-probe=1 x1e-backlight=1 x1e-dpu-pcc=1 x1e-dpu-10bit=1 x1e-ssbs=1 x1e-touch-native=2 x1e-gpu-cboost=11 x1e-input-boost=1 x1e-gpu-2m-pages=1 x1e-ddr-bw-floor=1 x1e-gpu-slumber=0 x1e-gpu-dcvs-min=2 x1e-gpu-dcvs-swap-opp=6 x1e-gpu-bw-fix=1 x1e-gpu-llcc=1 x1e-gpu-pt-wb=1 x1e-gpu-actlr=0x303 x1e-iomfb-hwscale=1 x1e-awdl=1 x1e-bt-coex=1 x1e-awdl-dp=4 x1e-gpu-anim-opp=10"
+path = "Payloads/kc-x1.macho"
+args = "-v vc-text=1 cpus=12 sheng-smp=1 rootauth=0 amfi_get_out_of_my_way=1 lp-sip0=2050 droidvm-display-hz=90 droidvm-timebase-hz=24000000 ca-free-wakeup=1 ca-triple-buffer=1 x1-panic-wait=25 k27-deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/ospredictiond,/usr/libexec/dasd x1-native-metal=1 x1-fb-bgra=1 x1-gpu-irq=1 x1-gpu-dcvs=1 x1-dpu-irq=1 x1-dpu-flip=2 x1-scale=1 x1-gpu-va-gib=7 x1-wifi-aj=0 x1-wifi-irq=1 x1-bt=4 x1-bt-irq=1 x1-bt-vsc-shim=1 x1-bt-lemask=1 x1-dpu-90hz=2 x1-relbuf-info=1 x1-surface-fence=1 x1-gpu-preempt=3 x1-hid-irq=2 x1-cpufreq=3 x1-memlat=1 x1-batt=1 x1-qrtr-probe=1 x1-backlight=1 x1-dpu-pcc=1 x1-dpu-10bit=1 x1-ssbs=1 x1-touch-native=2 x1-gpu-cboost=11 x1-input-boost=1 x1-gpu-2m-pages=1 x1-ddr-bw-floor=1 x1-gpu-slumber=0 x1-gpu-dcvs-min=2 x1-gpu-dcvs-swap-opp=6 x1-gpu-bw-fix=1 x1-gpu-llcc=1 x1-gpu-pt-wb=1 x1-gpu-actlr=0x303 x1-iomfb-hwscale=1 x1-awdl=1 x1-bt-coex=1 x1-awdl-dp=4 x1-gpu-anim-opp=10"
 enabled = true
 
 # Native GPU + USB-C external displays (any of the three ports, up to 2560x1600 144 Hz, USB touch monitors over one cable).
-# Install x1e-dp0d and x1e-display-ready first (tools/stage1-kc/native-display/, see docs/<lang>/install.md section 8).
-# x1e-boot-wdog=300 reboots if the desktop is not healthy within 5 minutes; x1e-display-ready disarms it.
+# Install x1-dp0d and x1-display-ready first (tools/stage1-kc/native-display/, see docs/<lang>/install.md section 8).
+# x1-boot-wdog=300 reboots if the desktop is not healthy within 5 minutes; x1-display-ready disarms it.
 [[entry]]
 id = "macos-dp"
 title = "macOS 27 (90 Hz, native GPU, USB-C displays)"
 type = "xnu"
-path = "Payloads/kc-x1e.macho"
-args = "-v vc-text=1 cpus=12 sheng-smp=1 rootauth=0 amfi_get_out_of_my_way=1 lp-sip0=2050 droidvm-display-hz=90 droidvm-timebase-hz=24000000 ca-free-wakeup=1 ca-triple-buffer=1 x1e-panic-wait=25 x1e-boot-wdog=300 k27-deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/ospredictiond,/usr/libexec/dasd x1e-native-metal=1 x1e-fb-bgra=1 x1e-gpu-irq=1 x1e-gpu-dcvs=1 x1e-dpu-irq=2 x1e-ets=1 x1e-dpu-flip=2 x1e-scale=1 x1e-gpu-va-gib=7 x1e-wifi-aj=0 x1e-wifi-irq=1 x1e-bt=4 x1e-bt-irq=1 x1e-bt-vsc-shim=1 x1e-bt-lemask=1 x1e-dpu-90hz=2 x1e-relbuf-info=1 x1e-surface-fence=1 x1e-gpu-preempt=3 x1e-hid-irq=2 x1e-cpufreq=3 x1e-memlat=1 x1e-batt=1 x1e-qrtr-probe=1 x1e-backlight=1 x1e-dpu-pcc=1 x1e-dpu-10bit=1 x1e-ssbs=1 x1e-touch-native=2 x1e-gpu-cboost=11 x1e-input-boost=1 x1e-gpu-2m-pages=1 x1e-ddr-bw-floor=1 x1e-ext=2 x1e-gpu-dcvs-min=2 x1e-gpu-dcvs-swap-opp=6 x1e-gpu-bw-fix=1 x1e-gpu-llcc=1 x1e-gpu-pt-wb=1 x1e-gpu-actlr=0x303 x1e-dp-auto=3 x1e-awdl=1 x1e-bt-coex=1 x1e-awdl-dp=4 x1e-gpu-anim-opp=10 x1e-typec-pan=3"
+path = "Payloads/kc-x1.macho"
+args = "-v vc-text=1 cpus=12 sheng-smp=1 rootauth=0 amfi_get_out_of_my_way=1 lp-sip0=2050 droidvm-display-hz=90 droidvm-timebase-hz=24000000 ca-free-wakeup=1 ca-triple-buffer=1 x1-panic-wait=25 x1-boot-wdog=300 k27-deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/ospredictiond,/usr/libexec/dasd x1-native-metal=1 x1-fb-bgra=1 x1-gpu-irq=1 x1-gpu-dcvs=1 x1-dpu-irq=2 x1-ets=1 x1-dpu-flip=2 x1-scale=1 x1-gpu-va-gib=7 x1-wifi-aj=0 x1-wifi-irq=1 x1-bt=4 x1-bt-irq=1 x1-bt-vsc-shim=1 x1-bt-lemask=1 x1-dpu-90hz=2 x1-relbuf-info=1 x1-surface-fence=1 x1-gpu-preempt=3 x1-hid-irq=2 x1-cpufreq=3 x1-memlat=1 x1-batt=1 x1-qrtr-probe=1 x1-backlight=1 x1-dpu-pcc=1 x1-dpu-10bit=1 x1-ssbs=1 x1-touch-native=2 x1-gpu-cboost=11 x1-input-boost=1 x1-gpu-2m-pages=1 x1-ddr-bw-floor=1 x1-ext=2 x1-gpu-dcvs-min=2 x1-gpu-dcvs-swap-opp=6 x1-gpu-bw-fix=1 x1-gpu-llcc=1 x1-gpu-pt-wb=1 x1-gpu-actlr=0x303 x1-dp-auto=3 x1-awdl=1 x1-bt-coex=1 x1-awdl-dp=4 x1-gpu-anim-opp=10 x1-typec-pan=3"
 enabled = true
 
 # First boot / fallback: CPU-rendered Metal, 60 Hz, fewer optional drivers.
@@ -45,8 +45,8 @@ enabled = true
 id = "macos-safe"
 title = "macOS 27 (safe: CPU graphics, 60 Hz)"
 type = "xnu"
-path = "Payloads/kc-x1e.macho"
-args = "-v vc-text=1 cpus=12 sheng-smp=1 rootauth=0 amfi_get_out_of_my_way=1 lp-sip0=2050 droidvm-display-hz=60 droidvm-timebase-hz=24000000 x1e-panic-wait=25 k27-deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/ospredictiond,/usr/libexec/dasd x1e-hid-irq=2 x1e-touch-native=2 x1e-batt=1 x1e-backlight=1 x1e-cpufreq=3"
+path = "Payloads/kc-x1.macho"
+args = "-v vc-text=1 cpus=12 sheng-smp=1 rootauth=0 amfi_get_out_of_my_way=1 lp-sip0=2050 droidvm-display-hz=60 droidvm-timebase-hz=24000000 x1-panic-wait=25 k27-deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/ospredictiond,/usr/libexec/dasd x1-hid-irq=2 x1-touch-native=2 x1-batt=1 x1-backlight=1 x1-cpufreq=3"
 enabled = true
 
 [[entry]]
@@ -69,8 +69,8 @@ enabled = true
 id = "macos-x1407qa-stage1"
 title = "macOS 27 - X1407QA Stage 1 (console, 8c SMP, RO NVMe)"
 type = "xnu"
-path = "Payloads/kc-x1e.macho"
-args = "-v vc-text=1 cpus=8 sheng-smp=1 rootauth=0 amfi_get_out_of_my_way=1 lp-sip0=2050 droidvm-display-hz=60 droidvm-timebase-hz=24000000 x1e-panic-wait=25 x1e-reset-after=120 x1e-boot-wdog=180 x1e-gpu-probe=0 x1e-usb-host=0 x1e-usb-smmu=0 x1e-wifi=0 x1e-bt=0 x1e-audio=0 x1e-dpu-vsync=0 x1e-dpu-flip=0 x1e-dpu-irq=0 x1e-dpu-90hz=0 x1e-dpu-pcc=0 x1e-dpu-10bit=0 x1e-backlight=0 x1e-batt=0 x1e-qrtr-probe=0 x1e-adsp-pas=0 x1e-cpufreq=0 x1e-memlat=0 x1e-dp-auto=0 x1e-typec-pan=0 x1e-ext=0 x1e-vtpv=0 x1e-sleep=0 x1e-lid=0 x1e-cdsp=0 x1e-camera=0 x1e-hid-irq=0 x1e-touch-native=0 x1e-input-boost=0 x1e-native-metal=0"
+path = "Payloads/kc-x1.macho"
+args = "-v vc-text=1 cpus=8 sheng-smp=1 rootauth=0 amfi_get_out_of_my_way=1 lp-sip0=2050 droidvm-display-hz=60 droidvm-timebase-hz=24000000 x1-panic-wait=25 x1-reset-after=120 x1-boot-wdog=180 x1-gpu-probe=0 x1-usb-host=0 x1-usb-smmu=0 x1-wifi=0 x1-bt=0 x1-audio=0 x1-dpu-vsync=0 x1-dpu-flip=0 x1-dpu-irq=0 x1-dpu-90hz=0 x1-dpu-pcc=0 x1-dpu-10bit=0 x1-backlight=0 x1-batt=0 x1-qrtr-probe=0 x1-adsp-pas=0 x1-cpufreq=0 x1-memlat=0 x1-dp-auto=0 x1-typec-pan=0 x1-ext=0 x1-vtpv=0 x1-sleep=0 x1-lid=0 x1-cdsp=0 x1-camera=0 x1-hid-irq=0 x1-touch-native=0 x1-input-boost=0 x1-native-metal=0"
 enabled = true
 
 # ASUS Vivobook 14 X1407QA Stage 2-3 safe desktop boot:
@@ -80,8 +80,8 @@ enabled = true
 id = "macos-x1407qa-safe"
 title = "macOS 27 - X1407QA Safe (CPU graphics, 60 Hz, USB + Input)"
 type = "xnu"
-path = "Payloads/kc-x1e.macho"
-args = "-v vc-text=1 cpus=8 sheng-smp=1 rootauth=0 amfi_get_out_of_my_way=1 lp-sip0=2050 droidvm-display-hz=60 droidvm-timebase-hz=24000000 ca-free-wakeup=1 ca-triple-buffer=1 x1e-panic-wait=25 k27-deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/ospredictiond,/usr/libexec/dasd x1e-scale=1 x1e-fb-bgra=1 x1e-usb-host=1 x1e-usb-smmu=1 x1e-hid-irq=2 snap_i2c_fnkeys=1 x1e-touch-native=0 x1e-cpufreq=3 x1e-batt=1 x1e-gpu-probe=0 x1e-native-metal=0 x1e-wifi=0 x1e-bt=0 x1e-audio=0 x1e-backlight=0 x1e-sleep=0 x1e-lid=0 x1e-dpu-vsync=0 x1e-dpu-flip=0 x1e-dpu-irq=0 x1e-dpu-90hz=0 x1e-dpu-pcc=0 x1e-dpu-10bit=0 x1e-memlat=0 x1e-dp-auto=0 x1e-typec-pan=0 x1e-ext=0 x1e-vtpv=0 x1e-cdsp=0 x1e-camera=0"
+path = "Payloads/kc-x1.macho"
+args = "-v vc-text=1 cpus=8 sheng-smp=1 rootauth=0 amfi_get_out_of_my_way=1 lp-sip0=2050 droidvm-display-hz=60 droidvm-timebase-hz=24000000 ca-free-wakeup=1 ca-triple-buffer=1 x1-panic-wait=25 k27-deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/ospredictiond,/usr/libexec/dasd x1-scale=1 x1-fb-bgra=1 x1-usb-host=1 x1-usb-smmu=1 x1-hid-irq=2 snap_i2c_fnkeys=1 x1-touch-native=0 x1-cpufreq=3 x1-batt=1 x1-gpu-probe=0 x1-native-metal=0 x1-wifi=0 x1-bt=0 x1-audio=0 x1-backlight=0 x1-sleep=0 x1-lid=0 x1-dpu-vsync=0 x1-dpu-flip=0 x1-dpu-irq=0 x1-dpu-90hz=0 x1-dpu-pcc=0 x1-dpu-10bit=0 x1-memlat=0 x1-dp-auto=0 x1-typec-pan=0 x1-ext=0 x1-vtpv=0 x1-cdsp=0 x1-camera=0"
 enabled = true
 
 # ASUS Vivobook 14 X1407QA Stage 4 bring-up probe:
@@ -90,8 +90,8 @@ enabled = true
 id = "macos-x1407qa-probe"
 title = "macOS 27 - X1407QA Probe (CPU graphics, DPU SMMU + GPU probe)"
 type = "xnu"
-path = "Payloads/kc-x1e.macho"
-args = "-v vc-text=1 cpus=8 sheng-smp=1 rootauth=0 amfi_get_out_of_my_way=1 lp-sip0=2050 droidvm-display-hz=60 droidvm-timebase-hz=24000000 ca-free-wakeup=1 ca-triple-buffer=1 x1e-panic-wait=25 k27-deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/ospredictiond,/usr/libexec/dasd x1e-scale=1 x1e-fb-bgra=1 x1e-usb-host=1 x1e-usb-smmu=1 x1e-hid-irq=2 snap_i2c_fnkeys=1 x1e-touch-native=0 x1e-cpufreq=3 x1e-batt=1 x1e-gpu-probe=1 x1e-gpu-power=2 x1e-native-metal=0 x1e-dpu-vsync=1 x1e-dpu-irq=1 x1e-dpu-smmu-probe=1 x1e-dpu-flip=0 x1e-dpu-90hz=0 x1e-dpu-pcc=0 x1e-dpu-10bit=0 x1e-wifi=0 x1e-bt=0 x1e-audio=0 x1e-backlight=0 x1e-sleep=0 x1e-lid=0 x1e-memlat=0 x1e-dp-auto=0 x1e-typec-pan=0 x1e-ext=0 x1e-vtpv=0 x1e-cdsp=0 x1e-camera=0"
+path = "Payloads/kc-x1.macho"
+args = "-v vc-text=1 cpus=8 sheng-smp=1 rootauth=0 amfi_get_out_of_my_way=1 lp-sip0=2050 droidvm-display-hz=60 droidvm-timebase-hz=24000000 ca-free-wakeup=1 ca-triple-buffer=1 x1-panic-wait=25 k27-deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/ospredictiond,/usr/libexec/dasd x1-scale=1 x1-fb-bgra=1 x1-usb-host=1 x1-usb-smmu=1 x1-hid-irq=2 snap_i2c_fnkeys=1 x1-touch-native=0 x1-cpufreq=3 x1-batt=1 x1-gpu-probe=1 x1-gpu-power=2 x1-native-metal=0 x1-dpu-vsync=1 x1-dpu-irq=1 x1-dpu-smmu-probe=1 x1-dpu-flip=0 x1-dpu-90hz=0 x1-dpu-pcc=0 x1-dpu-10bit=0 x1-wifi=0 x1-bt=0 x1-audio=0 x1-backlight=0 x1-sleep=0 x1-lid=0 x1-memlat=0 x1-dp-auto=0 x1-typec-pan=0 x1-ext=0 x1-vtpv=0 x1-cdsp=0 x1-camera=0"
 enabled = true
 
 # ASUS Vivobook 14 X1407QA full native graphics:
@@ -100,8 +100,8 @@ enabled = true
 id = "macos-x1407qa"
 title = "macOS 27 - X1407QA (60 Hz, native Adreno X1-45 GPU)"
 type = "xnu"
-path = "Payloads/kc-x1e.macho"
-args = "-v vc-text=1 cpus=8 sheng-smp=1 rootauth=0 amfi_get_out_of_my_way=1 lp-sip0=2050 droidvm-display-hz=60 droidvm-timebase-hz=24000000 ca-free-wakeup=1 ca-triple-buffer=1 x1e-panic-wait=25 k27-deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/ospredictiond,/usr/libexec/dasd x1e-scale=1 x1e-iomfb-hwscale=2 x1e-native-metal=1 x1e-fb-bgra=1 x1e-gpu-probe=1 x1e-gpu-irq=1 x1e-gpu-dcvs=1 x1e-gpu-preempt=3 x1e-gpu-bw-fix=1 x1e-gpu-llcc=1 x1e-gpu-pt-wb=1 x1e-gpu-actlr=0x303 x1e-gpu-2m-pages=1 x1e-gpu-va-gib=7 x1e-gpu-anim-opp=8 x1e-gpu-dcvs-min=2 x1e-gpu-dcvs-swap-opp=6 x1e-gpu-slumber=0 x1e-ddr-bw-floor=1 x1e-dpu-vsync=1 x1e-dpu-irq=1 x1e-dpu-flip=2 x1e-dpu-ubwc=0 x1e-relbuf-info=1 x1e-surface-fence=1 x1e-hid-irq=2 snap_i2c_fnkeys=1 x1e-cpufreq=3 x1e-batt=1 x1e-dpu-90hz=0 x1e-dpu-pcc=0 x1e-dpu-10bit=0 x1e-wifi=0 x1e-bt=0 x1e-audio=0 x1e-backlight=0 x1e-sleep=0 x1e-lid=0 x1e-memlat=0 x1e-dp-auto=0 x1e-typec-pan=0 x1e-ext=0 x1e-vtpv=0 x1e-cdsp=0 x1e-camera=0"
+path = "Payloads/kc-x1.macho"
+args = "-v vc-text=1 cpus=8 sheng-smp=1 rootauth=0 amfi_get_out_of_my_way=1 lp-sip0=2050 droidvm-display-hz=60 droidvm-timebase-hz=24000000 ca-free-wakeup=1 ca-triple-buffer=1 x1-panic-wait=25 k27-deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/ospredictiond,/usr/libexec/dasd x1-scale=1 x1-iomfb-hwscale=2 x1-native-metal=1 x1-fb-bgra=1 x1-gpu-probe=1 x1-gpu-irq=1 x1-gpu-dcvs=1 x1-gpu-preempt=3 x1-gpu-bw-fix=1 x1-gpu-llcc=1 x1-gpu-pt-wb=1 x1-gpu-actlr=0x303 x1-gpu-2m-pages=1 x1-gpu-va-gib=7 x1-gpu-anim-opp=8 x1-gpu-dcvs-min=2 x1-gpu-dcvs-swap-opp=6 x1-gpu-slumber=0 x1-ddr-bw-floor=1 x1-dpu-vsync=1 x1-dpu-irq=1 x1-dpu-flip=2 x1-dpu-ubwc=0 x1-relbuf-info=1 x1-surface-fence=1 x1-hid-irq=2 snap_i2c_fnkeys=1 x1-cpufreq=3 x1-batt=1 x1-dpu-90hz=0 x1-dpu-pcc=0 x1-dpu-10bit=0 x1-wifi=0 x1-bt=0 x1-audio=0 x1-backlight=0 x1-sleep=0 x1-lid=0 x1-memlat=0 x1-dp-auto=0 x1-typec-pan=0 x1-ext=0 x1-vtpv=0 x1-cdsp=0 x1-camera=0"
 enabled = true
 
 # ASUS Vivobook 14 X1407QA Batch 1 drivers bring-up (built on proven macos-x1407qa):
@@ -110,6 +110,6 @@ enabled = true
 id = "macos-x1407qa-drivers"
 title = "macOS 27 - X1407QA Drivers Bring-up (BT + Audio + Backlight + Lid)"
 type = "xnu"
-path = "Payloads/kc-x1e.macho"
-args = "-v vc-text=1 cpus=8 sheng-smp=1 rootauth=0 amfi_get_out_of_my_way=1 lp-sip0=2050 droidvm-display-hz=60 droidvm-timebase-hz=24000000 ca-free-wakeup=1 ca-triple-buffer=1 x1e-panic-wait=25 k27-deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/ospredictiond,/usr/libexec/dasd x1e-scale=1 x1e-iomfb-hwscale=2 x1e-native-metal=1 x1e-fb-bgra=1 x1e-gpu-irq=1 x1e-gpu-dcvs=1 x1e-gpu-preempt=3 x1e-gpu-bw-fix=1 x1e-gpu-llcc=1 x1e-gpu-pt-wb=1 x1e-gpu-actlr=0x303 x1e-gpu-2m-pages=1 x1e-gpu-va-gib=7 x1e-gpu-anim-opp=8 x1e-gpu-dcvs-min=2 x1e-gpu-dcvs-swap-opp=6 x1e-gpu-slumber=0 x1e-ddr-bw-floor=1 x1e-dpu-irq=1 x1e-dpu-flip=2 x1e-dpu-ubwc=0 x1e-relbuf-info=1 x1e-surface-fence=1 x1e-hid-irq=2 snap_i2c_fnkeys=1 x1e-cpufreq=3 x1e-batt=1 x1e-backlight=1 x1e-lid=1 x1e-bt=4 x1e-bt-irq=1 x1e-bt-vsc-shim=1 x1e-bt-lemask=1 x1e-bt-coex=0 x1e-qrtr-probe=1 x1e-adsp-pas=2 x1e-audio=3 x1e-memlat=1 x1e-wifi-probe=1 x1e-wifi=0 x1e-sleep=0 x1e-cdsp=0 x1e-ext=0 x1e-vtpv=0"
+path = "Payloads/kc-x1.macho"
+args = "-v vc-text=1 cpus=8 sheng-smp=1 rootauth=0 amfi_get_out_of_my_way=1 lp-sip0=2050 droidvm-display-hz=60 droidvm-timebase-hz=24000000 ca-free-wakeup=1 ca-triple-buffer=1 x1-panic-wait=25 k27-deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/ospredictiond,/usr/libexec/dasd x1-scale=1 x1-iomfb-hwscale=2 x1-native-metal=1 x1-fb-bgra=1 x1-gpu-irq=1 x1-gpu-dcvs=1 x1-gpu-preempt=3 x1-gpu-bw-fix=1 x1-gpu-llcc=1 x1-gpu-pt-wb=1 x1-gpu-actlr=0x303 x1-gpu-2m-pages=1 x1-gpu-va-gib=7 x1-gpu-anim-opp=8 x1-gpu-dcvs-min=2 x1-gpu-dcvs-swap-opp=6 x1-gpu-slumber=0 x1-ddr-bw-floor=1 x1-dpu-irq=1 x1-dpu-flip=2 x1-dpu-ubwc=0 x1-relbuf-info=1 x1-surface-fence=1 x1-hid-irq=2 snap_i2c_fnkeys=1 x1-cpufreq=3 x1-batt=1 x1-backlight=1 x1-lid=1 x1-bt=4 x1-bt-irq=1 x1-bt-vsc-shim=1 x1-bt-lemask=1 x1-bt-coex=0 x1-qrtr-probe=1 x1-adsp-pas=2 x1-audio=3 x1-memlat=1 x1-wifi-probe=1 x1-wifi=0 x1-sleep=0 x1-cdsp=0 x1-ext=0 x1-vtpv=0"
 enabled = true

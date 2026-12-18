@@ -28,7 +28,7 @@
 | 階段 | 範圍 | 目前狀態 |
 | --- | --- | --- |
 | **階段 0** | 硬體/裝置樹盤點、關卡 2 PAC 檢查、原始 `efi=debug` 記憶體表、ESP/GPT 二進位備份 | 硬體盤點已完成 `[實測]`；移除 `arm64.nopauth` 的關卡 2 PAC 檢查、原始 `efi=debug` 記憶體表及 `nvme0n1p12`/GPT 二進位備份**待執行** `[實測]` |
-| **階段 1** | 外接 ESP 引導 UEFI → UniXNU → DarwinBoot → XNU 主控台、8 核 SMP、動態 GOP WC、唯讀 NVMe 探測 | 多機型 ADT、XNU 修補（`0003`/`0004`/`0021`/`0035`）、`build-kc-x1e.sh`、`macos-x1407qa-stage1` 與驅動 MMIO 保護已實作並通過宿主機測試 `[實測]`；實機開機待關卡 2 通過 `[推斷]` |
+| **階段 1** | 外接 ESP 引導 UEFI → UniXNU → DarwinBoot → XNU 主控台、8 核 SMP、動態 GOP WC、唯讀 NVMe 探測 | 多機型 ADT、XNU 修補（`0003`/`0004`/`0021`/`0035`）、`build-kc-x1.sh`、`macos-x1407qa-stage1` 與驅動 MMIO 保護已實作並通過宿主機測試 `[實測]`；實機開機待關卡 2 通過 `[推斷]` |
 | **階段 2–4** | 安全桌面（`macos-x1407qa-safe`）、Purwa 4× DWC3 USB xHCI、華碩 I2C-HID 鍵盤 + PixArt PTP 觸控板、雙叢集 11 檔 CPUFreq、3 控制器 TSENS、3S 電池、單 LM DPU、WCN6855 藍牙 | 驅動程式適配與 ASan/UBSan 宿主機單元測試已實作並通過 `[實測]`；實機驗證待關卡 2 與階段 1 完成 `[推斷]` |
 | **階段 5** | Adreno X1-45 Metal GPU、WCN6855 `ath11k` Wi-Fi、PMIC SPMI PWM 背光、WCD9385 + 雙揚聲器音訊 | 路線圖與上游可行性已完成分析（`[上游文件]` / `[推斷]`）；尚未進入實作 |
 
@@ -40,23 +40,23 @@
 
 | 子系統 | 華碩 Vivobook 14 X1407QA（`asus-x1407qa`） | Lenovo Yoga Slim 7x 83ED（`lenovo-83ed`） | 移植影響 |
 | --- | --- | --- | --- |
-| **SoC / DT compatible** | Snapdragon X X1-26-100 / Purwa（`qcom,x126100`、`qcom,x1p42100`，`soc_id=635`，rev 1.0）`[實測]` | Snapdragon X Elite X1E-78-100 / Hamoa（`qcom,x1e80100`）`[實測]` | 獨立板型設定 `X1E_BOARD=asus-x1407qa` `[實測]` |
+| **SoC / DT compatible** | Snapdragon X X1-26-100 / Purwa（`qcom,x126100`、`qcom,x1p42100`，`soc_id=635`，rev 1.0）`[實測]` | Snapdragon X Elite X1E-78-100 / Hamoa（`qcom,x1e80100`）`[實測]` | 獨立板型設定 `X1_BOARD=asus-x1407qa` `[實測]` |
 | **CPU 拓撲** | 8 核 Oryon，**2×4 雙叢集**（`Aff2=0..1`：MPIDR `0x0..0x300` `MIDR 0x512f0011`，`0x10000..0x10300` `MIDR 0x511f0011`），`710.4–2956.8 MHz`（11 個 SCMI OPP），PSCI v1.1 `smc`，19.2 MHz 計時器 `[實測]` | 12 核 Oryon，3×4 三叢集（`Aff2=0..2`），13 個 SCMI OPP `[實測]` | `cpus=8`，ADT 標記 4P+4E 以滿足 `sched_amp`，雙域 11 檔 CPUFreq `[實測]` |
 | **核心平台** | GICv3 `GICD 0x17000000`（64 KiB）/ `GICR 0x17080000`（3 MiB，步長 `0x40000`），TLMM `0x0F100000`（彙整中斷 INTID `240`），APPS SMMUv2 `0x15000000`，GPU SMMUv2 `0x03DA0000`，SCMI shmem `0x18B4E000`，ADSP `0x87E00000`（58 MiB），SMEM `0xFFE00000`（2 MiB）`[實測]` | 基底位址與 GICv3 配置一致 `[實測]` | 直接沿用 `[實測]` |
 | **記憶體 / 高位 DRAM** | **16 GB** LPDDR5X；高位連續 System RAM `0x880000000..0xbffffffff`（**14.0 GiB**，含 `gic-lpi-tables@8a0000000` 1 MiB 與 `0xbf8000000` 處 Linux CMA 128 MiB）`[實測]`；原始 `efi=debug` 記憶體表待擷取 `[實測]` | 32 GB LPDDR5X（`0x880000000..0x1000000000`，30 GiB 高位 DRAM）`[實測]` | ADT `dram-size=0x380000000`（最大視窗 14 GiB）；修補 `0035` 增加 16 GiB 取整 `[實測]` |
-| **內建 NVMe** | PCIe Segment 6（`pcie@1bf8000`，RP/DBI `0x70000000`，端點 CFG `0x70100000`，BAR0 `0x70300000`，`dma-coherent`），**SK hynix PC711 512 GB**（`1c5c:174a`），`nsid=1`，**512 B** 磁區 `[實測]` | PCIe Segment 6（`0x70000000`/`0x70100000`），WD SN740，512 B 磁區 `[實測]` | 與 `X1ENVMeBlock` 直接相符；新增 `-DX1E_NVME_READONLY=1` 供階段 1 零寫入探測 `[實測]` |
+| **內建 NVMe** | PCIe Segment 6（`pcie@1bf8000`，RP/DBI `0x70000000`，端點 CFG `0x70100000`，BAR0 `0x70300000`，`dma-coherent`），**SK hynix PC711 512 GB**（`1c5c:174a`），`nsid=1`，**512 B** 磁區 `[實測]` | PCIe Segment 6（`0x70000000`/`0x70100000`），WD SN740，512 B 磁區 `[實測]` | 與 `X1NVMeBlock` 直接相符；新增 `-DX1_NVME_READONLY=1` 供階段 1 零寫入探測 `[實測]` |
 | **內建 GPT 配置** | `nvme0n1p1–p11` Qualcomm 韌體（**嚴禁觸碰**）、`p12` Windows ESP（260 MiB）、`p13` MSR、`p14` Windows C 槽（BitLocker）、`p15` 復原分割區、`p16` `MYASUS`；未配置空間約 0 `[實測]` | Windows + Linux + APFS + iSC 分割區 `[實測]` | 階段 1 完全從外接 Linux ESP 開機；階段 2–3 桌面需在 Windows 內壓縮 `p14` 騰出空間 `[推斷]` |
 | **USB xHCI（DWC3）** | **僅 4 個控制器**：`0x0A200000`（SID `0x14E0`）、`0x0A400000`（`dwc3-mp`，SID `0x1400`）、`0x0A600000`（Type-C 0，SID `0x1420`）、`0x0A800000`（Type-C 1，SID `0x1460`）——**不存在 `0x0A000000`** `[實測]` | 3 個控制器：`0x0A000000`（`0x14A0`）、`0x0A600000`（`0x1420`）、`0x0A800000`（`0x1460`）`[實測]` | 必須移除 `0x0A000000`（避免匯流排異常/SError `[推斷]`），陣列長度改為動態 `kNumControllers=4` `[實測]` |
-| **顯示與背光** | MDSS `0x0AE00000` / DPU `0x0AE01000`（rev `0x90020000`），eDP `0x0AEA0000`（`port@5` / `INTF_5`），**BOE `0x0929`** `1920×1200@60 Hz`（另有 40 Hz），`300×190 mm`，sRGB LCD（單 LM `[推斷]`），行距 `7680 B`（`XRGB8888`，`iomem` 保留區 `0xE4800000–0xE69BFFFF` `[實測]`，GOP 實體位址 `[推斷]`）；**PMIC0 SPMI PWM 背光**（`spmi@c42d000/pmic@0/pwm`，致能 `pmic@3/gpio@8800` pin 4，`max=4095`）`[實測]` | `2944×1840@60/90 Hz` P3 OLED（雙 LM）+ eDP AUX DPCD 背光 `[實測]` | 動態 GOP WC（`0003`/`0021`）、單 LM DPU 自動偵測、`300×190 mm` sRGB 預設參數；SPMI PWM 後端就緒前維持 `x1e-backlight=0` `[實測]` / `[推斷]` |
+| **顯示與背光** | MDSS `0x0AE00000` / DPU `0x0AE01000`（rev `0x90020000`），eDP `0x0AEA0000`（`port@5` / `INTF_5`），**BOE `0x0929`** `1920×1200@60 Hz`（另有 40 Hz），`300×190 mm`，sRGB LCD（單 LM `[推斷]`），行距 `7680 B`（`XRGB8888`，`iomem` 保留區 `0xE4800000–0xE69BFFFF` `[實測]`，GOP 實體位址 `[推斷]`）；**PMIC0 SPMI PWM 背光**（`spmi@c42d000/pmic@0/pwm`，致能 `pmic@3/gpio@8800` pin 4，`max=4095`）`[實測]` | `2944×1840@60/90 Hz` P3 OLED（雙 LM）+ eDP AUX DPCD 背光 `[實測]` | 動態 GOP WC（`0003`/`0021`）、單 LM DPU 自動偵測、`300×190 mm` sRGB 預設參數；SPMI PWM 後端就緒前維持 `x1-backlight=0` `[實測]` / `[推斷]` |
 | **鍵盤（I2C-HID）** | GENI **I2C5**（`0x00B94000`），位址 `0x3A`，描述元 `0x01`，**華碩 `0B05:4543`**，TLMM **GPIO 67**（`0x0F143000`），RID `0x36`（按鍵+LED）/ `0x37`（多媒體）/ `0x5A`（華碩 `0xFF31` Fn）`[實測]` | GENI I2C1（`0x00B80000`），位址 `0x3A`，ITE `048D:8987`，GPIO 67，RID `0x32`/`0x33` `[實測]` | ADT 節點 + `hid-keyboard.c` 動態 RID 偵測 + `snap_i2c_fnkeys=1` `[實測]` |
-| **觸控板 / 觸控螢幕** | GENI **I2C1**（`0x00B80000`），位址 `0x15`，描述元 `0x01`，**PixArt `093A:3020`** 5 指 Windows PTP（RID `0x03` 模式 / `0x05` 選擇回報 / `0x54` 42 B 輸入，`3911×2382`，`124.2×75.6 mm`），TLMM **GPIO 3**（`0x0F103000`）；**無觸控螢幕** `[實測]` | I2C1 Synaptics `0x2C` + I2C9 Goodix `27C6:0123` 觸控螢幕 `[實測]` | 加入 ADT 節點後由動態 `hid-ptp` 解析器直接支援；維持 `x1e-touch-native=0` `[實測]` |
-| **闔蓋開關** | TLMM **GPIO 92**（低態有效）`[實測]` | TLMM GPIO 92 `[實測]` | 階段 1 與安全項透過 `x1e-lid=0` 隔離 `[實測]` |
-| **GPU** | **Adreno X1-45**（`chip_id 0x43030c00`，`a7xx_gen2`，`gmu_chipid 0x070f0000`，1.5 MiB GMEM，3 個 CCU，UBWC 4.0 HBB=16）`[實測]` / `[上游文件]`，MMIO `0x03D00000`，GMU `0x03D6A000`，12 檔 OPP `280–1400 MHz`，韌體 `gen71500_{sqe.fw,gmu.bin}` + `qcdxkmsucpurwa.mbn` `[實測]` | Adreno X1-85（`0x43050c01`，`a7xx_gen2`，`gen70500`，3 MiB GMEM，6 個 CCU）`[實測]` | 階段 1–4 維持 CPU Metal（`x1e-gpu-probe=0 x1e-native-metal=0`）；階段 5 GPU 路線見第 6.1 節 `[實測]` / `[推斷]` |
-| **Wi-Fi** | Qualcomm **WCN6855 hw2.1 / QCNFA765**（`17cb:1103`），PCIe4 `0004:01:00.0`（BAR0 `0x7C400000`，32 路 MSI，`WLAN_EN` GPIO 117），Linux 驅動程式為 **`ath11k_pci`**（非 `ath12k`）`[實測]` | WCN7850（`ath12k`）`[實測]` | 預設 `WIFI_ADDON=0`、`x1e-wifi=0`；階段 1–4 使用 USB-C 有線網路卡；`ath11k` 歸入階段 5（第 6.2 節）`[實測]` / `[上游文件]` |
-| **藍牙** | `qcom,wcn6855-bt`，GENI UART14（`0x00A98000`，`geniqup@ac0000`，SPI `806` / INTID `838`），最高 **3 Mbps**，`BT_EN` GPIO `116`，`WLAN_EN` GPIO `117`，韌體 `qca/wcnhpbtfw21.tlv` + `qca/wcnhpnv21g.b10c` `[實測]` | `qcom,wcn7850-bt`，同 UART14 / GPIO 116–117，`3.2 Mbps`，`hmtbtfw20.tlv` `[實測]` | 驅動程式已適配（`3.0 Mbaud` 與 WCN6855 韌體名稱）`[實測]`；藍牙韌體套件封裝完成前維持 `x1e-bt=0` `[推斷]` |
+| **觸控板 / 觸控螢幕** | GENI **I2C1**（`0x00B80000`），位址 `0x15`，描述元 `0x01`，**PixArt `093A:3020`** 5 指 Windows PTP（RID `0x03` 模式 / `0x05` 選擇回報 / `0x54` 42 B 輸入，`3911×2382`，`124.2×75.6 mm`），TLMM **GPIO 3**（`0x0F103000`）；**無觸控螢幕** `[實測]` | I2C1 Synaptics `0x2C` + I2C9 Goodix `27C6:0123` 觸控螢幕 `[實測]` | 加入 ADT 節點後由動態 `hid-ptp` 解析器直接支援；維持 `x1-touch-native=0` `[實測]` |
+| **闔蓋開關** | TLMM **GPIO 92**（低態有效）`[實測]` | TLMM GPIO 92 `[實測]` | 階段 1 與安全項透過 `x1-lid=0` 隔離 `[實測]` |
+| **GPU** | **Adreno X1-45**（`chip_id 0x43030c00`，`a7xx_gen2`，`gmu_chipid 0x070f0000`，1.5 MiB GMEM，3 個 CCU，UBWC 4.0 HBB=16）`[實測]` / `[上游文件]`，MMIO `0x03D00000`，GMU `0x03D6A000`，12 檔 OPP `280–1400 MHz`，韌體 `gen71500_{sqe.fw,gmu.bin}` + `qcdxkmsucpurwa.mbn` `[實測]` | Adreno X1-85（`0x43050c01`，`a7xx_gen2`，`gen70500`，3 MiB GMEM，6 個 CCU）`[實測]` | 階段 1–4 維持 CPU Metal（`x1-gpu-probe=0 x1-native-metal=0`）；階段 5 GPU 路線見第 6.1 節 `[實測]` / `[推斷]` |
+| **Wi-Fi** | Qualcomm **WCN6855 hw2.1 / QCNFA765**（`17cb:1103`），PCIe4 `0004:01:00.0`（BAR0 `0x7C400000`，32 路 MSI，`WLAN_EN` GPIO 117），Linux 驅動程式為 **`ath11k_pci`**（非 `ath12k`）`[實測]` | WCN7850（`ath12k`）`[實測]` | 預設 `WIFI_ADDON=0`、`x1-wifi=0`；階段 1–4 使用 USB-C 有線網路卡；`ath11k` 歸入階段 5（第 6.2 節）`[實測]` / `[上游文件]` |
+| **藍牙** | `qcom,wcn6855-bt`，GENI UART14（`0x00A98000`，`geniqup@ac0000`，SPI `806` / INTID `838`），最高 **3 Mbps**，`BT_EN` GPIO `116`，`WLAN_EN` GPIO `117`，韌體 `qca/wcnhpbtfw21.tlv` + `qca/wcnhpnv21g.b10c` `[實測]` | `qcom,wcn7850-bt`，同 UART14 / GPIO 116–117，`3.2 Mbps`，`hmtbtfw20.tlv` `[實測]` | 驅動程式已適配（`3.0 Mbaud` 與 WCN6855 韌體名稱）`[實測]`；藍牙韌體套件封裝完成前維持 `x1-bt=0` `[推斷]` |
 | **溫控（TSENS）** | **僅 3 個控制器**：`0x0C271000`、`0x0C272000`、`0x0C273000`（不存在 `0x0C274000`）`[實測]` | 4 個控制器（`0x0C271000–0x0C274000`）`[實測]` | 參數化為 `kNumControllers=3`，永不對應 `0x0C274000` `[實測]` |
-| **音訊** | `qcom,x1e80100-sndcard`，SoundWire RX `0x06AD0000` / TX `0x06D30000`（**WCD9385**，重設 GPIO `191`），WSA `0x06B10000`（**2× 揚聲器功放**），DP 音訊 `[實測]` | 4× WSA884x 揚聲器 `[實測]` | 階段 1–4 維持 `x1e-audio=0`；階段 5 音訊路線見第 6.4 節 `[推斷]` |
-| **電池** | 經 `pmic-glink` → ADSP 的 `qcom-battmgr`（`X321-42`，滿電 `12.54 V`，設計容量 `50.01 Wh` → **3S 鋰電池**，標稱約 11.55 V `[推斷]`，支援充電上限 `[實測]`） | 2S 鋰電池（標稱約 7.72 V）`[實測]` | `X1EBattery.h` 在 `designMv == 0` 時回退至 `11550 mV` `[實測]` |
+| **音訊** | `qcom,x1e80100-sndcard`，SoundWire RX `0x06AD0000` / TX `0x06D30000`（**WCD9385**，重設 GPIO `191`），WSA `0x06B10000`（**2× 揚聲器功放**），DP 音訊 `[實測]` | 4× WSA884x 揚聲器 `[實測]` | 階段 1–4 維持 `x1-audio=0`；階段 5 音訊路線見第 6.4 節 `[推斷]` |
+| **電池** | 經 `pmic-glink` → ADSP 的 `qcom-battmgr`（`X321-42`，滿電 `12.54 V`，設計容量 `50.01 Wh` → **3S 鋰電池**，標稱約 11.55 V `[推斷]`，支援充電上限 `[實測]`） | 2S 鋰電池（標稱約 7.72 V）`[實測]` | `X1Battery.h` 在 `designMv == 0` 時回退至 `11550 mV` `[實測]` |
 
 > [!NOTE]
 > 目標機 Linux 本機已內含簽署過的 Purwa/華碩韌體，位於 `/usr/lib/firmware/qcom/x126100/ASUSTeK/vivobook-16/`、`/usr/lib/firmware/qcom/gen71500_*`、`/usr/lib/firmware/ath11k/WCN6855/hw2.1/` 與 `/usr/lib/firmware/qca/` `[實測]`。部分發行版以 `.xz` 壓縮存放 `.mbn`/`.elf` 檔案，複製到 macOS `/private/var/firmware/` 前須先在本機解壓縮 `[實測]`。
@@ -84,7 +84,7 @@ bash tools/stage0-pac-check.sh
 journalctl -k -b --no-pager | grep -iE 'efi:|ConventionalMemory|framebuffer|simpledrm' > <backup-dir>/efi-memmap-debug.txt
 ```
 
-- **通過標準**：`/proc/cpuinfo` 在 **8 / 8 個 CPU** 上皆列出 `paca`，`AT_HWCAP` 顯示 `PACA=1`，`pacia1716` 輸出 `SIGNED: PAC active at EL0`，`autia1716` 輸出 `restored` `[實測]`。同時檢查 `efi-memmap-debug.txt` 中 `0x880000000..0xbffffffff` 內是否存在 ≥ 8.5 GiB 的單一連續 `EfiConventionalMemory` 區段（DarwinBoot 高端配置 8 GiB 視窗的必要條件 `[上游文件]`）；若最大連續區段小於 8.5 GiB，請在第 4 節建置時設定 `X1E_WINDOW_GIB=4` `[推斷]`。
+- **通過標準**：`/proc/cpuinfo` 在 **8 / 8 個 CPU** 上皆列出 `paca`，`AT_HWCAP` 顯示 `PACA=1`，`pacia1716` 輸出 `SIGNED: PAC active at EL0`，`autia1716` 輸出 `restored` `[實測]`。同時檢查 `efi-memmap-debug.txt` 中 `0x880000000..0xbffffffff` 內是否存在 ≥ 8.5 GiB 的單一連續 `EfiConventionalMemory` 區段（DarwinBoot 高端配置 8 GiB 視窗的必要條件 `[上游文件]`）；若最大連續區段小於 8.5 GiB，請在第 4 節建置時設定 `X1_WINDOW_GIB=4` `[推斷]`。
 - **失敗處置**：若移除 `arm64.nopauth` 後 Linux 停住或 panic，或 PAC 依然無法使用／觸發異常，長按電源鍵重開機回到未改動的 Linux 開機項目（仍保留 `arm64.nopauth`）。此情況下原生 EL1 `arm64e` macOS 27 在原廠 Gunyah 下**受阻** `[推斷]`。
 
 ### 3.2 ESP、GPT 與裝置樹二進位備份
@@ -119,27 +119,27 @@ efibootmgr -v > "$OUT/efibootmgr-v.txt"
 
 ### 4.1 產生本機識別並建置階段 1 KC
 
-1. 依 [install.md](install.md) 第 4.1 節與第 6 節完成共用工具鏈、DroidVM k27 核心樹、`tools/fetch-refs.sh`、`tools/build-unixnu-efi.sh`、`tools/stage1-kernel/prepare-tree.sh`、`tools/stage5-wifi/prepare-ath12k.sh`（連結 `X1EWifi` 仍需要該目錄，但 `x1e-wifi=0` 時保持停用且 `asus-x1407qa` 自動預設 `WIFI_ADDON=0` `[實測]`）以及 `tools/build-trustcache.py`。
-2. 在 `config/machine.env` 產生唯一的本機識別（切勿提交該檔案）。由於 `X1E_NVME_READONLY=1` 會略過對 APFS UUID 與磁碟寫入區間的要求 `[實測]`，階段 1 **無需**分割 `nvme0n1`，也無需執行 `detect-disk-layout.py`：
+1. 依 [install.md](install.md) 第 4.1 節與第 6 節完成共用工具鏈、DroidVM k27 核心樹、`tools/fetch-refs.sh`、`tools/build-unixnu-efi.sh`、`tools/stage1-kernel/prepare-tree.sh`、`tools/stage5-wifi/prepare-ath12k.sh`（連結 `X1Wifi` 仍需要該目錄，但 `x1-wifi=0` 時保持停用且 `asus-x1407qa` 自動預設 `WIFI_ADDON=0` `[實測]`）以及 `tools/build-trustcache.py`。
+2. 在 `config/machine.env` 產生唯一的本機識別（切勿提交該檔案）。由於 `X1_NVME_READONLY=1` 會略過對 APFS UUID 與磁碟寫入區間的要求 `[實測]`，階段 1 **無需**分割 `nvme0n1`，也無需執行 `detect-disk-layout.py`：
 
 ```bash
 cp config/machine.env.example config/machine.env
 tools/gen-identity.py
 ```
 
-3. 使用 [tools/stage1-kc/build-kc-x1e.sh](../../tools/stage1-kc/build-kc-x1e.sh) 建置階段 1 唯讀 Kernel Collection 與 ADT：
+3. 使用 [tools/stage1-kc/build-kc-x1.sh](../../tools/stage1-kc/build-kc-x1.sh) 建置階段 1 唯讀 Kernel Collection 與 ADT：
 
 ```bash
-export X1E_MACOS_BUILD=custom
-X1E_BOARD=asus-x1407qa X1E_NVME_READONLY=1 X1E_NO_I2C_HID=1 tools/stage1-kc/build-kc-x1e.sh
+export X1_MACOS_BUILD=custom
+X1_BOARD=asus-x1407qa X1_NVME_READONLY=1 X1_NO_I2C_HID=1 tools/stage1-kc/build-kc-x1.sh
 ```
 
-*（如果階段 0 `efi=debug` 顯示高位 DRAM 沒有 ≥ 8.5 GiB 的連續區段，請在指令前加上 `X1E_WINDOW_GIB=4` `[推斷]`。）*
+*（如果階段 0 `efi=debug` 顯示高位 DRAM 沒有 ≥ 8.5 GiB 的連續區段，請在指令前加上 `X1_WINDOW_GIB=4` `[推斷]`。）*
 
 各環境變數的作用 `[實測]`：
-- `X1E_BOARD=asus-x1407qa`：選用 Purwa ADT（`dram-size=0x380000000`、8 核 2×4 拓撲 4P+4E、`asus,vivobook-14-x1407qa` / `qcom,x1p42100`），向原生 kext 傳遞 `-DX1E_BOARD_ASUS_X1407QA=1`，預設 `WIFI_ADDON=0`，並產生 0 位元組 GPU 韌體樁（絕不嵌入 83ED 韌體）。
-- `X1E_NVME_READONLY=1`：以 `-DX1E_NVME_READONLY=1` 編譯 `X1ENVMeBlock`（強制 `is_write_allowed() == false`、`write_enabled_ = false`、`klog_ready_ = false`），並向 [build_x1e_adt.py](../../tools/stage1-kernel/build_x1e_adt.py) 傳入 `--stage1-readonly` 以省略 APFS root/boot UUID。
-- `X1E_NO_I2C_HID=1`：向 `build_x1e_adt.py` 傳入 `--no-i2c-hid`，不產生任何 I2C-HID 節點，使 `SnapI2CHID` 不進行任何 I2C 探測。
+- `X1_BOARD=asus-x1407qa`：選用 Purwa ADT（`dram-size=0x380000000`、8 核 2×4 拓撲 4P+4E、`asus,vivobook-14-x1407qa` / `qcom,x1p42100`），向原生 kext 傳遞 `-DX1_BOARD_ASUS_X1407QA=1`，預設 `WIFI_ADDON=0`，並產生 0 位元組 GPU 韌體樁（絕不嵌入 83ED 韌體）。
+- `X1_NVME_READONLY=1`：以 `-DX1_NVME_READONLY=1` 編譯 `X1NVMeBlock`（強制 `is_write_allowed() == false`、`write_enabled_ = false`、`klog_ready_ = false`），並向 [build_x1_adt.py](../../tools/stage1-kernel/build_x1_adt.py) 傳入 `--stage1-readonly` 以省略 APFS root/boot UUID。
+- `X1_NO_I2C_HID=1`：向 `build_x1_adt.py` 傳入 `--no-i2c-hid`，不產生任何 I2C-HID 節點，使 `SnapI2CHID` 不進行任何 I2C 探測。
 
 ### 4.2 部署到外接 Linux ESP 並設定一次性 `BootNext`
 
@@ -150,16 +150,16 @@ findmnt -o SOURCE,TARGET,FSTYPE /boot
 sudo tools/deploy-esp.sh --esp /boot
 ```
 
-`deploy-esp.sh` 會先備份既有的 `/boot/EFI/UniXNU/`，複製 `UniXNU.efi`、`DarwinBoot.efi`、`kc-x1e.macho*` 與 [config/unixnu.toml](../../config/unixnu.toml) 並逐一校驗 SHA-256，使用 `efibootmgr --create-only` 新增 `UniXNU (macOS)` 開機項目（**不修改 `BootOrder`**），最後設定一次性的 `BootNext` `[實測]`。
+`deploy-esp.sh` 會先備份既有的 `/boot/EFI/UniXNU/`，複製 `UniXNU.efi`、`DarwinBoot.efi`、`kc-x1.macho*` 與 [config/unixnu.toml](../../config/unixnu.toml) 並逐一校驗 SHA-256，使用 `efibootmgr --create-only` 新增 `UniXNU (macOS)` 開機項目（**不修改 `BootOrder`**），最後設定一次性的 `BootNext` `[實測]`。
 
 重新開機後於 UniXNU 選單選擇 **`macos-x1407qa-stage1`**（`macOS 27 - X1407QA Stage 1 (console, 8c SMP, RO NVMe)`）`[實測]`：
-- 開機參數啟用 `cpus=8 sheng-smp=1 -v vc-text=1 droidvm-display-hz=60` 及自動安全重啟網（`x1e-reset-after=120 x1e-boot-wdog=180 x1e-panic-wait=25`）`[實測]`。
-- 明確停用所有 83ED 與階段 2+ 驅動程式（`x1e-gpu-probe=0`、`x1e-usb-host=0`、`x1e-usb-smmu=0`、`x1e-wifi=0`、`x1e-bt=0`、`x1e-audio=0`、`x1e-dpu-*=0`、`x1e-backlight=0`、`x1e-batt=0`、`x1e-cpufreq=0`、`x1e-memlat=0`、`x1e-lid=0`、`x1e-hid-irq=0`、`x1e-native-metal=0` 等），確保不會探測不存在的 `0x0A000000`（USB）、`0x0C274000`（TSENS）或 I2C-HID `[實測]`。
+- 開機參數啟用 `cpus=8 sheng-smp=1 -v vc-text=1 droidvm-display-hz=60` 及自動安全重啟網（`x1-reset-after=120 x1-boot-wdog=180 x1-panic-wait=25`）`[實測]`。
+- 明確停用所有 83ED 與階段 2+ 驅動程式（`x1-gpu-probe=0`、`x1-usb-host=0`、`x1-usb-smmu=0`、`x1-wifi=0`、`x1-bt=0`、`x1-audio=0`、`x1-dpu-*=0`、`x1-backlight=0`、`x1-batt=0`、`x1-cpufreq=0`、`x1-memlat=0`、`x1-lid=0`、`x1-hid-irq=0`、`x1-native-metal=0` 等），確保不會探測不存在的 `0x0A000000`（USB）、`0x0C274000`（TSENS）或 I2C-HID `[實測]`。
 - 預期現象：DarwinBoot 橫幅 → 綠色進度條 → `1920×1200` GOP 影格緩衝區上的 XNU 詳細主控台輸出（由修補 `0003`/`0021` 動態對應 write-combine）→ 8 核 SMP 啟動 → 唯讀偵測 SK hynix PC711 NVMe → 等待根卷宗（尚無 APFS 分割區時的正常行為），並在 120 秒後自動重開機 `[推斷]`。
 
 ### 4.3 回退與還原路徑
 
-- **卡住或黑畫面**：等待 120 秒觸發 `x1e-reset-after=120`，或長按電源鍵關機。因為 `BootNext` 僅生效一次且 `BootOrder` 未修改，下次開機將直接回到原本的 Linux 或 Windows 開機項目 `[實測]`。
+- **卡住或黑畫面**：等待 120 秒觸發 `x1-reset-after=120`，或長按電源鍵關機。因為 `BootNext` 僅生效一次且 `BootOrder` 未修改，下次開機將直接回到原本的 Linux 或 Windows 開機項目 `[實測]`。
 - **清理階段 1 測試檔案**：於 Linux 中刪除 `/boot/EFI/UniXNU/`，並用 `sudo efibootmgr -b <num> -B` 僅移除 `UniXNU (macOS)` 開機項目。請勿觸碰 `nvme0n1p1–p12`。
 - **完整還原 ESP / GPT**：依 `<backup-dir>` 內的 `RESTORE.md` 執行，並在寫回任何映像檔前先以 `sha256sum -c SHA256SUMS` 驗證 `[實測]`。
 
@@ -174,19 +174,19 @@ sudo tools/deploy-esp.sh --esp /boot
 由於內建 `nvme0n1` 未配置空間約 0 `[實測]`，且上游 UniXNU / Snapdragon-Hackintosh 移植均由內建儲存裝置承載 APFS 根分割區以及 iSC 分割區尾端的 512 KiB 持久化早期日誌環 `[上游文件]`：
 
 1. 進入 Windows，若啟用了 BitLocker 先暫停保護，在「磁碟管理」中壓縮 `nvme0n1p14`（C 槽）騰出至少 100 GB 未配置空間（**嚴禁觸碰 `nvme0n1p1–p11` 與 `p12`**）。
-2. 回到 Linux，依 [install.md](install.md) 第 3 節至第 4.2 節建立相鄰的 APFS（`<apfs-part>`）與 501 MiB iSC（`<isc-part>`）分割區，在 Apple Silicon Mac 上製作含 `XnuCpuMetal.bundle` 的 macOS 27.3 系統碟並寫入這兩個分割區。*（使用 macOS 27.3 `26C62` 或 sRGB 螢幕時，建議以 `build_x1e_adt.py --display-gamut sRGB` 重新產生 ADT `[上游文件]`。）*
-3. 於 `config/machine.env` 填入 NVMe 寫入白名單與 APFS 卷宗 UUID（`X1ENVMeBlock` 會拒絕落在 `[X1E_NVME_SAFE_FIRST, X1E_NVME_SAFE_LAST]` 或 Apple APFS/iSC 分割區之外的一切寫入 `[實測]`）：
+2. 回到 Linux，依 [install.md](install.md) 第 3 節至第 4.2 節建立相鄰的 APFS（`<apfs-part>`）與 501 MiB iSC（`<isc-part>`）分割區，在 Apple Silicon Mac 上製作含 `XnuCpuMetal.bundle` 的 macOS 27.3 系統碟並寫入這兩個分割區。*（使用 macOS 27.3 `26C62` 或 sRGB 螢幕時，建議以 `build_x1_adt.py --display-gamut sRGB` 重新產生 ADT `[上游文件]`。）*
+3. 於 `config/machine.env` 填入 NVMe 寫入白名單與 APFS 卷宗 UUID（`X1NVMeBlock` 會拒絕落在 `[X1_NVME_SAFE_FIRST, X1_NVME_SAFE_LAST]` 或 Apple APFS/iSC 分割區之外的一切寫入 `[實測]`）：
 
 ```bash
 sudo tools/detect-disk-layout.py /dev/nvme0n1 --write
-# 再將 mac.conf 中的 X1E_ROOT_UUID 與 X1E_BOOT_UUID 填入 config/machine.env
+# 再將 mac.conf 中的 X1_ROOT_UUID 與 X1_BOOT_UUID 填入 config/machine.env
 ```
 
-4. 移除 `X1E_NVME_READONLY=1` 與 `X1E_NO_I2C_HID=1` 重新建置，部署至外接 Linux ESP，並於 UniXNU 選單選擇 **`macos-x1407qa-safe`**（`macOS 27 - X1407QA Safe (CPU graphics, 60 Hz, USB + Input)`）：
+4. 移除 `X1_NVME_READONLY=1` 與 `X1_NO_I2C_HID=1` 重新建置，部署至外接 Linux ESP，並於 UniXNU 選單選擇 **`macos-x1407qa-safe`**（`macOS 27 - X1407QA Safe (CPU graphics, 60 Hz, USB + Input)`）：
 
 ```bash
-export X1E_MACOS_BUILD=custom
-X1E_BOARD=asus-x1407qa tools/stage1-kc/build-kc-x1e.sh
+export X1_MACOS_BUILD=custom
+X1_BOARD=asus-x1407qa tools/stage1-kc/build-kc-x1.sh
 sudo tools/deploy-esp.sh --esp /boot
 ```
 
@@ -194,13 +194,13 @@ sudo tools/deploy-esp.sh --esp /boot
 
 | 子系統 | `asus-x1407qa` 適配實作 | 開機參數與上機要點 |
 | --- | --- | --- |
-| **Purwa USB xHCI**（`native-usb/X1EUsbXhci.cpp`） | 對應 Purwa 實測的 4 個 DWC3 控制器（`0x0A200000`/SID `0x14E0`、`0x0A400000`/`0x1400`、`0x0A600000`/`0x1420`、`0x0A800000`/`0x1460`），移除不存在的 `0x0A000000`，並將陣列長度動態化為 `kNumControllers=4`；36 位元 APPS SMMU 恆等對應涵蓋全部 16 GB RAM `[實測]`。 | `macos-x1407qa-safe` 預設啟用（`x1e-usb-host=1 x1e-usb-smmu=1`）`[實測]`。USB-C 有線網路卡可直接使用 `kc-keep-x1e.txt` 中已保留的 Apple 原生 CDC/ECM/NCM/ASIX/Realtek8153 kext `[實測]`。上機後須確認 `dwc3-mp @ 0x0A400000` 在 UEFI 移交後的供電狀態（`validHost` 會安全略過未供電控制器）`[推斷]`。 |
-| **華碩 I2C-HID 鍵盤 + PixArt PTP**（`native-input/`） | ADT 產生 `i2c-hid-kbd`（`0x00B94000`、`0x3A`、GPIO 67、`0B05:4543`）與 `i2c-hid-tpd`（`0x00B80000`、`0x15`、GPIO 3、`093A:3020`），無觸控螢幕 `[實測]`。`hid-keyboard.c` 動態識別 RID `0x36`（按鍵+LED）、`0x37`（多媒體）與 `0x5A`（華碩 `0xFF31` Fn），已以實測 196 位元組描述元通過 ASan/UBSan 宿主機測試 `[實測]`。PixArt `093A:3020` 為標準 5 指 Windows PTP，由 `hid-ptp` 動態解析 `[實測]`。 | `macos-x1407qa-safe` 預設啟用（`x1e-hid-irq=2 snap_i2c_fnkeys=1 x1e-touch-native=0`）`[實測]`。TLMM 彙整中斷（`0x0F100000`，INTID `240`）與 83ED 一致 `[實測]`。待實機驗證 `[推斷]`。 |
-| **雙叢集 11 檔 CPUFreq**（`native-display/X1ECpuFreq.h`） | 參數化為 `kNumDomains=2`、`kNumCpus=8` 與 11 檔實測 Purwa SCMI OPP（`710.4`–`2956.8 MHz`，`kBalancedKhz=2188800`，`kSoftThrottleLvl=7`）；僅查詢域 `0..1`，避開 Purwa 韌體多餘的第 3 個虛擬 SCMI 域 `[實測]` / `[推斷]`。 | `macos-x1407qa-safe` 預設啟用（`x1e-cpufreq=3`）`[實測]`。在補齊 Purwa 雙叢集 DDR/LLCC 監控表前維持 `x1e-memlat=0` `[推斷]`。 |
-| **3 控制器 TSENS**（`native-display/X1ETsens.h`） | 僅啟用 Purwa 存在的 3 個控制器（`0x0C271000–0x0C273000`），絕不對應 `0x0C274000`（已由 `test_board_purwa.cpp` 通過 ASan 驗證）`[實測]`。 | 啟用溫控降頻前，須實機核對 Purwa `tsens0..2` 的溫區通道對應 `[推斷]`。 |
-| **3S 電池與 ADSP 路徑**（`X1EBattery.h`、`X1EAdspPas.h`） | `designMv` 落於 `3000–24000 mV` 時優先採用，否則回退至 X1407QA 3S 電池標稱值 `11550 mV` `[實測]` / `[推斷]`。預設 ADSP 韌體目錄為 `/private/var/firmware/qcom/x126100/ASUSTeK/vivobook-16` `[實測]`。 | `macos-x1407qa-safe` 已啟用 `x1e-batt=1` `[實測]`。測試 `x1e-adsp-pas` 前須先複製並解壓縮本機 Purwa ADSP 韌體，並核對 `q6-adsp-dtb` 實體位址與 `*.jsn` `qmi_instance_id` `[推斷]`。 |
-| **單 LM DPU 與 1920×1200@60 LCD**（`X1EGopDisplay.cpp`、`X1EDpuPcc.h`） | eDP 位於 `port@5`（`INTF_5`），與 83ED 的 VSYNC/underrun 中斷位元一致 `[實測]`。`initDpuVsync()` 依 `VIG_1` 自動偵測單／雙 LM；單 LM 模式僅操作 `VIG_0`/`LM_0`/`DMA_0`/`DSPP_0`（flush 遮罩 `0x1`），搭配 `300×190 mm` 60 Hz sRGB 預設參數，已由 `test_board_purwa.cpp` 測試通過 `[實測]`。 | 安全項維持 GOP CPU 拷貝（`x1e-dpu-vsync=0 x1e-dpu-flip=0`）`[實測]`。進入桌面後可測試原生 DPU 翻轉（`x1e-dpu-vsync=1 x1e-dpu-flip=2`）`[推斷]`。 |
-| **WCN6855 藍牙**（`native-bt/`） | 與 83ED 相同的 UART14（`0x00A98000`，INTID `838`）與 GPIO（`BT_EN=116`、`WLAN_EN=117`）`[實測]`；驅動程式已適配 `qcom,wcn6855-bt`、`3000000` 鮑率（碼值 `0x0E`）與韌體 `wcnhpbtfw21.tlv` / `wcnhpnv21g.b%02x`（回退 `wcnhpnv21g.b10c`），已通過宿主機模擬測試 `[實測]`。 | 因 `WIFI_ADDON=0` 不產生 `.gpuaddon`，`macos-x1407qa-safe` 暫維持 `x1e-bt=0` `[實測]`。啟用 `x1e-bt=3/4` 前須先封裝 WCN6855 藍牙韌體套件，並驗證 Purwa GCC 時脈投票與 `3P3` GPIO `[推斷]`。 |
+| **Purwa USB xHCI**（`native-usb/X1UsbXhci.cpp`） | 對應 Purwa 實測的 4 個 DWC3 控制器（`0x0A200000`/SID `0x14E0`、`0x0A400000`/`0x1400`、`0x0A600000`/`0x1420`、`0x0A800000`/`0x1460`），移除不存在的 `0x0A000000`，並將陣列長度動態化為 `kNumControllers=4`；36 位元 APPS SMMU 恆等對應涵蓋全部 16 GB RAM `[實測]`。 | `macos-x1407qa-safe` 預設啟用（`x1-usb-host=1 x1-usb-smmu=1`）`[實測]`。USB-C 有線網路卡可直接使用 `kc-keep-x1.txt` 中已保留的 Apple 原生 CDC/ECM/NCM/ASIX/Realtek8153 kext `[實測]`。上機後須確認 `dwc3-mp @ 0x0A400000` 在 UEFI 移交後的供電狀態（`validHost` 會安全略過未供電控制器）`[推斷]`。 |
+| **華碩 I2C-HID 鍵盤 + PixArt PTP**（`native-input/`） | ADT 產生 `i2c-hid-kbd`（`0x00B94000`、`0x3A`、GPIO 67、`0B05:4543`）與 `i2c-hid-tpd`（`0x00B80000`、`0x15`、GPIO 3、`093A:3020`），無觸控螢幕 `[實測]`。`hid-keyboard.c` 動態識別 RID `0x36`（按鍵+LED）、`0x37`（多媒體）與 `0x5A`（華碩 `0xFF31` Fn），已以實測 196 位元組描述元通過 ASan/UBSan 宿主機測試 `[實測]`。PixArt `093A:3020` 為標準 5 指 Windows PTP，由 `hid-ptp` 動態解析 `[實測]`。 | `macos-x1407qa-safe` 預設啟用（`x1-hid-irq=2 snap_i2c_fnkeys=1 x1-touch-native=0`）`[實測]`。TLMM 彙整中斷（`0x0F100000`，INTID `240`）與 83ED 一致 `[實測]`。待實機驗證 `[推斷]`。 |
+| **雙叢集 11 檔 CPUFreq**（`native-display/X1CpuFreq.h`） | 參數化為 `kNumDomains=2`、`kNumCpus=8` 與 11 檔實測 Purwa SCMI OPP（`710.4`–`2956.8 MHz`，`kBalancedKhz=2188800`，`kSoftThrottleLvl=7`）；僅查詢域 `0..1`，避開 Purwa 韌體多餘的第 3 個虛擬 SCMI 域 `[實測]` / `[推斷]`。 | `macos-x1407qa-safe` 預設啟用（`x1-cpufreq=3`）`[實測]`。在補齊 Purwa 雙叢集 DDR/LLCC 監控表前維持 `x1-memlat=0` `[推斷]`。 |
+| **3 控制器 TSENS**（`native-display/X1Tsens.h`） | 僅啟用 Purwa 存在的 3 個控制器（`0x0C271000–0x0C273000`），絕不對應 `0x0C274000`（已由 `test_board_purwa.cpp` 通過 ASan 驗證）`[實測]`。 | 啟用溫控降頻前，須實機核對 Purwa `tsens0..2` 的溫區通道對應 `[推斷]`。 |
+| **3S 電池與 ADSP 路徑**（`X1Battery.h`、`X1AdspPas.h`） | `designMv` 落於 `3000–24000 mV` 時優先採用，否則回退至 X1407QA 3S 電池標稱值 `11550 mV` `[實測]` / `[推斷]`。預設 ADSP 韌體目錄為 `/private/var/firmware/qcom/x126100/ASUSTeK/vivobook-16` `[實測]`。 | `macos-x1407qa-safe` 已啟用 `x1-batt=1` `[實測]`。測試 `x1-adsp-pas` 前須先複製並解壓縮本機 Purwa ADSP 韌體，並核對 `q6-adsp-dtb` 實體位址與 `*.jsn` `qmi_instance_id` `[推斷]`。 |
+| **單 LM DPU 與 1920×1200@60 LCD**（`X1GopDisplay.cpp`、`X1DpuPcc.h`） | eDP 位於 `port@5`（`INTF_5`），與 83ED 的 VSYNC/underrun 中斷位元一致 `[實測]`。`initDpuVsync()` 依 `VIG_1` 自動偵測單／雙 LM；單 LM 模式僅操作 `VIG_0`/`LM_0`/`DMA_0`/`DSPP_0`（flush 遮罩 `0x1`），搭配 `300×190 mm` 60 Hz sRGB 預設參數，已由 `test_board_purwa.cpp` 測試通過 `[實測]`。 | 安全項維持 GOP CPU 拷貝（`x1-dpu-vsync=0 x1-dpu-flip=0`）`[實測]`。進入桌面後可測試原生 DPU 翻轉（`x1-dpu-vsync=1 x1-dpu-flip=2`）`[推斷]`。 |
+| **WCN6855 藍牙**（`native-bt/`） | 與 83ED 相同的 UART14（`0x00A98000`，INTID `838`）與 GPIO（`BT_EN=116`、`WLAN_EN=117`）`[實測]`；驅動程式已適配 `qcom,wcn6855-bt`、`3000000` 鮑率（碼值 `0x0E`）與韌體 `wcnhpbtfw21.tlv` / `wcnhpnv21g.b%02x`（回退 `wcnhpnv21g.b10c`），已通過宿主機模擬測試 `[實測]`。 | 因 `WIFI_ADDON=0` 不產生 `.gpuaddon`，`macos-x1407qa-safe` 暫維持 `x1-bt=0` `[實測]`。啟用 `x1-bt=3/4` 前須先封裝 WCN6855 藍牙韌體套件，並驗證 Purwa GCC 時脈投票與 `3P3` GPIO `[推斷]`。 |
 
 ---
 
@@ -217,7 +217,7 @@ sudo tools/deploy-esp.sh --esp /boot
   - 設定 `chip_id = 0x43030c00`、`gmu_chipid = 0x070f0000`、`gmu_cgc_mode = 0x00020222`，並停用 IFPC `[上游文件]`。
   - 載入本機 Purwa 韌體（`gen71500_sqe.fw`、`gen71500_gmu.bin` 與 OEM `qcdxkmsucpurwa.mbn`——目標機 Linux 本機皆已存在 `[實測]`）。
   - 補齊 Purwa speedbin（`{0,0},{294,1},{263,2},{233,3},{141,4}`）、12 檔實測 Purwa GPU OPP（`280–1400 MHz`）及 X1-45 `magic_regs`（`RB_DBG_ECO_CNTL=0x1`、`TPL1_DBG_ECO_CNTL1=0x00040724`、`SP_CHICKEN_BITS_2=0x00430800`、`RB_CCU_DBG_ECO_CNTL=0x02080000`、`enable_tp_ubwc_flag_hint=true`）`[實測]` / `[上游文件]`。
-  - 在 `X1EAdrenoService.cpp`（`gmem_bytes`）與 `X1EAdrenoCp.cpp`（`kRegUcheGmemMax`）中**將 GMEM 減半至 1.5 MiB（`0x180000` 位元組）**（X1-85 為 3 MiB）`[上游文件]`。
+  - 在 `X1AdrenoService.cpp`（`gmem_bytes`）與 `X1AdrenoCp.cpp`（`kRegUcheGmemMax`）中**將 GMEM 減半至 1.5 MiB（`0x180000` 位元組）**（X1-85 為 3 MiB）`[上游文件]`。
 - **`NativeMetal` 改動（`tools/stage4-native-metal/`）**：
   - 於白名單加入 `0x43030c00`，沿用原生 `a7xx_gen2` 延遲槽（無需 A750 nop 規避；3 SP / 折合 6 Apple 核心）`[上游文件]` / `[推斷]`。
   - **參數化 1.5 MiB GMEM（`0x180000`）與 `num_ccu = 3` 的 CCU 快取偏移**（目前硬編碼為 X1-85/A740 的 3 MiB GMEM / 6 CCU，若不調整將導致 GMEM 溢位）`[上游文件]` / `[推斷]`。
@@ -225,13 +225,13 @@ sudo tools/deploy-esp.sh --esp /boot
 ### 6.2 WCN6855 Wi-Fi（`ath11k_pci`）與 USB 有線網路卡
 
 - **上游現況**：`UniXNU/*`、`Snapintosh/*` 以及本儲存庫目前皆**無** `ath11k` / WCN6855 驅動程式；`UniXNU/Ath12kWifi` 封裝的是針對 WCN7850 的 Linux `ath12k` `[上游文件]`。
-- **階段 1–4 建議連線方案**：使用 **USB-C 有線網路卡**（`kc-keep-x1e.txt` 已包含 Apple 原生 CDC/ECM/NCM/ASIX/Realtek8153 USB 網路卡 kext `[實測]`）。
+- **階段 1–4 建議連線方案**：使用 **USB-C 有線網路卡**（`kc-keep-x1.txt` 已包含 Apple 原生 CDC/ECM/NCM/ASIX/Realtek8153 USB 網路卡 kext `[實測]`）。
 - **階段 5 原生 Wi-Fi 路線**：沿用 `Ath12kWifi` 上層 `mac80211`/`cfg80211`/`wpa_supplicant`/Apple80211 適配層（GPL 元件維持獨立建置），將底層驅動替換為 Linux `ath11k` + `ath11k_pci`，並銜接 PCIe4（`0004:01:00.0`，BAR0 `0x7C400000`，32 路 MSI）、TLMM GPIO `117`（`WLAN_EN`）以及本機 OEM 板級資料檔（`bdwlan_wcn685x_2p1_nfa765a_AS_SA_X14QA.elf`）`[實測]` / `[推斷]`。
 
 ### 6.3 PMIC SPMI PWM 背光
 
 - BOE `0x0929` LCD 背光透過 **PMIC0 SPMI LPG PWM** 控制（`spmi@c42d000/pmic@0/pwm`，週期 `416667 ns`，致能 GPIO `pmic@3/gpio@8800` pin 4，`max_brightness=4095`），而非 eDP AUX DPCD `[實測]`。
-- 階段 1–4 維持 `x1e-backlight=0`（螢幕保持 UEFI 開機時的預設亮度 `[推斷]`）。階段 5 須依據 SPMI v7 仲裁器（`0x0C400000`，修補 `0038` 已採用該暫存器模型）實作淨室 SPMI LPG PWM 後端 `[推斷]`。
+- 階段 1–4 維持 `x1-backlight=0`（螢幕保持 UEFI 開機時的預設亮度 `[推斷]`）。階段 5 須依據 SPMI v7 仲裁器（`0x0C400000`，修補 `0038` 已採用該暫存器模型）實作淨室 SPMI LPG PWM 後端 `[推斷]`。
 
 ### 6.4 WCD9385 + 雙揚聲器功放音訊
 

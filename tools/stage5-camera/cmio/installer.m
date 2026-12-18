@@ -1,14 +1,14 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /*
- * X1E Camera Extension.app: asks sysextd to activate (default) or, with "deactivate", remove the X1E CMIO camera
+ * X1 Camera Extension.app: asks sysextd to activate (default) or, with "deactivate", remove the X1 CMIO camera
  * extension inside this app, and prints sysextd's answer. Run from /Applications (sysextd's rule):
- *   "/Applications/X1E Camera Extension.app/Contents/MacOS/X1ECameraInstaller" [deactivate]
+ *   "/Applications/X1 Camera Extension.app/Contents/MacOS/X1CameraInstaller" [deactivate]
  * Same request flow as the C5 probe (../sysext-probe/probe.m).
  */
 #import <Foundation/Foundation.h>
 #import <SystemExtensions/SystemExtensions.h>
 
-static NSString *const kExt = @"com.x1e.camera.sysext.Extension";
+static NSString *const kExt = @"com.x1.camera.sysext.Extension";
 
 @interface Delegate : NSObject <OSSystemExtensionRequestDelegate>
 @end

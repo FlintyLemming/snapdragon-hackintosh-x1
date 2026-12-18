@@ -4,15 +4,15 @@ ui_smoothness_6layer.py — 六层联合 UI 流畅度诊断与“拖动帧时间
 
 严格遵守无凭据落盘原则：
 - 仅使用 SSH 公钥认证；
-- 靶机 sudo 密码仅从环境变量 X1E_SUDO_PASS 读取并通过 stdin 管道传递，绝不写入脚本、命令行参数、日志或报告。
+- 靶机 sudo 密码仅从环境变量 X1_SUDO_PASS 读取并通过 stdin 管道传递，绝不写入脚本、命令行参数、日志或报告。
 
 测量覆盖六个层面：
-  L1 合成路径与 WindowServer 优先级（X1EGpuPreempt r0/r1/trig/comp/lastUs, WindowServer PRI）
-  L2 命令提交流水线与“交换早于 GPU 完成”竞态（X1EFrameTrace submit/program/ready/present/gpuWaitUs, X1EScanoutSync）
+  L1 合成路径与 WindowServer 优先级（X1GpuPreempt r0/r1/trig/comp/lastUs, WindowServer PRI）
+  L2 命令提交流水线与“交换早于 GPU 完成”竞态（X1FrameTrace submit/program/ready/present/gpuWaitUs, X1ScanoutSync）
   L3 CPU 侧资源争抢（200ms 采样 3 簇频率/利用率 + launchservicesd/syspolicyd/kernel_task/Maps/WS CPU% + WS 1ms 调用栈）
-  L4 Adreno 命令提交序列化等待与锁争用（X1EGpuIrqTimeouts/IrqFence/Submits + WS 栈内同步提交/IOKit 热点）
-  L5 内存带宽与页大小/TLB 压力（X1EGpuTlb vaCalls/all/syncPolls/maxPoll, PtL2Blocks, vm_stat faults/pageins）
-  L6 GPU DVFS 与实时性（每帧 X1EFrameTrace gpuMHz 分布, DcvsChanges/WakeBoosts/FailedVotes, DpuIrqLatMaxUs/Underrun）
+  L4 Adreno 命令提交序列化等待与锁争用（X1GpuIrqTimeouts/IrqFence/Submits + WS 栈内同步提交/IOKit 热点）
+  L5 内存带宽与页大小/TLB 压力（X1GpuTlb vaCalls/all/syncPolls/maxPoll, PtL2Blocks, vm_stat faults/pageins）
+  L6 GPU DVFS 与实时性（每帧 X1FrameTrace gpuMHz 分布, DcvsChanges/WakeBoosts/FailedVotes, DpuIrqLatMaxUs/Underrun）
 """
 import argparse
 import base64
@@ -64,7 +64,7 @@ def scp_from(host, key, remote_path, local_path):
 
 
 def parse_ftrace_plist(plist_path):
-    """Decode X1EFrameTrace v2 binary blob from ioreg -a plist."""
+    """Decode X1FrameTrace v2 binary blob from ioreg -a plist."""
     raw = Path(plist_path).read_bytes()
     if not raw.strip():
         return None
@@ -72,8 +72,8 @@ def parse_ftrace_plist(plist_path):
 
     def find_blob(node):
         if isinstance(node, dict):
-            if "X1EFrameTrace" in node and isinstance(node["X1EFrameTrace"], (bytes, bytearray)):
-                return bytes(node["X1EFrameTrace"])
+            if "X1FrameTrace" in node and isinstance(node["X1FrameTrace"], (bytes, bytearray)):
+                return bytes(node["X1FrameTrace"])
             for v in node.values():
                 r = find_blob(v)
                 if r:
@@ -279,7 +279,7 @@ def analyze_ftrace(ft, window_start_ns=None, window_end_ns=None):
 def parse_kv_counters(text):
     out = {}
     for line in text.splitlines():
-        m = re.search(r'"(X1E\w+)"\s*=\s*(.+)$', line)
+        m = re.search(r'"(X1\w+)"\s*=\s*(.+)$', line)
         if m:
             k, v = m.group(1), m.group(2).strip().strip('"')
             if v.isdigit():
@@ -287,7 +287,7 @@ def parse_kv_counters(text):
             else:
                 out[k] = v
     # Parse nested key=val strings
-    for sk in ("X1EGpuPreempt", "X1EGpuTlb", "X1EScanoutSync"):
+    for sk in ("X1GpuPreempt", "X1GpuTlb", "X1ScanoutSync"):
         if sk in out and isinstance(out[sk], str):
             for km in re.finditer(r'(\w+)=(\d+)', out[sk]):
                 out[f"{sk}.{km.group(1)}"] = int(km.group(2))
@@ -352,7 +352,7 @@ def parse_ws_sample(sample_path):
 def run_scenario(host, key, sudo_pass, out_dir, name, launch_apps, dur=6.0, launch_offset=0.5, drag_target="Safari", sample_ws=True, no_telem=False, drag_bin="/Users/xnu/bench/real_mouse_drag", drag_hz=120):
     sdir = Path(out_dir) / name
     sdir.mkdir(parents=True, exist_ok=True)
-    r_prefix = f"/tmp/x1e_6l_{name}"
+    r_prefix = f"/tmp/x1_6l_{name}"
     r_pre = f"{r_prefix}_pre.txt"
     r_post = f"{r_prefix}_post.txt"
     r_telem = f"{r_prefix}_telem.log"
@@ -399,13 +399,13 @@ MB_PRE=${{MB_PRE:-DEAD}}
 # Pre counters (L1/L2/L4/L5/L6)
 {{
   echo "=== MENUBAR_PRE=$MB_PRE ==="
-  ioreg -lw0 -r -c NativeAdrenoGpuPublished 2>/dev/null | grep -E "X1EGpu|X1EScanoutSync" || true
-  ioreg -lw0 -r -c AppleParavirtDisplay 2>/dev/null | grep -E "X1EDpuIrqLatMaxUs|X1EDpuUnderrunCount|X1EDpuFlip" || true
+  ioreg -lw0 -r -c NativeAdrenoGpuPublished 2>/dev/null | grep -E "X1Gpu|X1ScanoutSync" || true
+  ioreg -lw0 -r -c AppleParavirtDisplay 2>/dev/null | grep -E "X1DpuIrqLatMaxUs|X1DpuUnderrunCount|X1DpuFlip" || true
   vm_stat
 }} > "{r_pre}"
 
-# Enable kernel X1EFrameTrace (zero-observer 90Hz hardware flip timing)
-sudo_cmd sysctl -w debug.x1e_ftrace_enable=1 >/dev/null 2>&1 || true
+# Enable kernel X1FrameTrace (zero-observer 90Hz hardware flip timing)
+sudo_cmd sysctl -w debug.x1_ftrace_enable=1 >/dev/null 2>&1 || true
 sleep 0.05
 
 # Record drag start uptime_ns
@@ -418,7 +418,7 @@ if [ "{1 if not no_telem else 0}" = "1" ]; then
   i=0
   while true; do
     i=$((i + 1))
-    cpu=$(sysctl -n debug.x1e_cpufreq_clusters 2>/dev/null || echo NA)
+    cpu=$(sysctl -n debug.x1_cpufreq_clusters 2>/dev/null || echo NA)
     procs=$(ps -Ao pid,pcpu,comm -r | awk 'NR>1 && (NR<=7 || $3 ~ /WindowServer|kernel_task|launchservicesd|syspolicyd|Maps|Photos|Safari|WebKit|MenuBarAgent/) {{printf "%s(%s%%) ", $3, $2}}')
     echo "TICK=$i CPU=[$cpu] PROCS=[$procs]" >> "{r_telem}"
     sleep 0.25
@@ -452,8 +452,8 @@ DRAG_RC=$?
 T_END_NS=$(python3 -c 'import time; print(time.clock_gettime_ns(time.CLOCK_UPTIME_RAW))')
 
 # Immediately freeze/publish ftrace BEFORE waiting on anything so 512-entry ring covers 100% of drag window!
-sudo_cmd sysctl -w debug.x1e_ftrace_publish=1 >/dev/null 2>&1 || true
-sudo_cmd sysctl -w debug.x1e_ftrace_enable=0 >/dev/null 2>&1 || true
+sudo_cmd sysctl -w debug.x1_ftrace_publish=1 >/dev/null 2>&1 || true
+sudo_cmd sysctl -w debug.x1_ftrace_enable=0 >/dev/null 2>&1 || true
 
 [ -n "$TELEM_PID" ] && kill "$TELEM_PID" 2>/dev/null || true
 wait "$LAUNCH_PID" 2>/dev/null || true
@@ -461,18 +461,18 @@ wait "$LAUNCH_PID" 2>/dev/null || true
 [ -n "$WS_PID_S" ] && wait "$WS_PID_S" 2>/dev/null || true
 
 sleep 0.10
-ioreg -a -r -c AppleParavirtDisplay -k X1EFrameTrace -d 1 2>/dev/null > "{r_ft}" || true
+ioreg -a -r -c AppleParavirtDisplay -k X1FrameTrace -d 1 2>/dev/null > "{r_ft}" || true
 
 MB_POST=$(pgrep -x MenuBarAgent | head -n1)
 MB_POST=${{MB_POST:-DEAD}}
 {{
   echo "=== MENUBAR_POST=$MB_POST ==="
-  ioreg -lw0 -r -c NativeAdrenoGpuPublished 2>/dev/null | grep -E "X1EGpu|X1EScanoutSync" || true
-  ioreg -lw0 -r -c AppleParavirtDisplay 2>/dev/null | grep -E "X1EDpuIrqLatMaxUs|X1EDpuUnderrunCount|X1EDpuFlip" || true
+  ioreg -lw0 -r -c NativeAdrenoGpuPublished 2>/dev/null | grep -E "X1Gpu|X1ScanoutSync" || true
+  ioreg -lw0 -r -c AppleParavirtDisplay 2>/dev/null | grep -E "X1DpuIrqLatMaxUs|X1DpuUnderrunCount|X1DpuFlip" || true
   vm_stat
 }} > "{r_post}"
 
-sudo_cmd dmesg 2>/dev/null | grep -E "x1e-gpu|WaitFence|TIMEOUT|CB0_FSR|Preempt|MenuBar" | tail -n 30 > "{r_dmesg}" || true
+sudo_cmd dmesg 2>/dev/null | grep -E "x1-gpu|WaitFence|TIMEOUT|CB0_FSR|Preempt|MenuBar" | tail -n 30 > "{r_dmesg}" || true
 
 echo "DRAG_RC=$DRAG_RC T_START_NS=$T_START_NS T_END_NS=$T_END_NS MB_PRE=$MB_PRE MB_POST=$MB_POST"
 cat "{r_drag}"
@@ -536,20 +536,20 @@ cat "{r_drag}"
         "menubar_pid": f"{mb_pre}->{mb_post}",
         "ftrace": ft_summary,
         "layer1_preempt_delta": {
-            "r0_submits": delta.get("X1EGpuPreempt.r0", 0),
-            "r1_submits": delta.get("X1EGpuPreempt.r1", 0),
-            "preempt_trig": delta.get("X1EGpuPreempt.trig", 0),
-            "preempt_comp": delta.get("X1EGpuPreempt.comp", 0),
-            "preempt_nudge": delta.get("X1EGpuPreempt.nudge", 0),
-            "preempt_tmo": delta.get("X1EGpuPreempt.tmo", 0),
-            "last_switch_us": post_kv.get("X1EGpuPreempt.lastUs", 0),
+            "r0_submits": delta.get("X1GpuPreempt.r0", 0),
+            "r1_submits": delta.get("X1GpuPreempt.r1", 0),
+            "preempt_trig": delta.get("X1GpuPreempt.trig", 0),
+            "preempt_comp": delta.get("X1GpuPreempt.comp", 0),
+            "preempt_nudge": delta.get("X1GpuPreempt.nudge", 0),
+            "preempt_tmo": delta.get("X1GpuPreempt.tmo", 0),
+            "last_switch_us": post_kv.get("X1GpuPreempt.lastUs", 0),
         },
         "layer2_scanout_delta": {
-            "flips": delta.get("X1EScanoutSync.flips", 0),
-            "known": delta.get("X1EScanoutSync.known", 0),
-            "latches": delta.get("X1EScanoutSync.latches", 0),
-            "newW": delta.get("X1EScanoutSync.newW", 0),
-            "oldW": delta.get("X1EScanoutSync.oldW", 0),
+            "flips": delta.get("X1ScanoutSync.flips", 0),
+            "known": delta.get("X1ScanoutSync.known", 0),
+            "latches": delta.get("X1ScanoutSync.latches", 0),
+            "newW": delta.get("X1ScanoutSync.newW", 0),
+            "oldW": delta.get("X1ScanoutSync.oldW", 0),
         },
         "layer3_cpu_peaks_pct": dict(sorted(telem_peaks.items(), key=lambda kv: -kv[1])[:12]),
         "layer3_ws_cpu": {
@@ -557,31 +557,31 @@ cat "{r_drag}"
             "max_pct": round(max(ws_cpus), 1) if ws_cpus else 0.0,
         },
         "layer4_gpu_sync_delta": {
-            "manifest_submits": delta.get("X1EGpuManifestSubmits", 0),
-            "irq_fence": delta.get("X1EGpuIrqFence", 0),
-            "irq_wakes": delta.get("X1EGpuIrqWakes", 0),
-            "irq_timeouts": delta.get("X1EGpuIrqTimeouts", 0),
-            "resets": delta.get("X1EGpuResets", 0),
+            "manifest_submits": delta.get("X1GpuManifestSubmits", 0),
+            "irq_fence": delta.get("X1GpuIrqFence", 0),
+            "irq_wakes": delta.get("X1GpuIrqWakes", 0),
+            "irq_timeouts": delta.get("X1GpuIrqTimeouts", 0),
+            "resets": delta.get("X1GpuResets", 0),
         },
         "layer5_mem_tlb_delta": {
-            "tlb_va_calls": delta.get("X1EGpuTlb.vaCalls", 0),
-            "tlb_va_pages": delta.get("X1EGpuTlb.vaPages", 0),
-            "tlb_all_flushes": delta.get("X1EGpuTlb.all", 0),
-            "tlb_sync_polls": delta.get("X1EGpuTlb.syncPolls", 0),
-            "tlb_max_poll": post_kv.get("X1EGpuTlb.maxPoll", 0),
-            "pt_pages_used_post": post_kv.get("X1EGpuPtPagesUsed", 0),
-            "pt_l2_blocks_post": post_kv.get("X1EGpuPtL2Blocks", 0),
-            "contig_2m_mib_post": post_kv.get("X1EGpuContig2mMiB", 0),
+            "tlb_va_calls": delta.get("X1GpuTlb.vaCalls", 0),
+            "tlb_va_pages": delta.get("X1GpuTlb.vaPages", 0),
+            "tlb_all_flushes": delta.get("X1GpuTlb.all", 0),
+            "tlb_sync_polls": delta.get("X1GpuTlb.syncPolls", 0),
+            "tlb_max_poll": post_kv.get("X1GpuTlb.maxPoll", 0),
+            "pt_pages_used_post": post_kv.get("X1GpuPtPagesUsed", 0),
+            "pt_l2_blocks_post": post_kv.get("X1GpuPtL2Blocks", 0),
+            "contig_2m_mib_post": post_kv.get("X1GpuContig2mMiB", 0),
             "vm_translation_faults": delta.get("vm.Translation faults", 0),
             "vm_pageins": delta.get("vm.Pageins", 0),
             "vm_compressions": delta.get("vm.Compressions", 0),
         },
         "layer6_dvfs_dpu_delta": {
-            "dcvs_changes": delta.get("X1EGpuDcvsChanges", 0),
-            "dcvs_wake_boosts": delta.get("X1EGpuDcvsWakeBoosts", 0),
-            "dcvs_failed_votes": delta.get("X1EGpuDcvsFailedVotes", 0),
-            "dpu_irq_lat_max_us": post_kv.get("X1EDpuIrqLatMaxUs", 0),
-            "dpu_underruns": delta.get("X1EDpuUnderrunCount", 0),
+            "dcvs_changes": delta.get("X1GpuDcvsChanges", 0),
+            "dcvs_wake_boosts": delta.get("X1GpuDcvsWakeBoosts", 0),
+            "dcvs_failed_votes": delta.get("X1GpuDcvsFailedVotes", 0),
+            "dpu_irq_lat_max_us": post_kv.get("X1DpuIrqLatMaxUs", 0),
+            "dpu_underruns": delta.get("X1DpuUnderrunCount", 0),
         },
         "ws_sample": ws_summary,
     }
@@ -644,9 +644,9 @@ def main():
     ap.add_argument("--drag-hz", type=int, default=120)
     args = ap.parse_args()
 
-    sudo_pass = os.environ.get("X1E_SUDO_PASS", "")
+    sudo_pass = os.environ.get("X1_SUDO_PASS", "")
     if not sudo_pass:
-        print("ERROR: X1E_SUDO_PASS environment variable must be set (never hardcode credentials)", file=sys.stderr)
+        print("ERROR: X1_SUDO_PASS environment variable must be set (never hardcode credentials)", file=sys.stderr)
         sys.exit(2)
 
     scen_map = {

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build clean-room EL0 binaries (/sbin/launchd and /probe.bin), ad-hoc sign them with 4K-page
-SHA-256 CodeDirectory, bundle their CDHashes + static macOS trustcache into kc-x1e.macho.trustcache,
-and pack the N4KROOT RAMDisk image build/efi/ramdisk-x1e.img.
+SHA-256 CodeDirectory, bundle their CDHashes + static macOS trustcache into kc-x1.macho.trustcache,
+and pack the N4KROOT RAMDisk image build/efi/ramdisk-x1.img.
 """
 import hashlib
 import os
@@ -13,7 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 DVM = Path(os.environ.get("DVM_DIR", str(Path.home() / "Documents/Github/xnulinux-dvm")))
 USERSPACE_DIR = Path(__file__).resolve().parent / "userspace"
-WORK_DIR = ROOT / "build/xnu-x1e/userspace"
+WORK_DIR = ROOT / "build/xnu-x1/userspace"
 OUT_EFI = ROOT / "build/efi"
 
 CLANG = Path("/usr/bin/clang")
@@ -237,13 +237,13 @@ def compile_and_link_el0(name: str, src_file: Path, ident: str) -> tuple[Path, b
 def build_trustcache_bundle(extra_cdhashes: list[bytes], out_path: Path):
     """Build DarwinBoot .trustcache bundle containing our EL0 binaries' CDHashes module + macOS static module."""
     unique_sorted = sorted(set(extra_cdhashes))
-    mod_uuid = uuid.uuid5(uuid.NAMESPACE_URL, "x1e-stage1-userspace:" + "".join(h.hex() for h in unique_sorted))
+    mod_uuid = uuid.uuid5(uuid.NAMESPACE_URL, "x1-stage1-userspace:" + "".join(h.hex() for h in unique_sorted))
     # TrustCache v2 module: u32 version(2), 16B uuid, u32 count, count * (20B hash + u8 hash_type(2) + u8 flags(0) + u16 pad(0))
-    x1e_mod = struct.pack("<I16sI", 2, mod_uuid.bytes, len(unique_sorted)) + b"".join(
+    x1_mod = struct.pack("<I16sI", 2, mod_uuid.bytes, len(unique_sorted)) + b"".join(
         h + struct.pack("<BBH", CS_HASHTYPE_SHA256, 0, 0) for h in unique_sorted
     )
 
-    modules = [x1e_mod]
+    modules = [x1_mod]
     if MAC_TRUSTCACHE.is_file():
         mac_mod = MAC_TRUSTCACHE.read_bytes()
         ver, = struct.unpack_from("<I", mac_mod, 0)
@@ -300,10 +300,10 @@ def build_n4kroot_ramdisk(launchd_path: Path, probe_path: Path, out_path: Path):
 
 
 def main():
-    launchd_bin, h1 = compile_and_link_el0("x1e_launchd", USERSPACE_DIR / "x1e_launchd.c", "com.x1e.launchd")
-    probe_bin, h2 = compile_and_link_el0("x1e_probe", USERSPACE_DIR / "x1e_probe.c", "com.x1e.probe")
-    build_trustcache_bundle([h1, h2], OUT_EFI / "kc-x1e.macho.trustcache")
-    build_n4kroot_ramdisk(launchd_bin, probe_bin, OUT_EFI / "ramdisk-x1e.img")
+    launchd_bin, h1 = compile_and_link_el0("x1_launchd", USERSPACE_DIR / "x1_launchd.c", "com.x1.launchd")
+    probe_bin, h2 = compile_and_link_el0("x1_probe", USERSPACE_DIR / "x1_probe.c", "com.x1.probe")
+    build_trustcache_bundle([h1, h2], OUT_EFI / "kc-x1.macho.trustcache")
+    build_n4kroot_ramdisk(launchd_bin, probe_bin, OUT_EFI / "ramdisk-x1.img")
 
 
 if __name__ == "__main__":

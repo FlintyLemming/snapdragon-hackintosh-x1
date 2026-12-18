@@ -1,12 +1,12 @@
 <p align="center">
-  <img src="docs/assets/elite-circuit.webp" alt="Snapdragon X Elite" width="100%">
+  <img src="docs/assets/elite-circuit.webp" alt="Snapdragon X" width="100%">
 </p>
 
-<h1 align="center">Snapdragon Hackintosh</h1>
+<h1 align="center">Snapdragon Hackintosh X1</h1>
 
 <p align="center">
-  <b>macOS 27 booting straight from UEFI on a Snapdragon X Elite laptop</b><br>
-  Lenovo Yoga Slim 7x · X1E-78-100 · 12-core Oryon · Adreno X1-85 · macOS 27.3 (26C60)
+  <b>macOS 27 booting straight from UEFI on Snapdragon X laptops</b><br>
+  ASUS Vivobook 14 X1407QA (X1-26-100 · Adreno X1-45, default) · Lenovo Yoga Slim 7x (X1E-78-100 · Adreno X1-85) · macOS 27.3
 </p>
 
 <p align="center">
@@ -14,7 +14,8 @@
 </p>
 
 <p align="center">
-  <a href="https://apple.sqlsec.com/">Website</a> ·
+  <a href="https://github.com/FlintyLemming/snapdragon-hackintosh-x1">Repository</a> ·
+  <a href="docs/en/porting-x1407qa.md">X1407QA porting guide</a> ·
   <a href="docs/en/install.md">Install guide</a> ·
   <a href="docs/en/benchmarks.md">Benchmarks</a> ·
   <a href="docs/en/architecture.md">How it works</a> ·
@@ -24,11 +25,11 @@
 ---
 
 > [!WARNING]
-> This is experimental software, provided as is. Installing it can leave your device unbootable or lose data, so back up first and only try it on a spare machine. This is an independent, open-source, non-profit community project with no affiliation to Apple, Qualcomm or Lenovo. It does **not** distribute any Apple system files or Qualcomm/Lenovo firmware.
+> This is experimental software, provided as is. Installing it can leave your device unbootable or lose data, so back up first and only try it on a spare machine. This is an independent, open-source, non-profit community project with no affiliation to Apple, Qualcomm, ASUS or Lenovo. It does **not** distribute any Apple system files or Qualcomm/ASUS/Lenovo firmware.
 
 ## What is it
 
-Snapdragon Hackintosh runs macOS 27 **directly on a Snapdragon X Elite laptop**, with no virtual machine and no Linux host. The boot chain is:
+[Snapdragon Hackintosh X1](https://github.com/FlintyLemming/snapdragon-hackintosh-x1) (forked from upstream [sqlsec/Snapdragon-Hackintosh](https://github.com/sqlsec/Snapdragon-Hackintosh)) runs macOS 27 **directly on Snapdragon X laptops**, with no virtual machine and no Linux host. The default build target is `asus-x1407qa` (ASUS Vivobook 14 X1407QA), while `lenovo-83ed` (Lenovo Yoga Slim 7x) remains fully supported. The boot chain is:
 
 ```
 Stock Insyde UEFI → UniXNU boot menu → DarwinBoot → XNU (EL1, Gunyah at EL2) + native drivers
@@ -71,18 +72,18 @@ Smoothness: dragging a frosted-glass window over the Safari start page averages 
 | Sleep and wake | ⏳ | Not yet verified |
 | iPhone Mirroring / Sidecar / Handoff | ⏳ | Not yet verified |
 
-✅ verified on real hardware · 🔧 in progress · ⏳ not yet verified. Only the Yoga Slim 7x (83ED, 32 GB) has been tested; other Snapdragon X laptops are unconfirmed.
+✅ verified on real hardware · 🔧 in progress · ⏳ not yet verified. The table above shows upstream results on the Yoga Slim 7x (`lenovo-83ed`, 32 GB); for ASUS Vivobook 14 X1407QA (`asus-x1407qa`, 16 GB, X1-26-100 / Adreno X1-45) status and measurements, see the **[X1407QA porting guide](docs/en/porting-x1407qa.md)**.
 
 ## Quick start
 
-The full walkthrough is in the **[install guide](docs/en/install.md)**. In short:
+The full walkthrough is in the **[install guide](docs/en/install.md)** and **[X1407QA porting guide](docs/en/porting-x1407qa.md)**. In short:
 
-1. Keep Windows on the Yoga and install an aarch64 Linux next to it for building and deploying.
+1. Keep Windows on the laptop and install an aarch64 Linux next to it for building and deploying.
 2. Back up the ESP and partition table: `sudo tools/backup-boot.sh`.
 3. Free about 100 GB and create an APFS partition plus an iSC partition.
 4. Use [macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM) to build the kernelcache and system disk from a macOS 27.3 IPSW that you download yourself, then write the disk into the new partitions.
 5. Generate a **unique** serial number and disk config for your machine: `tools/gen-identity.py` and `sudo tools/detect-disk-layout.py --write`.
-6. Build the bootloader and kernel: `tools/build-unixnu-efi.sh` and `tools/stage1-kc/build-kc-x1e.sh`.
+6. Build the bootloader and kernel: `tools/build-unixnu-efi.sh` and `tools/stage1-kc/build-kc-x1.sh` (defaults to `X1_BOARD=asus-x1407qa`; pass `X1_BOARD=lenovo-83ed` for Yoga Slim 7x).
 7. Deploy to the ESP and arm a one-time boot: `sudo tools/deploy-esp.sh`, then reboot.
 
 > [!IMPORTANT]
@@ -92,12 +93,12 @@ The full walkthrough is in the **[install guide](docs/en/install.md)**. In short
 
 | Path | Contents |
 | --- | --- |
-| [patches/xnu-x1e/](patches/xnu-x1e/) | xnu-12377 kernel patches (SMP, console, PSCI, memory layout, macOS 27 compatibility, sleep, …) |
+| [patches/xnu-x1/](patches/xnu-x1/) | xnu-12377 kernel patches (SMP, console, PSCI, memory layout, macOS 27 compatibility, sleep, …) |
 | [patches/efi/](patches/efi/) | DarwinBoot patches (8 GiB memory window, EBS diagnostics) |
 | [patches/drivers/](patches/drivers/) | Upstream driver patches (16 CPUs, RTC clock, the full Ath12kWifi changes) |
 | [tools/stage1-kc/](tools/stage1-kc/) | **Native kext sources** and the Kernel Collection build |
 | [tools/stage1-kernel/](tools/stage1-kernel/) | XNU kernel build and Apple Device Tree (ADT) generator |
-| [tools/stage4-native-metal/](tools/stage4-native-metal/) | Full patches and build scripts for the native Adreno X1-85 Metal plugin (`v59`) |
+| [tools/stage4-native-metal/](tools/stage4-native-metal/) | Full patches and build scripts for the native Adreno X1-45 / X1-85 Metal plugin (`v59` + `x145`) |
 | [tools/stage5-wifi/](tools/stage5-wifi/), [tools/stage5-bt/](tools/stage5-bt/) | Wi-Fi / Bluetooth userland components |
 | [tools/perf-suite/](tools/perf-suite/), [tools/frame-pacing/](tools/frame-pacing/) | Benchmark and smoothness suites (required for PRs) |
 | [config/](config/) | Boot menu template and per-machine config template |
@@ -109,8 +110,8 @@ PRs are welcome. **Every PR must include before/after benchmark numbers**, or it
 
 ## Credits
 
-This project builds on the work of these communities (alphabetical): [UniXNU](https://github.com/UniXNU) (boot, DarwinBoot, driver framework), [Snapintosh](https://github.com/Snapintosh) (X2 Elite, SnapI2CHID), [macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM) (k27 kernel and KC toolchain), [xnulinux](https://github.com/AFK-surf/xnulinux), [lenzhang/UniXNU-xiaomipad8pro](https://github.com/lenzhang/UniXNU-xiaomipad8pro), [yzddmr6](https://github.com/yzddmr6), [CyberK1911](https://github.com/CyberK1911), [mccding](https://github.com/mccding), [Mesa](https://gitlab.freedesktop.org/mesa/mesa), and Apple's open-source [XNU](https://github.com/apple-oss-distributions/xnu). The full list is in [tools/fetch-refs.sh](tools/fetch-refs.sh).
+This project is forked from upstream [sqlsec/Snapdragon-Hackintosh](https://github.com/sqlsec/Snapdragon-Hackintosh) ([upstream website](https://apple.sqlsec.com/)) and builds on the work of these communities (alphabetical): [UniXNU](https://github.com/UniXNU) (boot, DarwinBoot, driver framework), [Snapintosh](https://github.com/Snapintosh) (X2 Elite, SnapI2CHID), [macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM) (k27 kernel and KC toolchain), [xnulinux](https://github.com/AFK-surf/xnulinux), [lenzhang/UniXNU-xiaomipad8pro](https://github.com/lenzhang/UniXNU-xiaomipad8pro), [yzddmr6](https://github.com/yzddmr6), [CyberK1911](https://github.com/CyberK1911), [mccding](https://github.com/mccding), [Mesa](https://gitlab.freedesktop.org/mesa/mesa), and Apple's open-source [XNU](https://github.com/apple-oss-distributions/xnu). The full list is in [tools/fetch-refs.sh](tools/fetch-refs.sh).
 
 ## License
 
-The project's original code is released under the [MIT License](LICENSE); see [NOTICE](NOTICE) for third-party code. Each source file is governed by the license in its header. Code adapted from third parties keeps the original copyright notice (MIT / BSD / APSL). GPL components such as Ath12k Wi-Fi are built as separate components under their original license. This repository contains no Apple, Qualcomm or Lenovo binaries.
+The project's original code is released under the [MIT License](LICENSE); see [NOTICE](NOTICE) for third-party code. Each source file is governed by the license in its header. Code adapted from third parties keeps the original copyright notice (MIT / BSD / APSL). GPL components such as Ath12k Wi-Fi are built as separate components under their original license. This repository contains no Apple, Qualcomm, ASUS or Lenovo binaries.

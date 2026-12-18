@@ -1,30 +1,30 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# G0: pull the kernel frame trace (X1EGopDisplay, boot-arg x1e-ftrace=1) from the bare-metal macOS over SSH.
-# The display publishes its last 512 main frames as the "X1EFrameTrace" property once a second; this script snapshots it every
+# G0: pull the kernel frame trace (X1GopDisplay, boot-arg x1-ftrace=1) from the bare-metal macOS over SSH.
+# The display publishes its last 512 main frames as the "X1FrameTrace" property once a second; this script snapshots it every
 # second for N seconds (the ring holds about 5.7 s at 90 frames/s) into one file that report.py merges by frame number.
 #
 # Records ##X1FT-WINDOW-START <ns>## / ##X1FT-WINDOW-END <ns>## (CLOCK_UPTIME_RAW == mach_absolute_time ns) around the loop
 # so report.py trims the exact measurement window without guessing --ktrace-window.
-# Optional: X1E_COLLECT_FREQ_OUT=/path/to/freq.csv also samples X1EGpuFreqMHz and WindowServer %CPU per snapshot.
-# Optional: X1E_COLLECT_INTERVAL=N (default 1):
+# Optional: X1_COLLECT_FREQ_OUT=/path/to/freq.csv also samples X1GpuFreqMHz and WindowServer %CPU per snapshot.
+# Optional: X1_COLLECT_INTERVAL=N (default 1):
 #   0 = zero-observer single snapshot AFTER sleeping <seconds> (ideal for <= 5 s; 512-frame ring holds ~5.68 s @ 90 Hz)
 #   N >= 1 = sleep N s between snapshots so ioreg (~66 ms) does not fire every 1 s.
-# Optional: X1E_SSH_EXTRA="..." passes extra flags to ssh (e.g. HostKeyAlias for shared Ethernet IP).
+# Optional: X1_SSH_EXTRA="..." passes extra flags to ssh (e.g. HostKeyAlias for shared Ethernet IP).
 #
 # Usage: tools/frame-pacing/collect-macos.sh <seconds> <out_file>
 set -euo pipefail
 
 SECONDS_TO_RUN="${1:?seconds}"
 OUT="${2:?out file}"
-KEY="${X1E_LAB_KEY:-$HOME/.ssh/id_ed25519}"
-MACOS_HOST="${X1E_MACOS_HOST:-user@yoga.local}"
-FREQ_OUT="${X1E_COLLECT_FREQ_OUT:-}"
-INTERVAL="${X1E_COLLECT_INTERVAL:-1}"
-SSH_EXTRA="${X1E_SSH_EXTRA:-}"
+KEY="${X1_LAB_KEY:-$HOME/.ssh/id_ed25519}"
+MACOS_HOST="${X1_MACOS_HOST:-user@yoga.local}"
+FREQ_OUT="${X1_COLLECT_FREQ_OUT:-}"
+INTERVAL="${X1_COLLECT_INTERVAL:-1}"
+SSH_EXTRA="${X1_SSH_EXTRA:-}"
 
 case "$SECONDS_TO_RUN" in (*[!0-9]*|'') echo "seconds must be a number" >&2; exit 2;; esac
-case "$INTERVAL" in (*[!0-9]*|'') echo "X1E_COLLECT_INTERVAL must be a number" >&2; exit 2;; esac
+case "$INTERVAL" in (*[!0-9]*|'') echo "X1_COLLECT_INTERVAL must be a number" >&2; exit 2;; esac
 mkdir -p "$(dirname "$OUT")"
 [ -n "$FREQ_OUT" ] && mkdir -p "$(dirname "$FREQ_OUT")"
 
@@ -39,7 +39,7 @@ now_ns() {
 sample_freq() {
   idx="$1"
   if [ "$want_freq" = "1" ]; then
-    gmhz=$(/usr/sbin/ioreg -r -c NativeAdrenoGpuPublished -k X1EGpuFreqMHz -d 1 2>/dev/null | sed -nE "s/.*\"X1EGpuFreqMHz\" = ([0-9]+).*/\1/p" | head -n1)
+    gmhz=$(/usr/sbin/ioreg -r -c NativeAdrenoGpuPublished -k X1GpuFreqMHz -d 1 2>/dev/null | sed -nE "s/.*\"X1GpuFreqMHz\" = ([0-9]+).*/\1/p" | head -n1)
     wscpu=""
     if [ -n "$ws_pid" ]; then
       wscpu=$(ps -o %cpu= -p "$ws_pid" 2>/dev/null | tr -d " " || true)
@@ -52,8 +52,8 @@ if [ "$interval" -eq 0 ]; then
   sleep "$n"
   echo "##X1FT-WINDOW-END $(now_ns)##"
   echo "##X1FT-SNAPSHOT##"
-  /usr/sbin/sysctl -w debug.x1e_ftrace_publish=1 >/dev/null 2>&1 || true
-  /usr/sbin/ioreg -a -r -c AppleParavirtDisplay -k X1EFrameTrace -d 1
+  /usr/sbin/sysctl -w debug.x1_ftrace_publish=1 >/dev/null 2>&1 || true
+  /usr/sbin/ioreg -a -r -c AppleParavirtDisplay -k X1FrameTrace -d 1
   sample_freq 0
 else
   elapsed=0
@@ -65,8 +65,8 @@ else
     sleep "$step"
     elapsed=$((elapsed + step))
     echo "##X1FT-SNAPSHOT##"
-    /usr/sbin/sysctl -w debug.x1e_ftrace_publish=1 >/dev/null 2>&1 || true
-    /usr/sbin/ioreg -a -r -c AppleParavirtDisplay -k X1EFrameTrace -d 1
+    /usr/sbin/sysctl -w debug.x1_ftrace_publish=1 >/dev/null 2>&1 || true
+    /usr/sbin/ioreg -a -r -c AppleParavirtDisplay -k X1FrameTrace -d 1
     sample_freq "$idx"
     idx=$((idx + 1))
   done
@@ -100,8 +100,8 @@ else
 fi
 
 snaps=$(grep -c '##X1FT-SNAPSHOT##' "$OUT" || true)
-if ! grep -q 'X1EFrameTrace' "$OUT"; then
-  echo "[collect-macos] $snaps snapshots, but no X1EFrameTrace property: is the boot-arg x1e-ftrace=1 set?" >&2
+if ! grep -q 'X1FrameTrace' "$OUT"; then
+  echo "[collect-macos] $snaps snapshots, but no X1FrameTrace property: is the boot-arg x1-ftrace=1 set?" >&2
   exit 1
 fi
 echo "[collect-macos] $snaps snapshots -> $OUT" >&2

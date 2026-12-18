@@ -1,13 +1,13 @@
 #!/bin/bash
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# One-click rollback from x1e-aned back to stock Apple com.apple.aned / com.apple.aneuserd.
+# One-click rollback from x1-aned back to stock Apple com.apple.aned / com.apple.aneuserd.
 set -euo pipefail
 
-PLIST_DST="/Library/LaunchDaemons/com.x1e.aned.plist"
+PLIST_DST="/Library/LaunchDaemons/com.x1.aned.plist"
 DISABLED_DB="/private/var/db/com.apple.xpc.launchd/disabled.plist"
-DISABLED_BAK="/private/var/db/x1e-ane-backup-disabled.plist"
+DISABLED_BAK="/private/var/db/x1-ane-backup-disabled.plist"
 
-sudo launchctl bootout system/com.x1e.aned 2>/dev/null || true
+sudo launchctl bootout system/com.x1.aned 2>/dev/null || true
 sudo rm -f "$PLIST_DST"
 sudo launchctl enable system/com.apple.aned || true
 sudo launchctl enable system/com.apple.aneuserd || true

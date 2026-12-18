@@ -69,11 +69,11 @@ int SnapI2CHIDBus::attention(void *ctx)
 void SnapI2CHIDBus::deliver(void *ctx, const uint8_t *report, uint32_t len)
 {
     SnapI2CHIDBus *self = static_cast<SnapI2CHIDBus *>(ctx);
-#if X1E_TRACKPAD_TEST
+#if X1_TRACKPAD_TEST
     self->cancelTrackpadTest();
 #endif
     if (self->fDev && self->fDev->state == I2C_HID_S_RUNNING)
-        x1eNoteUserInteraction();
+        x1NoteUserInteraction();
     if (self->fKeyboard)
         self->fKeyboard->handleReport(report, len);
     if (self->fPointer)
@@ -152,9 +152,9 @@ bool SnapI2CHIDBus::start(IOService *provider)
         if (readU32("snapintosh,gpio-phys", gpioPhys32, 2)) {
             IOPhysicalAddress gphys = (IOPhysicalAddress)gpioPhys32[0] | ((IOPhysicalAddress)gpioPhys32[1] << 32);
             fGpioPhys = gphys;
-            if (gphys >= kX1ETlmmPhysBase && ((gphys - kX1ETlmmPhysBase) % kX1ETlmmPinStride) == 0) {
-                uint64_t pin = (gphys - kX1ETlmmPhysBase) / kX1ETlmmPinStride;
-                if (pin < kX1ETlmmNumPins)
+            if (gphys >= kX1TlmmPhysBase && ((gphys - kX1TlmmPhysBase) % kX1TlmmPinStride) == 0) {
+                uint64_t pin = (gphys - kX1TlmmPhysBase) / kX1TlmmPinStride;
+                if (pin < kX1TlmmNumPins)
                     fGpioPin = (uint32_t)pin;
             }
             IOMemoryDescriptor *gmd = IOMemoryDescriptor::withPhysicalAddress(gphys, 0x1000, kIODirectionInOut);
@@ -168,19 +168,19 @@ bool SnapI2CHIDBus::start(IOService *provider)
         if (fGpio && !(att[0] & 3u) && att[0] + 4u <= fGpio->getLength()) {
             fAttention = reinterpret_cast<volatile uint32_t *>(fGpio->getVirtualAddress() + att[0]);
             fAttentionActiveLow = att[1] != 0;
-            if (fGpioPin < kX1ETlmmNumPins && !x1e_tlmm_is_reserved_pin(fGpioPin)) {
+            if (fGpioPin < kX1TlmmNumPins && !x1_tlmm_is_reserved_pin(fGpioPin)) {
                 const volatile uint32_t *gregs = reinterpret_cast<const volatile uint32_t *>(fGpio->getVirtualAddress());
                 IOLog(LOG_PREFIX "addr 0x%02x GPIO %u init: CTL=0x%x IO=0x%x INTR_CFG=0x%x INTR_STS=0x%x\n",
                       (uint32_t)address, fGpioPin,
-                      gregs[kX1ETlmmRegCtl / 4u], gregs[kX1ETlmmRegInOut / 4u],
-                      gregs[kX1ETlmmRegIntrCfg / 4u], gregs[kX1ETlmmRegIntrStatus / 4u]);
+                      gregs[kX1TlmmRegCtl / 4u], gregs[kX1TlmmRegInOut / 4u],
+                      gregs[kX1TlmmRegIntrCfg / 4u], gregs[kX1TlmmRegIntrStatus / 4u]);
             }
         } else {
             IOLog(LOG_PREFIX "attention property without a usable reg[1]; polling the bus\n");
         }
     }
 
-    X1EHidIrqManager::instance().ensureInit();
+    X1HidIrqManager::instance().ensureInit();
 
     fDev = static_cast<struct i2c_hid_dev *>(IOMallocZero(sizeof(*fDev)));
     fWorkLoop = IOWorkLoop::workLoop();
@@ -275,7 +275,7 @@ void SnapI2CHIDBus::registerSleepHooks()
     }
     if (gHidSleepListLock) IOLockUnlock(gHidSleepListLock);
 
-    if (X1EPlatformShared *shared = x1ePlatformSharedInit()) {
+    if (X1PlatformShared *shared = x1PlatformSharedInit()) {
         __atomic_store_n(&shared->hidPreSleepFn, SnapI2CHIDBus::preSleepAll, __ATOMIC_RELEASE);
         __atomic_store_n(&shared->hidPostWakeFn, SnapI2CHIDBus::postWakeAll, __ATOMIC_RELEASE);
     }
@@ -295,7 +295,7 @@ void SnapI2CHIDBus::unregisterSleepHooks()
 IOReturn SnapI2CHIDBus::gatedPreSleep(OSObject *owner, void *, void *, void *, void *)
 {
     auto *self = static_cast<SnapI2CHIDBus *>(owner);
-#if X1E_TRACKPAD_TEST
+#if X1_TRACKPAD_TEST
     self->cancelTrackpadTest();
 #endif
     __atomic_store_n(&self->fSystemSuspended, true, __ATOMIC_RELEASE);
@@ -386,14 +386,14 @@ void SnapI2CHIDBus::timerAction(OSObject *owner, IOTimerEventSource *)
 
 void SnapI2CHIDBus::syncIrqMode(uint64_t)
 {
-    X1EHidIrqManager &mgr = X1EHidIrqManager::instance();
+    X1HidIrqManager &mgr = X1HidIrqManager::instance();
     const int32_t wantMode = __atomic_load_n(&gHidIrqMode, __ATOMIC_RELAXED);
     if (wantMode == fLastSeenMode)
         return;
     fLastSeenMode = wantMode;
 
     if (wantMode == 2) {
-        if (!fGpio || !fIrqSource || fGpioPin >= kX1ETlmmNumPins || x1e_tlmm_is_reserved_pin(fGpioPin)) {
+        if (!fGpio || !fIrqSource || fGpioPin >= kX1TlmmNumPins || x1_tlmm_is_reserved_pin(fGpioPin)) {
             fIrqActive = false;
             fIrqFallback = "nogpio";
             publishIrqTelemetry(true);
@@ -434,7 +434,7 @@ void SnapI2CHIDBus::syncIrqMode(uint64_t)
         fIrqActive = true;
         fIrqFallback = "none";
         IOLog(LOG_PREFIX "addr 0x%02x G6-1 IRQ active: pin=%u slot=%d intid=%u\n",
-              fCfg.address, fGpioPin, fIrqSlot, kX1ETlmmSummaryIntid);
+              fCfg.address, fGpioPin, fIrqSlot, kX1TlmmSummaryIntid);
         publishIrqTelemetry(true);
     } else {
         if (fIrqActive) {
@@ -456,16 +456,16 @@ void SnapI2CHIDBus::publishIrqTelemetry(bool force)
         return;
     fLastPropPublishUs = nowUs;
 
-    X1EHidIrqManager &mgr = X1EHidIrqManager::instance();
+    X1HidIrqManager &mgr = X1HidIrqManager::instance();
     uint64_t irqs = 0, misses = 0;
     uint32_t cfg = 0;
-    if (fIrqSlot >= 0 && fIrqSlot < X1ETlmmIrqCore::kMaxSlots) {
+    if (fIrqSlot >= 0 && fIrqSlot < X1TlmmIrqCore::kMaxSlots) {
         const auto &s = mgr.core.slots[fIrqSlot];
         irqs = __atomic_load_n(&s.irqCount, __ATOMIC_RELAXED);
         misses = __atomic_load_n(&s.missCount, __ATOMIC_RELAXED);
     }
-    if (fGpio && fGpioPin < kX1ETlmmNumPins && !x1e_tlmm_is_reserved_pin(fGpioPin))
-        cfg = reinterpret_cast<const volatile uint32_t *>(fGpio->getVirtualAddress())[kX1ETlmmRegIntrCfg / 4u];
+    if (fGpio && fGpioPin < kX1TlmmNumPins && !x1_tlmm_is_reserved_pin(fGpioPin))
+        cfg = reinterpret_cast<const volatile uint32_t *>(fGpio->getVirtualAddress())[kX1TlmmRegIntrCfg / 4u];
 
     const uint64_t avgUs = fIrqWakes ? (fIrq2StepSumUs / fIrqWakes) : 0;
     char buf[256];
@@ -475,7 +475,7 @@ void SnapI2CHIDBus::publishIrqTelemetry(bool force)
              __atomic_load_n(&gHidIrqMode, __ATOMIC_RELAXED),
              fIrqActive ? 1u : 0u,
              fGpioPin,
-             kX1ETlmmSummaryIntid,
+             kX1TlmmSummaryIntid,
              (unsigned long long)irqs,
              (unsigned long long)mgr.core.spuriousCount,
              (unsigned long long)misses,
@@ -486,7 +486,7 @@ void SnapI2CHIDBus::publishIrqTelemetry(bool force)
              (unsigned long long)fIrq2StepMaxUs,
              cfg,
              fIrqFallback ? fIrqFallback : "none");
-    setProperty("X1EHidIrq", buf);
+    setProperty("X1HidIrq", buf);
     char stepBuf[160];
     snprintf(stepBuf, sizeof(stepBuf),
              "n=%llu maxUs=%llu b250=%llu b500=%llu b1k=%llu b2k=%llu b2k+=%llu",
@@ -497,7 +497,7 @@ void SnapI2CHIDBus::publishIrqTelemetry(bool force)
              (unsigned long long)fStepBuckets[2],
              (unsigned long long)fStepBuckets[3],
              (unsigned long long)fStepBuckets[4]);
-    setProperty("X1EHidStepUs", stepBuf);
+    setProperty("X1HidStepUs", stepBuf);
     if (fPointer && fPtpArmed) {
         const auto &stats = fPointer->fEngine.stats;
         snprintf(buf, sizeof(buf),
@@ -507,7 +507,7 @@ void SnapI2CHIDBus::publishIrqTelemetry(bool force)
                  stats.frames, fPointer->fTwoFrames, fPointer->fThreeFrames, fPointer->fFourFrames,
                  fPointer->fReleases, stats.hybrid_dropped, stats.bad_length,
                  fMT ? fMT->fSent : 0u, fMT ? fMT->fFailures : 0u, fPointer->fMoves, fPointer->fScrolls);
-        setProperty("X1ETrackpad", buf);
+        setProperty("X1Trackpad", buf);
     }
 }
 
@@ -516,11 +516,11 @@ void SnapI2CHIDBus::step(bool fromIrq)
     uint32_t wake;
     if (fStopping || __atomic_load_n(&fSystemSuspended, __ATOMIC_ACQUIRE) || !fDev)
         return;
-    X1EHidIrqManager &mgr = X1EHidIrqManager::instance();
+    X1HidIrqManager &mgr = X1HidIrqManager::instance();
     const uint64_t stepNowUs = ioNowUs(this);
     if (fromIrq) {
         fIrqWakes++;
-        if (fIrqSlot >= 0 && fIrqSlot < X1ETlmmIrqCore::kMaxSlots) {
+        if (fIrqSlot >= 0 && fIrqSlot < X1TlmmIrqCore::kMaxSlots) {
             const uint64_t lastIrq = __atomic_load_n(&mgr.core.slots[fIrqSlot].lastIrqUs, __ATOMIC_ACQUIRE);
             if (lastIrq && stepNowUs >= lastIrq) {
                 const uint64_t d = stepNowUs - lastIrq;
@@ -587,7 +587,7 @@ void SnapI2CHIDBus::step(bool fromIrq)
         fPointer->tick();                   /* tap release, the lift window, momentum */
     if (fMT)
         fMT->tick();                        /* lifted contacts' last stages, the empty frame (M8) */
-#if X1E_TRACKPAD_TEST
+#if X1_TRACKPAD_TEST
     advanceTrackpadTest();
 #endif
     if (fDev->state == I2C_HID_S_READY && !fHID) {
@@ -615,8 +615,8 @@ void SnapI2CHIDBus::step(bool fromIrq)
                     (fHID && fRegistryLogs < 2);
                 if (needsFastTick)
                     fFastTicks++;
-                const uint32_t nextUs = x1e_tlmm_decide_timer_us(true, needsFastTick,
-                                                                 fCfg.poll_us, kX1EHidIrqWatchdogUs);
+                const uint32_t nextUs = x1_tlmm_decide_timer_us(true, needsFastTick,
+                                                                 fCfg.poll_us, kX1HidIrqWatchdogUs);
                 fTimer->setTimeoutUS(nextUs);
             }
         } else {

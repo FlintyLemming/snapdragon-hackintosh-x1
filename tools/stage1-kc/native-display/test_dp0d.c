@@ -14,7 +14,7 @@ static int simulatedSysctl(const char *name, void *out, size_t *length, void *in
 #define sysctlbyname simulatedSysctl
 #define sleep simulatedSleep
 #define usleep simulatedDelay
-#include "x1e-dp0d.c"
+#include "x1-dp0d.c"
 #undef usleep
 #undef sleep
 #undef sysctlbyname
@@ -71,8 +71,8 @@ static int simulatedDelay(unsigned microseconds)
 
 static int simulatedSysctl(const char *name, void *out, size_t *length, void *in, size_t size)
 {
-    if (!strcmp(name, "debug.x1e_dp0_status")) return -1;
-    if (!strcmp(name, touchKey) || !strcmp(name, "debug.x1e_boot_wdog") || !strcmp(name, adspKey)) {
+    if (!strcmp(name, "debug.x1_dp0_status")) return -1;
+    if (!strcmp(name, touchKey) || !strcmp(name, "debug.x1_boot_wdog") || !strcmp(name, adspKey)) {
         if (!strcmp(name, touchKey)) *(int *)out = 2;
         else if (!strcmp(name, adspKey)) *(int *)out = sim.scenario == bootADSP && sim.tick >= 10 ? 12 : 0;
         else *(int *)out = sim.scenario == bootADSP || sim.scenario == bootNoADSP;
@@ -89,7 +89,7 @@ static int simulatedSysctl(const char *name, void *out, size_t *length, void *in
         }
         return 0;
     }
-    if (!strcmp(name, "debug.x1e_dp0_ctrl")) {
+    if (!strcmp(name, "debug.x1_dp0_ctrl")) {
         assert(in && size == sizeof(int) && sim.armed && sim.heartbeat == 20);
         switch (*(int *)in) {
         case 2:

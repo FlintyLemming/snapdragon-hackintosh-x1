@@ -119,7 +119,7 @@ UInt32 SnapI2CHIDPointer::getVendorID() { return fBus->device()->desc.vendor_id;
 UInt32 SnapI2CHIDPointer::getProductID() { return fBus->device()->desc.product_id; }
 UInt32 SnapI2CHIDPointer::getVersion() { return fBus->device()->desc.device_version; }
 UInt32 SnapI2CHIDPointer::getCountryCode() { return 0; }
-#ifdef X1E_BOARD_ASUS_X1407QA
+#ifdef X1_BOARD_ASUS_X1407QA
 OSString *SnapI2CHIDPointer::getManufacturer() { return OSString::withCString("ASUS"); }
 #else
 OSString *SnapI2CHIDPointer::getManufacturer() { return OSString::withCString("Lenovo"); }
@@ -198,7 +198,7 @@ void SnapI2CHIDPointer::ptpFrame(void *ctx, const struct hid_ptp_contact *c, uin
     self->fTouching = tips != 0;
     uint32_t mtButtons = buttons;
     if (self->fHandover && self->fEngine.l.buttons == 1u) {
-        const bool separate = __atomic_load_n(&gX1EClickpadMode, __ATOMIC_ACQUIRE) != 0;
+        const bool separate = __atomic_load_n(&gX1ClickpadMode, __ATOMIC_ACQUIRE) != 0;
         mtButtons = self->fClickpad.frame(buttons, confident, separate, [&](uint32_t mask) {
             self->dispatchRelativePointerEvent(self->fNow, 0, 0, mask);
         });

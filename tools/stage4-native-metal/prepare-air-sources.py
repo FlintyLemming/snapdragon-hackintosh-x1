@@ -1,4 +1,4 @@
-"""在独立构建目录生成 X1E 的 AIR 编译单元，保留上游源文件和缓存格式。"""
+"""在独立构建目录生成 X1 的 AIR 编译单元，保留上游源文件和缓存格式。"""
 
 import argparse
 from pathlib import Path
@@ -13,7 +13,7 @@ def replace_once(text, anchor, replacement):
 def parser_source(text):
     anchor = "void sha256_bytes(const uint8_t *data, size_t len, uint8_t out[32]) {"
     return replace_once(text, anchor, anchor + """
-    if (x1e_air::digest(data, len, nullptr, 0, out))
+    if (x1_air::digest(data, len, nullptr, 0, out))
         return;""")
 
 
@@ -29,7 +29,7 @@ def cache_source(text):
     uint8_t {digest}[32]{{}};
     nm::air::sha256_bytes(auth_buf.data(), auth_buf.size(), {digest});"""
         revised = f"""    uint8_t {digest}[32]{{}};
-    if (!x1e_air::digest({header}, 96, {payload}, {length}, {digest}))
+    if (!x1_air::digest({header}, 96, {payload}, {length}, {digest}))
         return NM_AIR_CACHE_ERR_IO;"""
         text = replace_once(text, original, revised)
     return text
@@ -68,13 +68,13 @@ def lowering_source(text):
 def cabi_source(text):
     anchor = """    nm::air::AirModule mod;
     if (!nm::air::parse_air_bitcode(bc_ptr, bc_size, mod, err)) {"""
-    replacement = """    struct X1EFcCache {
+    replacement = """    struct X1FcCache {
         std::mutex mu;
         std::unordered_map<std::string, std::vector<NmAirFuncConstInfo>> map;
     };
-    static X1EFcCache &fc_cache = *new X1EFcCache();
+    static X1FcCache &fc_cache = *new X1FcCache();
     uint8_t bc_digest[32]{};
-    (void)x1e_air::digest(bc_ptr, bc_size, nullptr, 0, bc_digest);
+    (void)x1_air::digest(bc_ptr, bc_size, nullptr, 0, bc_digest);
     std::string fc_key;
     fc_key.reserve(32 + sizeof(size_t) + 64);
     fc_key.append(reinterpret_cast<const char *>(bc_digest), 32);
@@ -161,7 +161,7 @@ def prepare(source, output):
         text = transform((source / name).read_text())
         if name != "air_to_nir.cpp":
             text = replace_once(text, '#include "air_to_nir/mtlb_parser.hpp"',
-                                '#include "air_to_nir/mtlb_parser.hpp"\n#include "X1EAirDigest.hpp"')
+                                '#include "air_to_nir/mtlb_parser.hpp"\n#include "X1AirDigest.hpp"')
         (output / name).write_text(text)
 
 

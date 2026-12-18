@@ -89,14 +89,14 @@ OSNumber *SnapI2CHIDDevice::newReportIntervalNumber() const
 
 bool SnapI2CHIDDevice::enableTouchSynth()
 {
-    OSData *d = OSData::withBytes(x1etouch::kDescriptor.bytes, x1etouch::kDescriptor.length);
-    if (!d || fReport->getCapacity() < x1etouch::kReportBytes) {
+    OSData *d = OSData::withBytes(x1touch::kDescriptor.bytes, x1touch::kDescriptor.length);
+    if (!d || fReport->getCapacity() < x1touch::kReportBytes) {
         OSSafeReleaseNULL(d);
         return false;
     }
     OSSafeReleaseNULL(fDescriptor);
     fDescriptor = d;
-    fTouchRouter = x1etouch::Router{};
+    fTouchRouter = x1touch::Router{};
     fTouchSynth = true;
     return true;
 }
@@ -107,12 +107,12 @@ void SnapI2CHIDDevice::deliverReport(const uint8_t *report, uint32_t len)
         deliverOne(report, len);
         return;
     }
-    x1etouch::Out out;
+    x1touch::Out out;
     const uint32_t downs = fTouchRouter.downs;
-    if (!x1etouch::update(fTouchRouter, report, len, out))
+    if (!x1touch::update(fTouchRouter, report, len, out))
         return;
     for (unsigned i = 0; i < out.count; i++)
-        deliverOne(out.report[i], x1etouch::kReportBytes);
+        deliverOne(out.report[i], x1touch::kReportBytes);
     /* Counts only (never positions: a tap on the login window's keyboard would spell a password). */
     if (fTouchRouter.downs != downs && (fTouchRouter.downs <= 8 || !(fTouchRouter.downs & 63)))
         IOLog(LOG_PREFIX "touch-native: downs %u ups %u reports %u max %u full %u bad %u\n", fTouchRouter.downs,

@@ -293,7 +293,7 @@ static CVReturn cvCb(CVDisplayLinkRef dl, const CVTimeStamp *inNow, const CVTime
         CVDisplayLinkStart(_cvLink);
     }
     if (self.doDrag) {
-        self.dragQueue = dispatch_queue_create("org.x1e.safari.drag", DISPATCH_QUEUE_SERIAL);
+        self.dragQueue = dispatch_queue_create("org.x1.safari.drag", DISPATCH_QUEUE_SERIAL);
         self.dragTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, self.dragQueue);
         uint64_t intervalNs = 1000000000ULL / 90ULL;
         dispatch_source_set_timer(self.dragTimer, dispatch_time(DISPATCH_TIME_NOW, 0), intervalNs, 200000ULL);

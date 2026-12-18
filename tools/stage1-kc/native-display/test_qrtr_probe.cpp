@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
-// Host ASan/UBSan unit test for X1EQrtrProbe.h + QcomGlink.c end-to-end IPCRTR late-open & enumeration.
+// Host ASan/UBSan unit test for X1QrtrProbe.h + QcomGlink.c end-to-end IPCRTR late-open & enumeration.
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "QcomGlink.h"
-#include "X1EQrtrProbe.h"
+#include "X1QrtrProbe.h"
 
 namespace {
 
@@ -35,14 +35,14 @@ uint32_t makePacket(uint8_t *out, uint32_t ver, uint32_t type,
                     uint32_t dstNode, uint32_t dstPort,
                     const uint8_t *payload, uint32_t size)
 {
-    x1e_qrtr::wr32(out + 0, ver);
-    x1e_qrtr::wr32(out + 4, type);
-    x1e_qrtr::wr32(out + 8, srcNode);
-    x1e_qrtr::wr32(out + 12, srcPort);
-    x1e_qrtr::wr32(out + 16, confirm);
-    x1e_qrtr::wr32(out + 20, size);
-    x1e_qrtr::wr32(out + 24, dstNode);
-    x1e_qrtr::wr32(out + 28, dstPort);
+    x1_qrtr::wr32(out + 0, ver);
+    x1_qrtr::wr32(out + 4, type);
+    x1_qrtr::wr32(out + 8, srcNode);
+    x1_qrtr::wr32(out + 12, srcPort);
+    x1_qrtr::wr32(out + 16, confirm);
+    x1_qrtr::wr32(out + 20, size);
+    x1_qrtr::wr32(out + 24, dstNode);
+    x1_qrtr::wr32(out + 28, dstPort);
     if (size > 0u) memcpy(out + 32, payload, size);
     uint32_t padded = (size + 3u) & ~3u;
     if (padded > size) memset(out + 32 + size, 0, padded - size);
@@ -53,13 +53,13 @@ uint32_t makeCtrl(uint8_t *out, uint32_t cmd, uint32_t srcNode,
                   uint32_t w0, uint32_t w1, uint32_t w2, uint32_t w3)
 {
     uint8_t p[20];
-    x1e_qrtr::wr32(p + 0, cmd);
-    x1e_qrtr::wr32(p + 4, w0);
-    x1e_qrtr::wr32(p + 8, w1);
-    x1e_qrtr::wr32(p + 12, w2);
-    x1e_qrtr::wr32(p + 16, w3);
-    return makePacket(out, 1u, cmd, srcNode, x1e_qrtr::kPortCtrl, 0u,
-                      x1e_qrtr::kLocalNode, x1e_qrtr::kPortCtrl, p, sizeof(p));
+    x1_qrtr::wr32(p + 0, cmd);
+    x1_qrtr::wr32(p + 4, w0);
+    x1_qrtr::wr32(p + 8, w1);
+    x1_qrtr::wr32(p + 12, w2);
+    x1_qrtr::wr32(p + 16, w3);
+    return makePacket(out, 1u, cmd, srcNode, x1_qrtr::kPortCtrl, 0u,
+                      x1_qrtr::kLocalNode, x1_qrtr::kPortCtrl, p, sizeof(p));
 }
 
 void testUnitStateMachine()
@@ -67,69 +67,69 @@ void testUnitStateMachine()
     WireCapture w = {};
     w.failFirst = 1; // Simulate QcomGlinkAgain before remote advertises intents
 
-    x1e_qrtr::State s;
-    x1e_qrtr::init(&s, captureSend, &w);
-    assert(x1e_qrtr::stageCode(&s, false) == 0);
-    assert(x1e_qrtr::stageCode(&s, true) == 1);
+    x1_qrtr::State s;
+    x1_qrtr::init(&s, captureSend, &w);
+    assert(x1_qrtr::stageCode(&s, false) == 0);
+    assert(x1_qrtr::stageCode(&s, true) == 1);
 
     // Link UP: first HELLO fails (no remote intent yet), tick() retries and succeeds.
-    x1e_qrtr::onLinkState(&s, true);
+    x1_qrtr::onLinkState(&s, true);
     assert(s.linkUp == 1u && s.helloSent == 0u && s.txAgain == 1u && w.count == 0u);
-    assert(x1e_qrtr::stageCode(&s, true) == 2);
+    assert(x1_qrtr::stageCode(&s, true) == 2);
 
-    x1e_qrtr::tick(&s);
+    x1_qrtr::tick(&s);
     assert(s.helloSent == 1u && s.txOk == 1u && w.count == 1u);
-    assert(w.lens[0] == x1e_qrtr::kCtrlFrameBytes);
-    assert(x1e_qrtr::rd32(w.pkts[0] + 0) == 1u);
-    assert(x1e_qrtr::rd32(w.pkts[0] + 4) == x1e_qrtr::kTypeHello);
-    assert(x1e_qrtr::rd32(w.pkts[0] + 32) == x1e_qrtr::kTypeHello);
+    assert(w.lens[0] == x1_qrtr::kCtrlFrameBytes);
+    assert(x1_qrtr::rd32(w.pkts[0] + 0) == 1u);
+    assert(x1_qrtr::rd32(w.pkts[0] + 4) == x1_qrtr::kTypeHello);
+    assert(x1_qrtr::rd32(w.pkts[0] + 32) == x1_qrtr::kTypeHello);
 
     // Remote HELLO from ADSP node 5
     uint8_t rx[256];
-    uint32_t n = makeCtrl(rx, x1e_qrtr::kTypeHello, 5u, 0, 0, 0, 0);
-    assert(x1e_qrtr::receive(&s, rx, n) == 0);
-    assert(s.helloRx == 1u && s.remoteNode == 5u && x1e_qrtr::stageCode(&s, true) == 3);
+    uint32_t n = makeCtrl(rx, x1_qrtr::kTypeHello, 5u, 0, 0, 0, 0);
+    assert(x1_qrtr::receive(&s, rx, n) == 0);
+    assert(s.helloRx == 1u && s.remoteNode == 5u && x1_qrtr::stageCode(&s, true) == 3);
 
     // Remote NEW_SERVER announcements (0x42 SERVREG, 0x190 QMI_SNS, update 0x190, EOL)
-    n = makeCtrl(rx, x1e_qrtr::kTypeNewServer, 5u, 0x42u, 0x4a01u, 5u, 11u);
-    assert(x1e_qrtr::receive(&s, rx, n) == 0);
-    n = makeCtrl(rx, x1e_qrtr::kTypeNewServer, 5u, 0x190u, 0x01u, 5u, 12u);
-    assert(x1e_qrtr::receive(&s, rx, n) == 0);
-    n = makeCtrl(rx, x1e_qrtr::kTypeNewServer, 5u, 0x190u, 0x02u, 5u, 12u); // update in place
-    assert(x1e_qrtr::receive(&s, rx, n) == 0);
-    n = makeCtrl(rx, x1e_qrtr::kTypeNewServer, 5u, 0u, 0u, 0u, 0u); // end of listing
-    assert(x1e_qrtr::receive(&s, rx, n) == 0);
+    n = makeCtrl(rx, x1_qrtr::kTypeNewServer, 5u, 0x42u, 0x4a01u, 5u, 11u);
+    assert(x1_qrtr::receive(&s, rx, n) == 0);
+    n = makeCtrl(rx, x1_qrtr::kTypeNewServer, 5u, 0x190u, 0x01u, 5u, 12u);
+    assert(x1_qrtr::receive(&s, rx, n) == 0);
+    n = makeCtrl(rx, x1_qrtr::kTypeNewServer, 5u, 0x190u, 0x02u, 5u, 12u); // update in place
+    assert(x1_qrtr::receive(&s, rx, n) == 0);
+    n = makeCtrl(rx, x1_qrtr::kTypeNewServer, 5u, 0u, 0u, 0u, 0u); // end of listing
+    assert(x1_qrtr::receive(&s, rx, n) == 0);
 
     assert(s.remoteCount == 2u && s.eolSeen == 1u);
-    int idxSns = x1e_qrtr::findRemote(&s, x1e_qrtr::kSvcQmiSnsClient);
+    int idxSns = x1_qrtr::findRemote(&s, x1_qrtr::kSvcQmiSnsClient);
     assert(idxSns == 1 && s.remote[idxSns].instance == 0x02u && s.remote[idxSns].port == 12u);
 
     // Remote NEW_LOOKUP for servloc 0x40
-    n = makeCtrl(rx, x1e_qrtr::kTypeNewLookup, 5u, 0x40u, 0x101u, 5u, 20u);
-    assert(x1e_qrtr::receive(&s, rx, n) == 0);
+    n = makeCtrl(rx, x1_qrtr::kTypeNewLookup, 5u, 0x40u, 0x101u, 5u, 20u);
+    assert(x1_qrtr::receive(&s, rx, n) == 0);
     assert(s.lookupCount == 1u && s.lookups[0].service == 0x40u);
 
     // Confirm-RX DATA packet produces RESUME_TX
     const uint8_t dummy[4] = { 0xde, 0xad, 0xbe, 0xef };
-    n = makePacket(rx, 1u, x1e_qrtr::kTypeData, 5u, 99u, 1u, 1u, 1u, dummy, 4u);
-    assert(x1e_qrtr::receive(&s, rx, n) == 0);
+    n = makePacket(rx, 1u, x1_qrtr::kTypeData, 5u, 99u, 1u, 1u, 1u, dummy, 4u);
+    assert(x1_qrtr::receive(&s, rx, n) == 0);
     assert(s.rxData == 1u && s.resumesSent == 1u && w.count == 2u);
-    assert(x1e_qrtr::rd32(w.pkts[1] + 4) == x1e_qrtr::kTypeResumeTx);
-    assert(x1e_qrtr::rd32(w.pkts[1] + 36) == 5u && x1e_qrtr::rd32(w.pkts[1] + 40) == 99u);
+    assert(x1_qrtr::rd32(w.pkts[1] + 4) == x1_qrtr::kTypeResumeTx);
+    assert(x1_qrtr::rd32(w.pkts[1] + 36) == 5u && x1_qrtr::rd32(w.pkts[1] + 40) == 99u);
 
     // DEL_SERVER removes 0x42
-    n = makeCtrl(rx, x1e_qrtr::kTypeDelServer, 5u, 0x42u, 0x4a01u, 5u, 11u);
-    assert(x1e_qrtr::receive(&s, rx, n) == 0);
-    assert(s.remoteCount == 1u && x1e_qrtr::findRemote(&s, 0x42u) == -1);
+    n = makeCtrl(rx, x1_qrtr::kTypeDelServer, 5u, 0x42u, 0x4a01u, 5u, 11u);
+    assert(x1_qrtr::receive(&s, rx, n) == 0);
+    assert(s.remoteCount == 1u && x1_qrtr::findRemote(&s, 0x42u) == -1);
 
     // Malformed / non-v1 packets counted without crashing
-    assert(x1e_qrtr::receive(&s, rx, 16u) == -1);
-    n = makePacket(rx, 3u, x1e_qrtr::kTypeHello, 5u, 0, 0, 1u, 0, dummy, 4u);
-    assert(x1e_qrtr::receive(&s, rx, n) == -1);
+    assert(x1_qrtr::receive(&s, rx, 16u) == -1);
+    n = makePacket(rx, 3u, x1_qrtr::kTypeHello, 5u, 0, 0, 1u, 0, dummy, 4u);
+    assert(x1_qrtr::receive(&s, rx, n) == -1);
     assert(s.rxBad == 2u && s.rxVerOther == 1u && s.firstOtherVer == 3u);
 
     char out[1024];
-    size_t len = x1e_qrtr::formatDetailed(&s, true, "glink_ssr IPCRTR", 2u, out, sizeof(out));
+    size_t len = x1_qrtr::formatDetailed(&s, true, "glink_ssr IPCRTR", 2u, out, sizeof(out));
     assert(len > 0u && strstr(out, "sns190=1") != nullptr);
     assert(strstr(out, "0x190:0x2@5:12[QMI_SNS]") != nullptr);
     assert(strstr(out, "lookups: 0x40:0x101@5:20") != nullptr);
@@ -140,7 +140,7 @@ void testUnitStateMachine()
 struct GlinkEnd {
     QcomGlink g;
     QcomGlinkChannel *chan;
-    x1e_qrtr::State qrtr;
+    x1_qrtr::State qrtr;
     uint8_t rxStorage[4 * 1024];
     int kicks;
 };
@@ -156,13 +156,13 @@ int hostSend(void *ctx, const uint8_t *frame, uint32_t len)
 void hostState(void *ctx, QcomGlinkChannel *, int up)
 {
     auto *e = static_cast<GlinkEnd *>(ctx);
-    x1e_qrtr::onLinkState(&e->qrtr, up != 0);
+    x1_qrtr::onLinkState(&e->qrtr, up != 0);
 }
 
 void hostRecv(void *ctx, QcomGlinkChannel *, const uint8_t *data, uint32_t len)
 {
     auto *e = static_cast<GlinkEnd *>(ctx);
-    (void)x1e_qrtr::receive(&e->qrtr, data, len);
+    (void)x1_qrtr::receive(&e->qrtr, data, len);
 }
 
 void adspState(void *, QcomGlinkChannel *, int) {}
@@ -170,13 +170,13 @@ void adspState(void *, QcomGlinkChannel *, int) {}
 void adspRecv(void *ctx, QcomGlinkChannel *ch, const uint8_t *data, uint32_t len)
 {
     auto *adsp = static_cast<GlinkEnd *>(ctx);
-    assert(len >= 32u && x1e_qrtr::rd32(data + 4) == x1e_qrtr::kTypeHello);
+    assert(len >= 32u && x1_qrtr::rd32(data + 4) == x1_qrtr::kTypeHello);
     uint8_t pkt[128];
-    uint32_t n = makeCtrl(pkt, x1e_qrtr::kTypeHello, 5u, 0, 0, 0, 0);
+    uint32_t n = makeCtrl(pkt, x1_qrtr::kTypeHello, 5u, 0, 0, 0, 0);
     assert(qcom_glink_send(&adsp->g, ch, pkt, n) == QcomGlinkOk);
-    n = makeCtrl(pkt, x1e_qrtr::kTypeNewServer, 5u, 0x190u, 0x1u, 5u, 42u);
+    n = makeCtrl(pkt, x1_qrtr::kTypeNewServer, 5u, 0x190u, 0x1u, 5u, 42u);
     assert(qcom_glink_send(&adsp->g, ch, pkt, n) == QcomGlinkOk);
-    n = makeCtrl(pkt, x1e_qrtr::kTypeNewServer, 5u, 0u, 0u, 0u, 0u);
+    n = makeCtrl(pkt, x1_qrtr::kTypeNewServer, 5u, 0u, 0u, 0u, 0u);
     assert(qcom_glink_send(&adsp->g, ch, pkt, n) == QcomGlinkOk);
 }
 
@@ -218,15 +218,15 @@ void testGlinkLateOpenE2E()
     assert(strstr(host.g.unknown_names, "fastrpcglink-apps-dsp") != nullptr);
     assert(strstr(host.g.unknown_names, "IPCRTR") != nullptr);
 
-    // Host dynamically registers IPCRTR late (like sysctl -w debug.x1e_qrtr_probe=1)
-    x1e_qrtr::init(&host.qrtr, hostSend, &host);
+    // Host dynamically registers IPCRTR late (like sysctl -w debug.x1_qrtr_probe=1)
+    x1_qrtr::init(&host.qrtr, hostSend, &host);
     const QcomGlinkClient hostCli = { hostState, hostRecv };
     host.chan = qcom_glink_channel(&host.g, "IPCRTR", 1024u, 4u, host.rxStorage, &hostCli, &host, 0);
     assert(host.chan != nullptr && host.g.late_opens == 1u);
 
     for (int r = 0; r < 12; ++r) {
         qcom_glink_poll(&host.g);
-        x1e_qrtr::tick(&host.qrtr);
+        x1_qrtr::tick(&host.qrtr);
         qcom_glink_poll(&adsp.g);
         qcom_glink_poll(&host.g);
     }
@@ -237,7 +237,7 @@ void testGlinkLateOpenE2E()
     assert(host.qrtr.remoteNode == 5u);
     assert(host.qrtr.eolSeen == 1u);
     assert(host.qrtr.remoteCount == 1u);
-    assert(x1e_qrtr::findRemote(&host.qrtr, 0x190u) == 0);
+    assert(x1_qrtr::findRemote(&host.qrtr, 0x190u) == 0);
     assert(host.qrtr.remote[0].port == 42u);
 }
 
@@ -265,7 +265,7 @@ void testGlinkDeferredIntentNoHelloDrop()
     adsp.chan = qcom_glink_channel(&adsp.g, "IPCRTR", 1024u, 4u, adsp.rxStorage, &adspCli, &adsp, 1);
     assert(adsp.chan != nullptr);
 
-    x1e_qrtr::init(&host.qrtr, hostSend, &host);
+    x1_qrtr::init(&host.qrtr, hostSend, &host);
     // Use a separate client callback that waits for rx_ready before initiating QRTR HELLO
     const QcomGlinkClient hostCli = { nullptr, hostRecv };
     host.chan = qcom_glink_channel(&host.g, "IPCRTR", 1024u, 4u, host.rxStorage, &hostCli, &host, 0);
@@ -281,7 +281,7 @@ void testGlinkDeferredIntentNoHelloDrop()
 
     // ADSP attempts to send QRTR HELLO right away -> must fail with QcomGlinkAgain (no host intent yet!)
     uint8_t helloPkt[64];
-    uint32_t hlen = makeCtrl(helloPkt, x1e_qrtr::kTypeHello, 5u, 0, 0, 0, 0);
+    uint32_t hlen = makeCtrl(helloPkt, x1_qrtr::kTypeHello, 5u, 0, 0, 0, 0);
     assert(qcom_glink_send(&adsp.g, adsp.chan, helloPkt, hlen) == QcomGlinkAgain);
     // Poll so ADSP's RX_INTENT_REQ reaches host -> host must refuse because !rx_ready
     for (int r = 0; r < 4; ++r) {
@@ -310,21 +310,21 @@ void testGlinkDeferredIntentNoHelloDrop()
 void testServlocResponder()
 {
     WireCapture tx = {};
-    x1e_qrtr::State st;
-    x1e_qrtr::init(&st, captureSend, &tx);
+    x1_qrtr::State st;
+    x1_qrtr::init(&st, captureSend, &tx);
     st.servlocEnabled = 1u;
-    x1e_qrtr::onLinkState(&st, true);
+    x1_qrtr::onLinkState(&st, true);
     assert(tx.count == 1u); // HELLO
 
     uint8_t hello[64];
-    uint32_t hlen = makeCtrl(hello, x1e_qrtr::kTypeHello, 5u, 0, 0, 0, 0);
-    assert(x1e_qrtr::receive(&st, hello, hlen) == 0);
+    uint32_t hlen = makeCtrl(hello, x1_qrtr::kTypeHello, 5u, 0, 0, 0, 0);
+    assert(x1_qrtr::receive(&st, hello, hlen) == 0);
     assert(st.servlocAnnounced == 1u);
     assert(tx.count == 2u);
-    assert(x1e_qrtr::rd32(tx.pkts[1] + 4u) == x1e_qrtr::kTypeNewServer);
-    assert(x1e_qrtr::rd32(tx.pkts[1] + 36u) == x1e_qrtr::kSvcServloc);
-    assert(x1e_qrtr::rd32(tx.pkts[1] + 40u) == x1e_qrtr::kServlocInstance);
-    assert(x1e_qrtr::rd32(tx.pkts[1] + 48u) == x1e_qrtr::kPortServloc);
+    assert(x1_qrtr::rd32(tx.pkts[1] + 4u) == x1_qrtr::kTypeNewServer);
+    assert(x1_qrtr::rd32(tx.pkts[1] + 36u) == x1_qrtr::kSvcServloc);
+    assert(x1_qrtr::rd32(tx.pkts[1] + 40u) == x1_qrtr::kServlocInstance);
+    assert(x1_qrtr::rd32(tx.pkts[1] + 48u) == x1_qrtr::kPortServloc);
 
     const char svcName[] = "tms/servreg";
     uint8_t qmiReq[64] = {};
@@ -342,21 +342,21 @@ void testServlocResponder()
     const uint32_t qmiLen = 7u + tlvTotal;
 
     uint8_t dataFrame[128] = {};
-    x1e_qrtr::wr32(dataFrame + 0u,  x1e_qrtr::kVersion1);
-    x1e_qrtr::wr32(dataFrame + 4u,  x1e_qrtr::kTypeData);
-    x1e_qrtr::wr32(dataFrame + 8u,  5u);
-    x1e_qrtr::wr32(dataFrame + 12u, 77u);
-    x1e_qrtr::wr32(dataFrame + 16u, 0u);
-    x1e_qrtr::wr32(dataFrame + 20u, qmiLen);
-    x1e_qrtr::wr32(dataFrame + 24u, 1u);
-    x1e_qrtr::wr32(dataFrame + 28u, x1e_qrtr::kPortServloc);
+    x1_qrtr::wr32(dataFrame + 0u,  x1_qrtr::kVersion1);
+    x1_qrtr::wr32(dataFrame + 4u,  x1_qrtr::kTypeData);
+    x1_qrtr::wr32(dataFrame + 8u,  5u);
+    x1_qrtr::wr32(dataFrame + 12u, 77u);
+    x1_qrtr::wr32(dataFrame + 16u, 0u);
+    x1_qrtr::wr32(dataFrame + 20u, qmiLen);
+    x1_qrtr::wr32(dataFrame + 24u, 1u);
+    x1_qrtr::wr32(dataFrame + 28u, x1_qrtr::kPortServloc);
     memcpy(dataFrame + 32u, qmiReq, qmiLen);
 
-    assert(x1e_qrtr::receive(&st, dataFrame, 32u + ((qmiLen + 3u) & ~3u)) == 0);
+    assert(x1_qrtr::receive(&st, dataFrame, 32u + ((qmiLen + 3u) & ~3u)) == 0);
     assert(st.servlocReqs == 1u && st.servlocReplies == 1u && st.servlocFailed == 0u);
     assert(tx.count == 3u);
     const uint8_t *rep = tx.pkts[2];
-    const uint32_t repQmiLen = x1e_qrtr::rd32(rep + 20u);
+    const uint32_t repQmiLen = x1_qrtr::rd32(rep + 20u);
     QcomQmiMessage qm{};
     assert(qcom_qmi_parse(rep + 32u, repQmiLen, &qm) == 0);
     assert(qm.type == QCOM_QMI_RESPONSE && qm.transaction == 0x1234u && qm.message == 0x21u);

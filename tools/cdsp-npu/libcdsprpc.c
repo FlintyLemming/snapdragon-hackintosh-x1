@@ -1,12 +1,12 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /*
  * libcdsprpc.c: Clean-room userspace FastRPC & zero-copy Hexagon NPU runtime
- * for Snapdragon X Elite (X1E80100) on bare-metal macOS 27 (X1ECdspNpu).
+ * for Snapdragon X Elite (X1E80100) on bare-metal macOS 27 (X1CdspNpu).
  */
-#include "x1e_npu.h"
-#include "npud/x1e_npud_proto.h"
-#include "../stage1-kc/native-cdsp/X1ECdspAbi.h"
-#include "../stage1-kc/native-display/X1EFastRpcCore.h"
+#include "x1_npu.h"
+#include "npud/x1_npud_proto.h"
+#include "../stage1-kc/native-cdsp/X1CdspAbi.h"
+#include "../stage1-kc/native-display/X1FastRpcCore.h"
 
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOKitLib.h>
@@ -31,9 +31,9 @@
 #define MAX_LISTENER_DIRS  16u
 #define LST_IN_WIRE_CAP    16384u
 #define LST_OUT_WIRE_CAP   (512u * 1024u)
-#define X1E_SHM_TOKEN_MMAP 0x4D4D4150u
+#define X1_SHM_TOKEN_MMAP 0x4D4D4150u
 
-struct x1e_npu_session {
+struct x1_npu_session {
     io_connect_t    conn;
     pthread_mutex_t lock;
     int             is_daemon;
@@ -68,7 +68,7 @@ typedef struct {
 typedef struct {
     int                used;
     uint32_t           dsp_handle;
-    x1e_npu_session_t *sess;
+    x1_npu_session_t *sess;
 } mod_handle_slot_t;
 
 typedef struct {
@@ -82,14 +82,14 @@ typedef struct {
 } lst_dir_t;
 
 typedef struct {
-    x1e_npu_session_t *sess;
+    x1_npu_session_t *sess;
     lst_fd_t           fds[MAX_LISTENER_FDS];
     lst_dir_t          dirs[MAX_LISTENER_DIRS];
 } lst_ctx_t;
 
 static pthread_mutex_t   g_rt_lock = PTHREAD_MUTEX_INITIALIZER;
-static x1e_npu_session_t *g_def_sess = NULL;
-static int                g_unsigned_pref = 1; // X1E custom/open NPU modules default unsigned PD
+static x1_npu_session_t *g_def_sess = NULL;
+static int                g_unsigned_pref = 1; // X1 custom/open NPU modules default unsigned PD
 static rpcmem_slot_t      g_mem_slots[MAX_RPCMEM_SLOTS];
 static mod_handle_slot_t  g_mod_slots[MAX_HANDLE_SLOTS];
 
@@ -117,7 +117,7 @@ static int call_io(io_connect_t conn, uint32_t sel, const void *in, size_t in_sz
 
 static uint8_t *read_shell_file(size_t *out_len)
 {
-    const char *env_path = getenv("X1E_NPU_SHELL");
+    const char *env_path = getenv("X1_NPU_SHELL");
     for (int idx = -1; idx < (int)(sizeof(kShellPaths) / sizeof(kShellPaths[0])); ++idx) {
         const char *path = (idx < 0) ? env_path : kShellPaths[idx];
         if (!path || !*path) continue;
@@ -278,7 +278,7 @@ static int lst_eof_file(void *vctx, int fd, int *out_eof)
     return 0;
 }
 
-static int lst_stat_path(void *vctx, const char *path, X1EFrpcStat *out_st)
+static int lst_stat_path(void *vctx, const char *path, X1FrpcStat *out_st)
 {
     (void)vctx;
     if (!path || !out_st) return -1;
@@ -302,7 +302,7 @@ static int lst_stat_path(void *vctx, const char *path, X1EFrpcStat *out_st)
 
 static int npu_debug_enabled(void)
 {
-    const char *e = getenv("X1E_NPU_DEBUG");
+    const char *e = getenv("X1_NPU_DEBUG");
     return (e && *e && strcmp(e, "0") != 0) ? 1 : 0;
 }
 
@@ -311,44 +311,44 @@ static void lst_log_call(void *vctx, uint32_t handle, uint32_t method, uint32_t 
 {
     (void)vctx;
     if (npu_debug_enabled()) {
-        fprintf(stderr, "[x1e-npu-lst] h=%u m=%u sc=0x%x rc=0x%x path=%s\n",
+        fprintf(stderr, "[x1-npu-lst] h=%u m=%u sc=0x%x rc=0x%x path=%s\n",
                 handle, method, sc, rc, path ? path : "");
     }
 }
 
-static int invoke_direct_raw(x1e_npu_session_t *s, uint32_t handle, uint32_t sc,
-                             const x1e_npu_arg_t *args, uint32_t timeout_ms);
+static int invoke_direct_raw(x1_npu_session_t *s, uint32_t handle, uint32_t sc,
+                             const x1_npu_arg_t *args, uint32_t timeout_ms);
 
 static void *userpd_listener_main(void *arg)
 {
-    x1e_npu_session_t *sess = (x1e_npu_session_t *)arg;
+    x1_npu_session_t *sess = (x1_npu_session_t *)arg;
     lst_ctx_t ctx;
     memset(&ctx, 0, sizeof(ctx));
     ctx.sess = sess;
 
     /* Use zero-copy mapped DMA buffers so reverse listener payloads (e.g. skel ELF reads)
      * bypass the kernel's kInlineMaxBytes (120 KB) inline bounce limit. */
-    x1e_npu_buf_t in_dma, out_dma;
+    x1_npu_buf_t in_dma, out_dma;
     memset(&in_dma, 0, sizeof(in_dma));
     memset(&out_dma, 0, sizeof(out_dma));
     uint8_t *in_wire = NULL;
     uint8_t *out_wire = NULL;
     int use_dma = (!sess->is_daemon &&
-                   x1e_npu_alloc(sess, LST_IN_WIRE_CAP, 0, &in_dma) == 0 &&
-                   x1e_npu_alloc(sess, LST_OUT_WIRE_CAP, 0, &out_dma) == 0);
+                   x1_npu_alloc(sess, LST_IN_WIRE_CAP, 0, &in_dma) == 0 &&
+                   x1_npu_alloc(sess, LST_OUT_WIRE_CAP, 0, &out_dma) == 0);
     if (use_dma) {
         in_wire  = (uint8_t *)in_dma.cpu_ptr;
         out_wire = (uint8_t *)out_dma.cpu_ptr;
     } else {
-        if (in_dma.buf_id) x1e_npu_free(sess, &in_dma);
-        if (out_dma.buf_id) x1e_npu_free(sess, &out_dma);
+        if (in_dma.buf_id) x1_npu_free(sess, &in_dma);
+        if (out_dma.buf_id) x1_npu_free(sess, &out_dma);
         in_wire  = (uint8_t *)malloc(LST_IN_WIRE_CAP);
         out_wire = (uint8_t *)malloc(LST_OUT_WIRE_CAP);
     }
     if (!in_wire || !out_wire) {
         if (use_dma) {
-            x1e_npu_free(sess, &in_dma);
-            x1e_npu_free(sess, &out_dma);
+            x1_npu_free(sess, &in_dma);
+            x1_npu_free(sess, &out_dma);
         } else {
             free(in_wire);
             free(out_wire);
@@ -364,24 +364,24 @@ static void *userpd_listener_main(void *arg)
 
     uint32_t lst_h   = 7u; /* adsp_listener1 */
     uint32_t next2_m = 6u; /* adsp_listener1_next2 */
-    int rc = invoke_direct_raw(sess, lst_h, X1E_NPU_SCALARS_MAKE(5u, 0u, 0u), NULL, 5000u);
+    int rc = invoke_direct_raw(sess, lst_h, X1_NPU_SCALARS_MAKE(5u, 0u, 0u), NULL, 5000u);
     if (rc == -ETIMEDOUT) {
         __atomic_fetch_add(&sess->usr_invoke_timeouts, 1ULL, __ATOMIC_RELAXED);
     }
     if (npu_debug_enabled()) {
-        fprintf(stderr, "[x1e-npu-lst] adsp_listener1_init2(h=7,m=5) rc=0x%x\n", (unsigned)rc);
+        fprintf(stderr, "[x1-npu-lst] adsp_listener1_init2(h=7,m=5) rc=0x%x\n", (unsigned)rc);
     }
     if (rc != 0) {
-        lst_h   = X1E_FRPC_HANDLE_LISTENER; /* 3 */
-        next2_m = X1E_FRPC_LISTENER_NEXT2;  /* 4 */
+        lst_h   = X1_FRPC_HANDLE_LISTENER; /* 3 */
+        next2_m = X1_FRPC_LISTENER_NEXT2;  /* 4 */
         rc = invoke_direct_raw(sess, lst_h,
-                               X1E_NPU_SCALARS_MAKE(X1E_FRPC_LISTENER_INIT2, 0u, 0u),
+                               X1_NPU_SCALARS_MAKE(X1_FRPC_LISTENER_INIT2, 0u, 0u),
                                NULL, 5000u);
         if (rc == -ETIMEDOUT) {
             __atomic_fetch_add(&sess->usr_invoke_timeouts, 1ULL, __ATOMIC_RELAXED);
         }
         if (npu_debug_enabled()) {
-            fprintf(stderr, "[x1e-npu-lst] adsp_listener_init2(h=3,m=3) rc=0x%x\n", (unsigned)rc);
+            fprintf(stderr, "[x1-npu-lst] adsp_listener_init2(h=3,m=3) rc=0x%x\n", (unsigned)rc);
         }
     }
 
@@ -395,8 +395,8 @@ static void *userpd_listener_main(void *arg)
 
     if (rc != 0) {
         if (use_dma) {
-            x1e_npu_free(sess, &in_dma);
-            x1e_npu_free(sess, &out_dma);
+            x1_npu_free(sess, &in_dma);
+            x1_npu_free(sess, &out_dma);
         } else {
             free(in_wire);
             free(out_wire);
@@ -408,7 +408,7 @@ static void *userpd_listener_main(void *arg)
         return NULL;
     }
 
-    X1EAppsStdOps ops;
+    X1AppsStdOps ops;
     memset(&ops, 0, sizeof(ops));
     ops.ctx        = &ctx;
     ops.open_file  = lst_open_file;
@@ -425,14 +425,14 @@ static void *userpd_listener_main(void *arg)
     while (sess->lst_running) {
         uint32_t in0[4]  = { ret_rctx, ret_res, ret_out_len, LST_IN_WIRE_CAP };
         uint32_t out0[4] = { 0u, 0u, 0u, 0u };
-        x1e_npu_arg_t args[4] = {
+        x1_npu_arg_t args[4] = {
             { in0, sizeof(in0), 0u, 0u },
             { out_dma.buf_id ? NULL : out_wire, ret_out_len, (ret_out_len > 0u && out_dma.buf_id) ? out_dma.buf_id : 0u, 0u },
             { out0, sizeof(out0), 0u, 0u },
             { in_dma.buf_id ? NULL : in_wire, LST_IN_WIRE_CAP, in_dma.buf_id, 0u },
         };
         int nrc = invoke_direct_raw(sess, lst_h,
-                                    X1E_NPU_SCALARS_MAKE(next2_m, 2u, 2u),
+                                    X1_NPU_SCALARS_MAKE(next2_m, 2u, 2u),
                                     args, 2500u);
         if (nrc == -ETIMEDOUT) {
             /* Kernel increments gMux.invokeTimeout whenever next2 hits its 2500ms idle poll. */
@@ -442,21 +442,21 @@ static void *userpd_listener_main(void *arg)
         }
         if (nrc != 0) {
             if (npu_debug_enabled()) {
-                fprintf(stderr, "[x1e-npu-lst] next2 exit rc=0x%x running=%d\n",
+                fprintf(stderr, "[x1-npu-lst] next2 exit rc=0x%x running=%d\n",
                         (unsigned)nrc, sess->lst_running);
             }
             break;
         }
         uint32_t out_len = 0u;
         if (out0[3] <= LST_IN_WIRE_CAP) {
-            ret_res = x1e_frpc_dispatch_reverse(&ops, out0[1], out0[2],
+            ret_res = x1_frpc_dispatch_reverse(&ops, out0[1], out0[2],
                                                 in_wire, out0[3],
                                                 out_wire, LST_OUT_WIRE_CAP, &out_len);
         } else {
-            ret_res = X1E_FRPC_AEE_ENOMEMORY;
+            ret_res = X1_FRPC_AEE_ENOMEMORY;
         }
         if (npu_debug_enabled()) {
-            fprintf(stderr, "[x1e-npu-lst] rev rctx=0x%x h=%u sc=0x%x in=%u -> res=0x%x out=%u\n",
+            fprintf(stderr, "[x1-npu-lst] rev rctx=0x%x h=%u sc=0x%x in=%u -> res=0x%x out=%u\n",
                     out0[0], out0[1], out0[2], out0[3], ret_res, out_len);
         }
         ret_rctx = out0[0];
@@ -467,8 +467,8 @@ static void *userpd_listener_main(void *arg)
         if (ctx.fds[i].used && ctx.fds[i].fp) fclose(ctx.fds[i].fp);
     }
     if (use_dma) {
-        x1e_npu_free(sess, &in_dma);
-        x1e_npu_free(sess, &out_dma);
+        x1_npu_free(sess, &in_dma);
+        x1_npu_free(sess, &out_dma);
     } else {
         free(in_wire);
         free(out_wire);
@@ -520,7 +520,7 @@ static int npud_connect(void)
     struct sockaddr_un addr;
     memset(&addr, 0, sizeof(addr));
     addr.sun_family = AF_UNIX;
-    snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", X1E_NPUD_SOCK_PATH);
+    snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", X1_NPUD_SOCK_PATH);
     if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
         close(fd);
         return -1;
@@ -528,12 +528,12 @@ static int npud_connect(void)
     return fd;
 }
 
-static int npud_call_fd(x1e_npu_session_t *s, uint16_t cmd,
+static int npud_call_fd(x1_npu_session_t *s, uint16_t cmd,
                         const void *req, uint32_t req_len, int send_fd,
                         void *resp, uint32_t resp_cap, uint32_t *out_resp_len)
 {
     pthread_mutex_lock(&s->lock);
-    x1e_npud_hdr_t h = { X1E_NPUD_MAGIC, cmd, 0u, 0, req_len };
+    x1_npud_hdr_t h = { X1_NPUD_MAGIC, cmd, 0u, 0, req_len };
     int err = 0;
     if (send_fd >= 0) {
         uint8_t cbuf[CMSG_SPACE(sizeof(int))];
@@ -560,10 +560,10 @@ static int npud_call_fd(x1e_npu_session_t *s, uint16_t cmd,
         if (npud_write_all(s->daemon_fd, req, req_len) != 0) err = -EIO;
     }
 
-    x1e_npud_hdr_t rh;
+    x1_npud_hdr_t rh;
     memset(&rh, 0, sizeof(rh));
     if (!err && npud_read_all(s->daemon_fd, &rh, sizeof(rh)) != 0) err = -EIO;
-    if (!err && rh.magic != X1E_NPUD_MAGIC) err = -EPROTO;
+    if (!err && rh.magic != X1_NPUD_MAGIC) err = -EPROTO;
     if (!err && rh.payload_len > 0u) {
         uint32_t read_len = (rh.payload_len <= resp_cap && resp) ? rh.payload_len : 0u;
         if (read_len > 0u) {
@@ -587,18 +587,18 @@ static int npud_call_fd(x1e_npu_session_t *s, uint16_t cmd,
     return rh.status;
 }
 
-int x1e_npu_open(x1e_npu_session_t **out_sess, int unsigned_pd)
+int x1_npu_open(x1_npu_session_t **out_sess, int unsigned_pd)
 {
     if (!out_sess) return -EINVAL;
     *out_sess = NULL;
 
-    const char *denv = getenv("X1E_NPU_DAEMON");
+    const char *denv = getenv("X1_NPU_DAEMON");
     int try_daemon = (!denv || strcmp(denv, "0") != 0) ? 1 : 0;
     int force_daemon = (denv && strcmp(denv, "1") == 0) ? 1 : 0;
     if (try_daemon) {
         int dfd = npud_connect();
         if (dfd >= 0) {
-            x1e_npu_session_t *s = (x1e_npu_session_t *)calloc(1u, sizeof(*s));
+            x1_npu_session_t *s = (x1_npu_session_t *)calloc(1u, sizeof(*s));
             if (!s) { close(dfd); return -ENOMEM; }
             s->is_daemon = 1;
             s->daemon_fd = dfd;
@@ -607,20 +607,20 @@ int x1e_npu_open(x1e_npu_session_t **out_sess, int unsigned_pd)
             pthread_mutex_init(&s->lock, NULL);
             pthread_mutex_init(&s->lst_lock, NULL);
             pthread_cond_init(&s->lst_cond, NULL);
-            x1e_npud_hello_resp_t hr;
+            x1_npud_hello_resp_t hr;
             memset(&hr, 0, sizeof(hr));
             uint32_t hlen = 0u;
-            if (npud_call_fd(s, X1E_NPUD_CMD_HELLO, NULL, 0u, -1, &hr, sizeof(hr), &hlen) == 0 &&
+            if (npud_call_fd(s, X1_NPUD_CMD_HELLO, NULL, 0u, -1, &hr, sizeof(hr), &hlen) == 0 &&
                 hlen >= sizeof(hr)) {
                 *out_sess = s;
                 return 0;
             }
-            x1e_npu_close(s);
+            x1_npu_close(s);
         }
         if (force_daemon) return -ECONNREFUSED;
     }
 
-    CFMutableDictionaryRef match = IOServiceMatching(X1E_CDSP_SERVICE_NAME);
+    CFMutableDictionaryRef match = IOServiceMatching(X1_CDSP_SERVICE_NAME);
     if (!match) return -ENODEV;
     io_service_t svc = IOServiceGetMatchingService(kIOMainPortDefault, match);
     if (!svc) return -ENODEV;
@@ -630,7 +630,7 @@ int x1e_npu_open(x1e_npu_session_t **out_sess, int unsigned_pd)
     IOObjectRelease(svc);
     if (kr != KERN_SUCCESS || !conn) return -EIO;
 
-    x1e_npu_session_t *s = (x1e_npu_session_t *)calloc(1u, sizeof(*s));
+    x1_npu_session_t *s = (x1_npu_session_t *)calloc(1u, sizeof(*s));
     if (!s) { IOServiceClose(conn); return -ENOMEM; }
     s->conn = conn;
     s->unsigned_pd = unsigned_pd ? 1 : 0;
@@ -638,33 +638,33 @@ int x1e_npu_open(x1e_npu_session_t **out_sess, int unsigned_pd)
     pthread_mutex_init(&s->lst_lock, NULL);
     pthread_cond_init(&s->lst_cond, NULL);
 
-    x1e_npu_info_t info;
-    if (x1e_npu_get_info(s, &info) != 0 || !info.cdsp_ready || !info.glink_up) {
-        x1e_npu_close(s);
+    x1_npu_info_t info;
+    if (x1_npu_get_info(s, &info) != 0 || !info.cdsp_ready || !info.glink_up) {
+        x1_npu_close(s);
         return -EAGAIN;
     }
 
     size_t shell_len = 0;
     uint8_t *shell = read_shell_file(&shell_len);
     if (!shell) {
-        x1e_npu_close(s);
+        x1_npu_close(s);
         return -ENOENT;
     }
 
-    struct X1ECdspCreateArgs carg;
+    struct X1CdspCreateArgs carg;
     memset(&carg, 0, sizeof(carg));
     carg.shellUserVa  = (uint64_t)(uintptr_t)shell;
     carg.shellLen     = (uint32_t)shell_len;
-    carg.attrs        = unsigned_pd ? X1E_CDSP_ATTR_UNSIGNED_MODULE : 0u;
+    carg.attrs        = unsigned_pd ? X1_CDSP_ATTR_UNSIGNED_MODULE : 0u;
     carg.initMemBytes = 8u * 1024u * 1024u;
-    snprintf(carg.comm, sizeof(carg.comm), "x1e-npu-%d", (int)getpid());
+    snprintf(carg.comm, sizeof(carg.comm), "x1-npu-%d", (int)getpid());
 
     size_t out_sz = sizeof(carg);
-    int rc = call_io(s->conn, X1ECdspMethodInitCreate, &carg, sizeof(carg), &carg, &out_sz);
+    int rc = call_io(s->conn, X1CdspMethodInitCreate, &carg, sizeof(carg), &carg, &out_sz);
     free(shell);
     if (rc != 0 || carg.dspRet != 0) {
         int ret = carg.dspRet ? carg.dspRet : -EIO;
-        x1e_npu_close(s);
+        x1_npu_close(s);
         return ret;
     }
 
@@ -691,7 +691,7 @@ int x1e_npu_open(x1e_npu_session_t **out_sess, int unsigned_pd)
     return 0;
 }
 
-void x1e_npu_close(x1e_npu_session_t *s)
+void x1_npu_close(x1_npu_session_t *s)
 {
     if (!s) return;
     if (s->is_daemon) {
@@ -739,17 +739,17 @@ void x1e_npu_close(x1e_npu_session_t *s)
     free(s);
 }
 
-int x1e_npu_get_info(x1e_npu_session_t *s, x1e_npu_info_t *out_info)
+int x1_npu_get_info(x1_npu_session_t *s, x1_npu_info_t *out_info)
 {
     if (!s || !out_info) return -EINVAL;
     if (s->is_daemon) {
         uint32_t rlen = 0u;
-        return npud_call_fd(s, X1E_NPUD_CMD_GET_INFO, NULL, 0u, -1, out_info, sizeof(*out_info), &rlen);
+        return npud_call_fd(s, X1_NPUD_CMD_GET_INFO, NULL, 0u, -1, out_info, sizeof(*out_info), &rlen);
     }
-    struct X1ECdspInfo ki;
+    struct X1CdspInfo ki;
     memset(&ki, 0, sizeof(ki));
     size_t out_sz = sizeof(ki);
-    int rc = call_io(s->conn, X1ECdspMethodGetInfo, NULL, 0u, &ki, &out_sz);
+    int rc = call_io(s->conn, X1CdspMethodGetInfo, NULL, 0u, &ki, &out_sz);
     if (rc != 0) return -EIO;
     out_info->abi_version  = ki.abiVersion;
     out_info->cdsp_ready   = ki.cdspReady;
@@ -764,7 +764,7 @@ int x1e_npu_get_info(x1e_npu_session_t *s, x1e_npu_info_t *out_info)
     return 0;
 }
 
-int x1e_npu_alloc(x1e_npu_session_t *s, size_t bytes, int contig, x1e_npu_buf_t *out_buf)
+int x1_npu_alloc(x1_npu_session_t *s, size_t bytes, int contig, x1_npu_buf_t *out_buf)
 {
     (void)contig;
     if (!s || !bytes || !out_buf) return -EINVAL;
@@ -772,7 +772,7 @@ int x1e_npu_alloc(x1e_npu_session_t *s, size_t bytes, int contig, x1e_npu_buf_t 
 
     const size_t aligned = (bytes + 4095u) & ~4095u;
     if (s->is_daemon) {
-        char tmpl[] = "/tmp/x1e-npu-shm.XXXXXX";
+        char tmpl[] = "/tmp/x1-npu-shm.XXXXXX";
         int fd = mkstemp(tmpl);
         if (fd < 0) return -errno;
         unlink(tmpl);
@@ -787,18 +787,18 @@ int x1e_npu_alloc(x1e_npu_session_t *s, size_t bytes, int contig, x1e_npu_buf_t 
         }
         memset(ptr, 0, aligned);
 
-        x1e_npud_alloc_req_t req = { (uint64_t)bytes, (uint64_t)aligned };
-        x1e_npud_alloc_resp_t resp;
+        x1_npud_alloc_req_t req = { (uint64_t)bytes, (uint64_t)aligned };
+        x1_npud_alloc_resp_t resp;
         memset(&resp, 0, sizeof(resp));
         uint32_t rlen = 0u;
-        int rc = npud_call_fd(s, X1E_NPUD_CMD_ALLOC_SHM, &req, sizeof(req), fd, &resp, sizeof(resp), &rlen);
+        int rc = npud_call_fd(s, X1_NPUD_CMD_ALLOC_SHM, &req, sizeof(req), fd, &resp, sizeof(resp), &rlen);
         close(fd);
         if (rc != 0 || rlen < sizeof(resp) || !resp.buf_id) {
             munmap(ptr, aligned);
             return rc ? rc : -EIO;
         }
         out_buf->buf_id       = resp.buf_id;
-        out_buf->cpu_token    = X1E_SHM_TOKEN_MMAP;
+        out_buf->cpu_token    = X1_SHM_TOKEN_MMAP;
         out_buf->size         = (uint64_t)bytes;
         out_buf->aligned_size = resp.aligned_size;
         out_buf->dsp_iova     = resp.dsp_iova;
@@ -811,11 +811,11 @@ int x1e_npu_alloc(x1e_npu_session_t *s, size_t bytes, int contig, x1e_npu_buf_t 
     if (!ptr) return -ENOMEM;
     memset(ptr, 0, aligned);
 
-    struct X1ECdspBufImportIn in = { (uint64_t)(uintptr_t)ptr, (uint64_t)aligned, 0u, 0u };
-    struct X1ECdspBufImportOut out;
+    struct X1CdspBufImportIn in = { (uint64_t)(uintptr_t)ptr, (uint64_t)aligned, 0u, 0u };
+    struct X1CdspBufImportOut out;
     memset(&out, 0, sizeof(out));
     size_t out_sz = sizeof(out);
-    if (call_io(s->conn, X1ECdspMethodBufImport, &in, sizeof(in), &out, &out_sz) != 0) {
+    if (call_io(s->conn, X1CdspMethodBufImport, &in, sizeof(in), &out, &out_sz) != 0) {
         free(ptr);
         return -ENOMEM;
     }
@@ -830,16 +830,16 @@ int x1e_npu_alloc(x1e_npu_session_t *s, size_t bytes, int contig, x1e_npu_buf_t 
     return 0;
 }
 
-int x1e_npu_import(x1e_npu_session_t *s, void *user_ptr, size_t bytes, x1e_npu_buf_t *out_buf)
+int x1_npu_import(x1_npu_session_t *s, void *user_ptr, size_t bytes, x1_npu_buf_t *out_buf)
 {
     if (!s || !user_ptr || (((uintptr_t)user_ptr) & 4095u) || !bytes || !out_buf) return -EINVAL;
     memset(out_buf, 0, sizeof(*out_buf));
 
-    struct X1ECdspBufImportIn in = { (uint64_t)(uintptr_t)user_ptr, (uint64_t)bytes, 0u, 0u };
-    struct X1ECdspBufImportOut out;
+    struct X1CdspBufImportIn in = { (uint64_t)(uintptr_t)user_ptr, (uint64_t)bytes, 0u, 0u };
+    struct X1CdspBufImportOut out;
     memset(&out, 0, sizeof(out));
     size_t out_sz = sizeof(out);
-    if (call_io(s->conn, X1ECdspMethodBufImport, &in, sizeof(in), &out, &out_sz) != 0)
+    if (call_io(s->conn, X1CdspMethodBufImport, &in, sizeof(in), &out, &out_sz) != 0)
         return -ENOMEM;
 
     out_buf->buf_id       = out.bufId;
@@ -851,17 +851,17 @@ int x1e_npu_import(x1e_npu_session_t *s, void *user_ptr, size_t bytes, x1e_npu_b
     return 0;
 }
 
-int x1e_npu_import_iosurface(x1e_npu_session_t *s, uint32_t surface_id, size_t bytes, x1e_npu_buf_t *out_buf)
+int x1_npu_import_iosurface(x1_npu_session_t *s, uint32_t surface_id, size_t bytes, x1_npu_buf_t *out_buf)
 {
     if (!s || !surface_id || !out_buf) return -EINVAL;
     memset(out_buf, 0, sizeof(*out_buf));
 
     if (s->is_daemon) {
-        x1e_npud_import_iosurf_req_t req = { surface_id, 0u, (uint64_t)bytes };
-        x1e_npud_alloc_resp_t resp;
+        x1_npud_import_iosurf_req_t req = { surface_id, 0u, (uint64_t)bytes };
+        x1_npud_alloc_resp_t resp;
         memset(&resp, 0, sizeof(resp));
         uint32_t rlen = 0u;
-        int rc = npud_call_fd(s, X1E_NPUD_CMD_IMPORT_IOSURF, &req, sizeof(req), -1, &resp, sizeof(resp), &rlen);
+        int rc = npud_call_fd(s, X1_NPUD_CMD_IMPORT_IOSURF, &req, sizeof(req), -1, &resp, sizeof(resp), &rlen);
         if (rc != 0 || rlen < sizeof(resp) || !resp.buf_id)
             return rc ? rc : -EIO;
         out_buf->buf_id       = resp.buf_id;
@@ -874,11 +874,11 @@ int x1e_npu_import_iosurface(x1e_npu_session_t *s, uint32_t surface_id, size_t b
         return 0;
     }
 
-    struct X1ECdspBufImportIn in = { (uint64_t)surface_id, (uint64_t)bytes, X1E_CDSP_IMPORT_IOSURFACE, 0u };
-    struct X1ECdspBufImportOut out;
+    struct X1CdspBufImportIn in = { (uint64_t)surface_id, (uint64_t)bytes, X1_CDSP_IMPORT_IOSURFACE, 0u };
+    struct X1CdspBufImportOut out;
     memset(&out, 0, sizeof(out));
     size_t out_sz = sizeof(out);
-    if (call_io(s->conn, X1ECdspMethodBufImport, &in, sizeof(in), &out, &out_sz) != 0)
+    if (call_io(s->conn, X1CdspMethodBufImport, &in, sizeof(in), &out, &out_sz) != 0)
         return -ENOMEM;
 
     out_buf->buf_id       = out.bufId;
@@ -891,35 +891,35 @@ int x1e_npu_import_iosurface(x1e_npu_session_t *s, uint32_t surface_id, size_t b
     return 0;
 }
 
-void x1e_npu_free(x1e_npu_session_t *s, x1e_npu_buf_t *buf)
+void x1_npu_free(x1_npu_session_t *s, x1_npu_buf_t *buf)
 {
     if (!s || !buf || !buf->buf_id) return;
     if (s->is_daemon) {
-        x1e_npud_free_req_t req = { buf->buf_id, 0u };
-        (void)npud_call_fd(s, X1E_NPUD_CMD_FREE_SHM, &req, sizeof(req), -1, NULL, 0u, NULL);
+        x1_npud_free_req_t req = { buf->buf_id, 0u };
+        (void)npud_call_fd(s, X1_NPUD_CMD_FREE_SHM, &req, sizeof(req), -1, NULL, 0u, NULL);
         if (buf->owned && buf->cpu_ptr) {
-            if (buf->cpu_token == X1E_SHM_TOKEN_MMAP) munmap(buf->cpu_ptr, (size_t)buf->aligned_size);
+            if (buf->cpu_token == X1_SHM_TOKEN_MMAP) munmap(buf->cpu_ptr, (size_t)buf->aligned_size);
             else free(buf->cpu_ptr);
         }
         memset(buf, 0, sizeof(*buf));
         return;
     }
-    struct X1ECdspBufFreeIn in = { buf->buf_id, 0u };
-    call_io(s->conn, X1ECdspMethodBufFree, &in, sizeof(in), NULL, NULL);
+    struct X1CdspBufFreeIn in = { buf->buf_id, 0u };
+    call_io(s->conn, X1CdspMethodBufFree, &in, sizeof(in), NULL, NULL);
     if (buf->owned && buf->cpu_ptr) {
         free(buf->cpu_ptr);
     }
     memset(buf, 0, sizeof(*buf));
 }
 
-int x1e_npu_invoke(x1e_npu_session_t *s, uint32_t handle, uint32_t sc, const x1e_npu_arg_t *args, uint32_t timeout_ms)
+int x1_npu_invoke(x1_npu_session_t *s, uint32_t handle, uint32_t sc, const x1_npu_arg_t *args, uint32_t timeout_ms)
 {
     if (!s || !s->pd_ready) return -ENOTCONN;
     if (s->is_daemon) {
         uint32_t n_in  = (sc >> 16) & 0xFFu;
         uint32_t n_out = (sc >> 8) & 0xFFu;
         uint32_t total = n_in + n_out + ((sc >> 4) & 0xFu) + (sc & 0xFu);
-        if (total > X1E_CDSP_MAX_INVOKE_ARGS) return -EINVAL;
+        if (total > X1_CDSP_MAX_INVOKE_ARGS) return -EINVAL;
 
         size_t in_bytes = 0u, out_bytes = 0u;
         for (uint32_t i = 0u; i < total; ++i) {
@@ -928,17 +928,17 @@ int x1e_npu_invoke(x1e_npu_session_t *s, uint32_t handle, uint32_t sc, const x1e
                 else if (i < n_in + n_out) out_bytes += args[i].len;
             }
         }
-        size_t pkt_sz = sizeof(x1e_npud_invoke_req_t) + (size_t)total * sizeof(x1e_npud_arg_desc_t) + in_bytes;
+        size_t pkt_sz = sizeof(x1_npud_invoke_req_t) + (size_t)total * sizeof(x1_npud_arg_desc_t) + in_bytes;
         uint8_t *pkt = (uint8_t *)malloc(pkt_sz);
         if (!pkt) return -ENOMEM;
 
-        x1e_npud_invoke_req_t *req = (x1e_npud_invoke_req_t *)pkt;
+        x1_npud_invoke_req_t *req = (x1_npud_invoke_req_t *)pkt;
         req->handle = handle;
         req->sc = sc;
         req->timeout_ms = timeout_ms;
         req->n_args = total;
-        x1e_npud_arg_desc_t *descs = (x1e_npud_arg_desc_t *)(pkt + sizeof(*req));
-        size_t cursor = sizeof(*req) + (size_t)total * sizeof(x1e_npud_arg_desc_t);
+        x1_npud_arg_desc_t *descs = (x1_npud_arg_desc_t *)(pkt + sizeof(*req));
+        size_t cursor = sizeof(*req) + (size_t)total * sizeof(x1_npud_arg_desc_t);
 
         for (uint32_t i = 0u; i < total; ++i) {
             memset(&descs[i], 0, sizeof(descs[i]));
@@ -956,17 +956,17 @@ int x1e_npu_invoke(x1e_npu_session_t *s, uint32_t handle, uint32_t sc, const x1e
             }
         }
 
-        size_t resp_cap = sizeof(x1e_npud_invoke_resp_t) + out_bytes;
+        size_t resp_cap = sizeof(x1_npud_invoke_resp_t) + out_bytes;
         uint8_t *resp_buf = (uint8_t *)malloc(resp_cap);
         if (!resp_buf) { free(pkt); return -ENOMEM; }
         uint32_t rlen = 0u;
-        int rc = npud_call_fd(s, X1E_NPUD_CMD_INVOKE, pkt, (uint32_t)pkt_sz, -1, resp_buf, (uint32_t)resp_cap, &rlen);
+        int rc = npud_call_fd(s, X1_NPUD_CMD_INVOKE, pkt, (uint32_t)pkt_sz, -1, resp_buf, (uint32_t)resp_cap, &rlen);
         free(pkt);
-        if (rc != 0 || rlen < sizeof(x1e_npud_invoke_resp_t)) {
+        if (rc != 0 || rlen < sizeof(x1_npud_invoke_resp_t)) {
             free(resp_buf);
             return rc ? rc : -EIO;
         }
-        const x1e_npud_invoke_resp_t *ir = (const x1e_npud_invoke_resp_t *)resp_buf;
+        const x1_npud_invoke_resp_t *ir = (const x1_npud_invoke_resp_t *)resp_buf;
         size_t ooff = sizeof(*ir);
         for (uint32_t i = n_in; i < n_in + n_out && i < total; ++i) {
             if (args[i].buf_id == 0u && args[i].len > 0u && args[i].ptr && ooff + args[i].len <= rlen) {
@@ -986,32 +986,32 @@ int x1e_npu_invoke(x1e_npu_session_t *s, uint32_t handle, uint32_t sc, const x1e
     return rc;
 }
 
-static int invoke_direct_raw(x1e_npu_session_t *s, uint32_t handle, uint32_t sc,
-                             const x1e_npu_arg_t *args, uint32_t timeout_ms)
+static int invoke_direct_raw(x1_npu_session_t *s, uint32_t handle, uint32_t sc,
+                             const x1_npu_arg_t *args, uint32_t timeout_ms)
 {
-    struct X1ECdspInvokeIn in;
+    struct X1CdspInvokeIn in;
     memset(&in, 0, sizeof(in));
     in.handle    = handle;
     in.sc        = sc;
     in.timeoutMs = timeout_ms;
 
     uint32_t total = ((sc >> 16) & 0xFFu) + ((sc >> 8) & 0xFFu) + ((sc >> 4) & 0xFu) + (sc & 0xFu);
-    if (total > X1E_CDSP_MAX_INVOKE_ARGS) return -EINVAL;
+    if (total > X1_CDSP_MAX_INVOKE_ARGS) return -EINVAL;
     for (uint32_t i = 0; i < total; ++i) {
         in.args[i].bufId  = args[i].buf_id;
         in.args[i].length = args[i].len;
         in.args[i].ptr    = args[i].buf_id ? (uint64_t)args[i].offset : (uint64_t)(uintptr_t)args[i].ptr;
     }
 
-    struct X1ECdspInvokeOut out = { -1, 0u };
+    struct X1CdspInvokeOut out = { -1, 0u };
     size_t out_sz = sizeof(out);
-    int rc = call_io(s->conn, X1ECdspMethodInvoke, &in, sizeof(in), &out, &out_sz);
+    int rc = call_io(s->conn, X1CdspMethodInvoke, &in, sizeof(in), &out, &out_sz);
     if (rc == (int)kIOReturnTimeout) return -ETIMEDOUT;
     if (rc != 0) return -EIO;
     return out.dspRet;
 }
 
-int x1e_npu_get_timeout_stats(x1e_npu_session_t *s, uint64_t *listener_to, uint64_t *invoke_to)
+int x1_npu_get_timeout_stats(x1_npu_session_t *s, uint64_t *listener_to, uint64_t *invoke_to)
 {
     if (!s) return -EINVAL;
     if (s->is_daemon) return -ENOTSUP;
@@ -1020,18 +1020,18 @@ int x1e_npu_get_timeout_stats(x1e_npu_session_t *s, uint64_t *listener_to, uint6
     return 0;
 }
 
-int x1e_npu_perf_vote(x1e_npu_session_t *s, int enable, uint32_t nsp_level)
+int x1_npu_perf_vote(x1_npu_session_t *s, int enable, uint32_t nsp_level)
 {
     if (!s) return -EINVAL;
     if (s->is_daemon) {
-        x1e_npud_perf_req_t req = { enable ? 1 : 0, nsp_level };
-        return npud_call_fd(s, X1E_NPUD_CMD_PERF_VOTE, &req, sizeof(req), -1, NULL, 0u, NULL);
+        x1_npud_perf_req_t req = { enable ? 1 : 0, nsp_level };
+        return npud_call_fd(s, X1_NPUD_CMD_PERF_VOTE, &req, sizeof(req), -1, NULL, 0u, NULL);
     }
-    struct X1ECdspPerfVoteIn in = { enable ? 1u : 0u, nsp_level };
-    return call_io(s->conn, X1ECdspMethodPerfVote, &in, sizeof(in), NULL, NULL);
+    struct X1CdspPerfVoteIn in = { enable ? 1u : 0u, nsp_level };
+    return call_io(s->conn, X1CdspMethodPerfVote, &in, sizeof(in), NULL, NULL);
 }
 
-int x1e_npu_module_open(x1e_npu_session_t *s, const char *uri, uint32_t *out_handle, char *err_buf, size_t err_cap)
+int x1_npu_module_open(x1_npu_session_t *s, const char *uri, uint32_t *out_handle, char *err_buf, size_t err_cap)
 {
     if (!s || !uri || !out_handle) return -EINVAL;
     *out_handle = 0u;
@@ -1039,19 +1039,19 @@ int x1e_npu_module_open(x1e_npu_session_t *s, const char *uri, uint32_t *out_han
         uint32_t ulen = (uint32_t)strlen(uri) + 1u;
         uint32_t ecap = (err_buf && err_cap) ? (uint32_t)err_cap : 128u;
         if (ecap > 256u) ecap = 256u;
-        uint8_t *req = (uint8_t *)malloc(sizeof(x1e_npud_mod_open_req_t) + ulen);
+        uint8_t *req = (uint8_t *)malloc(sizeof(x1_npud_mod_open_req_t) + ulen);
         if (!req) return -ENOMEM;
-        x1e_npud_mod_open_req_t *hdr = (x1e_npud_mod_open_req_t *)req;
+        x1_npud_mod_open_req_t *hdr = (x1_npud_mod_open_req_t *)req;
         hdr->uri_len = ulen;
         hdr->err_cap = ecap;
         memcpy(req + sizeof(*hdr), uri, ulen);
-        uint8_t resp[sizeof(x1e_npud_mod_open_resp_t) + 256u];
+        uint8_t resp[sizeof(x1_npud_mod_open_resp_t) + 256u];
         uint32_t rlen = 0u;
-        int rc = npud_call_fd(s, X1E_NPUD_CMD_MODULE_OPEN, req, (uint32_t)(sizeof(*hdr) + ulen), -1,
+        int rc = npud_call_fd(s, X1_NPUD_CMD_MODULE_OPEN, req, (uint32_t)(sizeof(*hdr) + ulen), -1,
                               resp, sizeof(resp), &rlen);
         free(req);
-        if (rlen >= sizeof(x1e_npud_mod_open_resp_t)) {
-            const x1e_npud_mod_open_resp_t *or = (const x1e_npud_mod_open_resp_t *)resp;
+        if (rlen >= sizeof(x1_npud_mod_open_resp_t)) {
+            const x1_npud_mod_open_resp_t *or = (const x1_npud_mod_open_resp_t *)resp;
             *out_handle = or->handle;
             if (err_buf && err_cap > 0u && or->err_len > 0u && rlen >= sizeof(*or) + or->err_len) {
                 size_t c = (or->err_len < err_cap) ? or->err_len : (err_cap - 1u);
@@ -1072,46 +1072,46 @@ int x1e_npu_module_open(x1e_npu_session_t *s, const char *uri, uint32_t *out_han
     char tmp_err[128] = {0};
     uint32_t in0[2]  = { nlen, ecap };
     uint32_t out0[2] = { 0u, 0u };
-    x1e_npu_arg_t args[4] = {
+    x1_npu_arg_t args[4] = {
         { in0, sizeof(in0), 0u, 0u },
         { (void *)eff_uri, nlen, 0u, 0u },
         { out0, sizeof(out0), 0u, 0u },
         { err_buf ? err_buf : tmp_err, ecap, 0u, 0u },
     };
-    int rc = x1e_npu_invoke(s, 0u /* REMOTECTL */, X1E_NPU_SCALARS_MAKE(0u, 2u, 2u), args, 8000u);
+    int rc = x1_npu_invoke(s, 0u /* REMOTECTL */, X1_NPU_SCALARS_MAKE(0u, 2u, 2u), args, 8000u);
     if (rc != 0) return rc;
     if (out0[1] != 0u) return (int)out0[1];
     *out_handle = out0[0];
     return 0;
 }
 
-int x1e_npu_module_close(x1e_npu_session_t *s, uint32_t handle)
+int x1_npu_module_close(x1_npu_session_t *s, uint32_t handle)
 {
     if (!s || !handle) return 0;
     if (s->is_daemon) {
-        x1e_npud_mod_close_req_t req = { handle };
-        return npud_call_fd(s, X1E_NPUD_CMD_MODULE_CLOSE, &req, sizeof(req), -1, NULL, 0u, NULL);
+        x1_npud_mod_close_req_t req = { handle };
+        return npud_call_fd(s, X1_NPUD_CMD_MODULE_CLOSE, &req, sizeof(req), -1, NULL, 0u, NULL);
     }
     uint32_t in0[2]  = { handle, 128u };
     uint32_t out0[1] = { 0u };
     char dlerr[128]  = {0};
-    x1e_npu_arg_t args[3] = {
+    x1_npu_arg_t args[3] = {
         { in0, sizeof(in0), 0u, 0u },
         { out0, sizeof(out0), 0u, 0u },
         { dlerr, sizeof(dlerr), 0u, 0u },
     };
-    return x1e_npu_invoke(s, 0u, X1E_NPU_SCALARS_MAKE(1u, 1u, 2u), args, 3000u);
+    return x1_npu_invoke(s, 0u, X1_NPU_SCALARS_MAKE(1u, 1u, 2u), args, 3000u);
 }
 
 /* ==================== Standard Qualcomm FastRPC ABI ==================== */
 
-static x1e_npu_session_t *ensure_default_session(void)
+static x1_npu_session_t *ensure_default_session(void)
 {
     pthread_mutex_lock(&g_rt_lock);
     if (!g_def_sess) {
-        (void)x1e_npu_open(&g_def_sess, g_unsigned_pref);
+        (void)x1_npu_open(&g_def_sess, g_unsigned_pref);
     }
-    x1e_npu_session_t *s = g_def_sess;
+    x1_npu_session_t *s = g_def_sess;
     pthread_mutex_unlock(&g_rt_lock);
     return s;
 }
@@ -1123,11 +1123,11 @@ void *rpcmem_alloc2(int heapid, uint32_t flags, size_t size)
 {
     (void)heapid;
     if (!size) return NULL;
-    x1e_npu_session_t *s = ensure_default_session();
+    x1_npu_session_t *s = ensure_default_session();
     if (!s) return NULL;
 
-    x1e_npu_buf_t b;
-    if (x1e_npu_alloc(s, size, (flags == 0u) ? 0 : 1, &b) != 0)
+    x1_npu_buf_t b;
+    if (x1_npu_alloc(s, size, (flags == 0u) ? 0 : 1, &b) != 0)
         return NULL;
 
     pthread_mutex_lock(&g_rt_lock);
@@ -1146,7 +1146,7 @@ void *rpcmem_alloc2(int heapid, uint32_t flags, size_t size)
         }
     }
     pthread_mutex_unlock(&g_rt_lock);
-    x1e_npu_free(s, &b);
+    x1_npu_free(s, &b);
     return NULL;
 }
 
@@ -1161,15 +1161,15 @@ void rpcmem_free(void *po)
     pthread_mutex_lock(&g_rt_lock);
     for (uint32_t i = 0; i < MAX_RPCMEM_SLOTS; ++i) {
         if (g_mem_slots[i].used && g_mem_slots[i].cpu_ptr == po) {
-            x1e_npu_buf_t b = {
+            x1_npu_buf_t b = {
                 g_mem_slots[i].buf_id, g_mem_slots[i].cpu_token, g_mem_slots[i].req_size,
                 g_mem_slots[i].aligned_size, g_mem_slots[i].dsp_iova,
                 g_mem_slots[i].cpu_ptr, g_mem_slots[i].owned
             };
             g_mem_slots[i].used = 0;
-            x1e_npu_session_t *s = g_def_sess;
+            x1_npu_session_t *s = g_def_sess;
             pthread_mutex_unlock(&g_rt_lock);
-            if (s) x1e_npu_free(s, &b);
+            if (s) x1_npu_free(s, &b);
             return;
         }
     }
@@ -1214,12 +1214,12 @@ int remote_handle64_open(const char *name, remote_handle64 *ph)
 {
     if (!name || !ph) return -EINVAL;
     *ph = 0ULL;
-    x1e_npu_session_t *s = ensure_default_session();
+    x1_npu_session_t *s = ensure_default_session();
     if (!s) return -ENODEV;
 
     char err[128] = {0};
     uint32_t dh = 0u;
-    int rc = x1e_npu_module_open(s, name, &dh, err, sizeof(err));
+    int rc = x1_npu_module_open(s, name, &dh, err, sizeof(err));
     if (rc != 0) return rc;
 
     pthread_mutex_lock(&g_rt_lock);
@@ -1234,7 +1234,7 @@ int remote_handle64_open(const char *name, remote_handle64 *ph)
         }
     }
     pthread_mutex_unlock(&g_rt_lock);
-    (void)x1e_npu_module_close(s, dh);
+    (void)x1_npu_module_close(s, dh);
     return -ENOMEM;
 }
 
@@ -1248,10 +1248,10 @@ int remote_handle64_close(remote_handle64 h)
         return -EINVAL;
     }
     uint32_t dh = g_mod_slots[idx - 1u].dsp_handle;
-    x1e_npu_session_t *s = g_mod_slots[idx - 1u].sess;
+    x1_npu_session_t *s = g_mod_slots[idx - 1u].sess;
     g_mod_slots[idx - 1u].used = 0;
     pthread_mutex_unlock(&g_rt_lock);
-    return x1e_npu_module_close(s, dh);
+    return x1_npu_module_close(s, dh);
 }
 
 int remote_handle64_invoke(remote_handle64 h, uint32_t sc, remote_arg *pra)
@@ -1264,15 +1264,15 @@ int remote_handle64_invoke(remote_handle64 h, uint32_t sc, remote_arg *pra)
         return -EINVAL;
     }
     uint32_t dh = g_mod_slots[idx - 1u].dsp_handle;
-    x1e_npu_session_t *s = g_mod_slots[idx - 1u].sess;
+    x1_npu_session_t *s = g_mod_slots[idx - 1u].sess;
     pthread_mutex_unlock(&g_rt_lock);
 
     uint32_t nbufs  = ((sc >> 16) & 0xFFu) + ((sc >> 8) & 0xFFu);
     uint32_t nhands = ((sc >> 4) & 0xFu) + (sc & 0xFu);
     uint32_t total  = nbufs + nhands;
-    if (total > X1E_CDSP_MAX_INVOKE_ARGS) return -EINVAL;
+    if (total > X1_CDSP_MAX_INVOKE_ARGS) return -EINVAL;
 
-    x1e_npu_arg_t kargs[X1E_CDSP_MAX_INVOKE_ARGS];
+    x1_npu_arg_t kargs[X1_CDSP_MAX_INVOKE_ARGS];
     memset(kargs, 0, sizeof(kargs));
     for (uint32_t i = 0; i < nbufs; ++i) {
         kargs[i].len = pra[i].buf.nLen;
@@ -1289,7 +1289,7 @@ int remote_handle64_invoke(remote_handle64 h, uint32_t sc, remote_arg *pra)
         kargs[i].offset = pra[i].dma.offset;
         kargs[i].len    = 0u;
     }
-    return x1e_npu_invoke(s, dh, sc, kargs, 15000u);
+    return x1_npu_invoke(s, dh, sc, kargs, 15000u);
 }
 
 int remote_handle_open(const char *name, remote_handle *ph)
@@ -1321,7 +1321,7 @@ int remote_session_control(uint32_t req, void *data, uint32_t datalen)
     if (req == FASTRPC_SESSION_CLOSE) {
         pthread_mutex_lock(&g_rt_lock);
         if (g_def_sess) {
-            x1e_npu_close(g_def_sess);
+            x1_npu_close(g_def_sess);
             g_def_sess = NULL;
         }
         pthread_mutex_unlock(&g_rt_lock);
@@ -1335,15 +1335,15 @@ int remote_handle_control(uint32_t req, void *data, uint32_t datalen)
     if (req == DSPRPC_GET_DSP_INFO && data && datalen >= sizeof(fastrpc_capability)) {
         fastrpc_capability *c = (fastrpc_capability *)data;
         switch (c->attribute_ID) {
-        case X1E_DSP_DOMAIN_SUPPORT:      c->capability = 1u; break;
-        case X1E_DSP_UNSIGNED_PD_SUPPORT: c->capability = 1u; break;
-        case X1E_DSP_HVX_SUPPORT_64B:     c->capability = 0u; break;
-        case X1E_DSP_HVX_SUPPORT_128B:    c->capability = 4u; break;
-        case X1E_DSP_VTCM_PAGE:           c->capability = 0x800000u; break;
-        case X1E_DSP_VTCM_COUNT:          c->capability = 1u; break;
-        case X1E_DSP_ARCH_VER:            c->capability = 0x73u; break;
-        case X1E_DSP_HMX_SUPPORT_DEPTH:   c->capability = 1u; break;
-        case X1E_DSP_HMX_SUPPORT_SPATIAL: c->capability = 1u; break;
+        case X1_DSP_DOMAIN_SUPPORT:      c->capability = 1u; break;
+        case X1_DSP_UNSIGNED_PD_SUPPORT: c->capability = 1u; break;
+        case X1_DSP_HVX_SUPPORT_64B:     c->capability = 0u; break;
+        case X1_DSP_HVX_SUPPORT_128B:    c->capability = 4u; break;
+        case X1_DSP_VTCM_PAGE:           c->capability = 0x800000u; break;
+        case X1_DSP_VTCM_COUNT:          c->capability = 1u; break;
+        case X1_DSP_ARCH_VER:            c->capability = 0x73u; break;
+        case X1_DSP_HMX_SUPPORT_DEPTH:   c->capability = 1u; break;
+        case X1_DSP_HMX_SUPPORT_SPATIAL: c->capability = 1u; break;
         default:                          c->capability = 0u; break;
         }
         return 0;

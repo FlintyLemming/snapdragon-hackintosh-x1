@@ -3,8 +3,8 @@
  * npu_graph.h: 4-thread HVX DWConv3x3, HMX W8A8 INT8, elementwise/norm/pool/resize,
  * and 8 MB VTCM EXEC_GRAPH bytecode executor for Snapdragon X Elite CDSP.
  */
-#ifndef X1E_NPU_GRAPH_H
-#define X1E_NPU_GRAPH_H
+#ifndef X1_NPU_GRAPH_H
+#define X1_NPU_GRAPH_H
 
 #include "npu_hmx_ops.h"
 
@@ -30,7 +30,7 @@ static void dwconv3_v2_worker(uint32_t tid, uint32_t nt, void *vctx) {
     if (p->nhwc) {
         /* NHWC: wt[9, C] or [3, 3, C] (or [C, 9]? Expect [KH, KW, C] if contiguous, or [C, 9]?)
          * Wait: standard CoreML/TFLite/ONNX depthwise in NHWC stores [KH, KW, C] or [C, 9];
-         * in X1E_NPU_FLAG_NHWC keep wt[C, 9] consistent unless weight is packed. Let's use [C, 9]
+         * in X1_NPU_FLAG_NHWC keep wt[C, 9] consistent unless weight is packed. Let's use [C, 9]
          * or if C is multiple of 64 we can gather 64 weights or load [KH, KW, C] if flag.
          * Better: keep wt layout [C, 9] across both NCHW & NHWC OR handle [9, C] via flag.
          * Actually for NHWC, transpose wt[C, 9] -> wt_nhwc[9, C] in small scratch makes inner loop
@@ -103,7 +103,7 @@ static void dwconv3_v2_worker(uint32_t tid, uint32_t nt, void *vctx) {
                                 acc += (float)in_b[((size_t)ih * p->W + (uint32_t)iw) * p->C + ci] * (float)wc[kh * 3u + kw];
                         }
                     }
-                    out_px[ci] = (__fp16)x1e_apply_act(acc, p->act);
+                    out_px[ci] = (__fp16)x1_apply_act(acc, p->act);
                 }
             }
         }
@@ -146,7 +146,7 @@ static void dwconv3_v2_worker(uint32_t tid, uint32_t nt, void *vctx) {
             const uint32_t kh_e = (oh + 1u == p->H) ? 2u : 3u;
             for (uint32_t kh = kh_s; kh < kh_e; ++kh) {
                 const uint32_t ih = oh + kh - 1u;
-                HVX_Vector vm = x1e_ld_span_f16(in_c + (size_t)ih * W, W);
+                HVX_Vector vm = x1_ld_span_f16(in_c + (size_t)ih * W, W);
                 if (W < 64u) vm = Q6_V_vmux_QVV(qw, vm, vzero);
                 HVX_Vector vl = Q6_V_vlalign_VVR(vm, vzero, 2u);
                 HVX_Vector vr = Q6_V_valign_VVR(vzero, vm, 2u);
@@ -165,9 +165,9 @@ static void dwconv3_v2_worker(uint32_t tid, uint32_t nt, void *vctx) {
                 ahi = Q6_Vqf32_vadd_Vqf32Vqf32(ahi, Q6_V_hi_W(p2));
             }
             HVX_Vector res = qf32_even_odd_to_f16(alo, ahi);
-            if (p->act != X1E_NPU_ACT_NONE) res = hmx_vec_add_bias_act_f16(res, vzero, 0u, p->act);
+            if (p->act != X1_NPU_ACT_NONE) res = hmx_vec_add_bias_act_f16(res, vzero, 0u, p->act);
             if (W == 64u) hvx_storeu_f16_unaligned(out_row, res);
-            else x1e_vstoreu_bytes(out_row, res, 2u * W);
+            else x1_vstoreu_bytes(out_row, res, 2u * W);
             continue;
         }
         if (p->stride == 1u && p->W_out >= 8u) {
@@ -184,7 +184,7 @@ static void dwconv3_v2_worker(uint32_t tid, uint32_t nt, void *vctx) {
                         if (iw >= 0 && (uint32_t)iw < p->W) acc += (float)ir[iw] * (float)w_c[kh * 3u + kw];
                     }
                 }
-                out_row[ow++] = (__fp16)x1e_apply_act(acc, p->act);
+                out_row[ow++] = (__fp16)x1_apply_act(acc, p->act);
             }
             const uint32_t lim = (ow_safe_e < p->W_out) ? ow_safe_e : p->W_out;
             /* Vectorize even when remaining interior width is 8..63 (masked/chunked 64-wide HVX!) */
@@ -205,7 +205,7 @@ static void dwconv3_v2_worker(uint32_t tid, uint32_t nt, void *vctx) {
                         uint16_t wu;
                         __builtin_memcpy(&wu, &w_c[kh * 3u + kw], 2u);
                         HVX_Vector vw = Q6_V_vsplat_R(((uint32_t)wu << 16) | wu);
-                        HVX_Vector vi = x1e_ld_span_f16(ir + kw, step);
+                        HVX_Vector vi = x1_ld_span_f16(ir + kw, step);
                         HVX_VectorPair pr = Q6_Wqf32_vmpy_VhfVhf(vi, vw);
                         ae = Q6_Vqf32_vadd_Vqf32Vqf32(ae, Q6_V_lo_W(pr));
                         ao = Q6_Vqf32_vadd_Vqf32Vqf32(ao, Q6_V_hi_W(pr));
@@ -216,7 +216,7 @@ static void dwconv3_v2_worker(uint32_t tid, uint32_t nt, void *vctx) {
                 if (step == 64u) {
                     hvx_storeu_f16_unaligned(out_row + ow, res);
                 } else {
-                    x1e_vstoreu_bytes(out_row + ow, res, step * 2u);
+                    x1_vstoreu_bytes(out_row + ow, res, step * 2u);
                 }
                 ow += step;
             }
@@ -232,21 +232,21 @@ static void dwconv3_v2_worker(uint32_t tid, uint32_t nt, void *vctx) {
                     if (iw >= 0 && (uint32_t)iw < p->W) acc += (float)ir[iw] * (float)w_c[kh * 3u + kw];
                 }
             }
-            out_row[ow] = (__fp16)x1e_apply_act(acc, p->act);
+            out_row[ow] = (__fp16)x1_apply_act(acc, p->act);
         }
     }
 }
 
 /* ==================== HMX W8A8 INT8 Driver (Method 8 & Graph Op 2) ==================== */
 /* Supports A (FP16 quantized on-fly per row to U8, or direct U8), B (S8 [K,N] or [N,K]), scale + bias + act */
-static __attribute__((noinline, minsize)) int x1e_hmx_gemm_w8a8(uint8_t *vtcm_base, uint32_t scratch_cap,
+static __attribute__((noinline, minsize)) int x1_hmx_gemm_w8a8(uint8_t *vtcm_base, uint32_t scratch_cap,
                                     uint32_t M, uint32_t N, uint32_t K, uint32_t flags,
                                     const void *A_ptr, const int8_t *B_s8,
                                     const float *w_scales, const __fp16 *bias, __fp16 *C_f16) {
     if (!vtcm_base || scratch_cap < 512u * 1024u) return -1;
-    const uint32_t transB = (flags & X1E_NPU_GEMM_FLAG_TRANSB) ? 1u : 0u;
+    const uint32_t transB = (flags & X1_NPU_GEMM_FLAG_TRANSB) ? 1u : 0u;
     const uint32_t a_is_u8 = (flags & (1u << 6)) ? 1u : 0u;
-    const uint32_t act = (flags & X1E_NPU_FLAG_ACT_MASK) >> X1E_NPU_FLAG_ACT_SHIFT;
+    const uint32_t act = (flags & X1_NPU_FLAG_ACT_MASK) >> X1_NPU_FLAG_ACT_SHIFT;
 
     const uint32_t n_nt  = (N + 31u) >> 5;
     const uint32_t n_kt  = (K + 31u) >> 5;
@@ -271,7 +271,7 @@ static __attribute__((noinline, minsize)) int x1e_hmx_gemm_w8a8(uint8_t *vtcm_ba
     }
 
     uint8_t *vtcm_bias = vtcm_base;
-    uint8_t *vtcm_wt   = vtcm_base + X1E_VTCM_SCRATCH_BASE_OFF;
+    uint8_t *vtcm_wt   = vtcm_base + X1_VTCM_SCRATCH_BASE_OFF;
     uint8_t *vtcm_act  = vtcm_wt + wt_bytes;
     uint8_t *vtcm_out  = vtcm_act + act_cap;
     int32_t *col_ib    = (int32_t *)(vtcm_out + out_cap);
@@ -279,7 +279,7 @@ static __attribute__((noinline, minsize)) int x1e_hmx_gemm_w8a8(uint8_t *vtcm_ba
     uint8_t *a_u8_tmp  = (uint8_t *)(a_scales + M_blk);
     a_u8_tmp = (uint8_t *)(((uintptr_t)a_u8_tmp + 127u) & ~(uintptr_t)127u);
 
-    x1e_w8a8_pack_s8_tiles((int8_t *)vtcm_wt, B_s8, N, K, transB);
+    x1_w8a8_pack_s8_tiles((int8_t *)vtcm_wt, B_s8, N, K, transB);
 
     /* Choose shift_p so 255 * K * 127 <= 32768 * 2^p */
     uint32_t max_mag = 255u * K * 127u;
@@ -300,9 +300,9 @@ static __attribute__((noinline, minsize)) int x1e_hmx_gemm_w8a8(uint8_t *vtcm_ba
         }
     }
 
-    int w8_hvx_lrc = x1e_hvx_lock_scoped();
-    int w8_hmx_lrc = x1e_hmx_hw_lock_scoped();
-    x1e_w8a8_emit_bias_zp0(vtcm_bias, shift_p, 0);
+    int w8_hvx_lrc = x1_hvx_lock_scoped();
+    int w8_hmx_lrc = x1_hmx_hw_lock_scoped();
+    x1_w8a8_emit_bias_zp0(vtcm_bias, shift_p, 0);
 
     const uint32_t cvt_hi = hmx_cvt_ctrl(0, 0, 0, 1);
     const uint32_t cvt_lo = hmx_cvt_ctrl(0, 0, 1, 0);
@@ -313,7 +313,7 @@ static __attribute__((noinline, minsize)) int x1e_hmx_gemm_w8a8(uint8_t *vtcm_ba
 
         if (a_is_u8) {
             for (uint32_t r = 0u; r < m_cur; ++r) a_scales[r] = 1.0f;
-            x1e_w8a8_pack_u8_tiles(vtcm_act, (const uint8_t *)A_ptr, m0, m_cur, K, K);
+            x1_w8a8_pack_u8_tiles(vtcm_act, (const uint8_t *)A_ptr, m0, m_cur, K, K);
         } else {
             const __fp16 *A_f16 = (const __fp16 *)A_ptr;
             for (uint32_t r = 0u; r < m_cur; ++r) {
@@ -335,7 +335,7 @@ static __attribute__((noinline, minsize)) int x1e_hmx_gemm_w8a8(uint8_t *vtcm_ba
                     dst_u8[k] = (uint8_t)q;
                 }
             }
-            x1e_w8a8_pack_u8_tiles(vtcm_act, a_u8_tmp, 0u, m_cur, K, K);
+            x1_w8a8_pack_u8_tiles(vtcm_act, a_u8_tmp, 0u, m_cur, K, K);
         }
 
         for (uint32_t j = 0u; j < n_nt; ++j) {
@@ -364,11 +364,11 @@ static __attribute__((noinline, minsize)) int x1e_hmx_gemm_w8a8(uint8_t *vtcm_ba
                 hmx_store_cvt_sm(out_tile + 2048u, 2047u);
             }
         }
-        x1e_w8a8_unpack_hilo_to_f16(vtcm_out, C_f16, m0, m_cur, a_scales, w_scales, bias, shift_p, N, act);
+        x1_w8a8_unpack_hilo_to_f16(vtcm_out, C_f16, m0, m_cur, a_scales, w_scales, bias, shift_p, N, act);
     }
 
-    x1e_hmx_hw_unlock_scoped(w8_hmx_lrc);
-    x1e_hvx_unlock_scoped(w8_hvx_lrc);
+    x1_hmx_hw_unlock_scoped(w8_hmx_lrc);
+    x1_hvx_unlock_scoped(w8_hvx_lrc);
     return 0;
 }
 
@@ -380,9 +380,9 @@ typedef struct {
     uint32_t  dtype;
     uint32_t  byte_size;
     uint32_t  dims[4];
-} x1e_gtensor_resolved_t;
+} x1_gtensor_resolved_t;
 
-static inline uint32_t x1e_gtensor_elms(const x1e_gtensor_resolved_t *t) {
+static inline uint32_t x1_gtensor_elms(const x1_gtensor_resolved_t *t) {
     uint32_t e = 1u;
     for (int i = 0; i < 4; ++i) e *= (t->dims[i] ? t->dims[i] : 1u);
     return e;
@@ -390,7 +390,7 @@ static inline uint32_t x1e_gtensor_elms(const x1e_gtensor_resolved_t *t) {
 
 /* Inline IEEE fp16 <-> fp32 bit conversions (round-to-nearest-even). Hexagon v73 has no scalar fp16
  * ALU, so a plain (float)h / (__fp16)f is a libcall (__extendhfsf2/__truncsfhf2) costing ~50 cycles. */
-static inline float x1e_h2f(uint16_t h) {
+static inline float x1_h2f(uint16_t h) {
     const uint32_t sign = (uint32_t)(h & 0x8000u) << 16;
     const uint32_t em = h & 0x7FFFu;
     uint32_t u;
@@ -403,7 +403,7 @@ static inline float x1e_h2f(uint16_t h) {
     return r;
 }
 
-static inline uint16_t x1e_f2h(float x) {
+static inline uint16_t x1_f2h(float x) {
     uint32_t u;
     __builtin_memcpy(&u, &x, 4u);
     const uint32_t sign = (u >> 16) & 0x8000u;
@@ -426,40 +426,40 @@ static inline uint16_t x1e_f2h(float x) {
     return (uint16_t)(o | sign);
 }
 
-static inline float x1e_read_val(const x1e_gtensor_resolved_t *t, uint32_t idx) {
-    if (t->dtype == X1E_NPU_DTYPE_FP32) return ((const float *)t->ptr)[idx];
-    if (t->dtype == X1E_NPU_DTYPE_INT32) return (float)((const int32_t *)t->ptr)[idx];
-    return x1e_h2f(((const uint16_t *)t->ptr)[idx]);
+static inline float x1_read_val(const x1_gtensor_resolved_t *t, uint32_t idx) {
+    if (t->dtype == X1_NPU_DTYPE_FP32) return ((const float *)t->ptr)[idx];
+    if (t->dtype == X1_NPU_DTYPE_INT32) return (float)((const int32_t *)t->ptr)[idx];
+    return x1_h2f(((const uint16_t *)t->ptr)[idx]);
 }
 
-static inline int32_t x1e_read_i32(const x1e_gtensor_resolved_t *t, uint32_t idx) {
-    if (t->dtype == X1E_NPU_DTYPE_INT32) return ((const int32_t *)t->ptr)[idx];
-    if (t->dtype == X1E_NPU_DTYPE_FP32) return (int32_t)((const float *)t->ptr)[idx];
+static inline int32_t x1_read_i32(const x1_gtensor_resolved_t *t, uint32_t idx) {
+    if (t->dtype == X1_NPU_DTYPE_INT32) return ((const int32_t *)t->ptr)[idx];
+    if (t->dtype == X1_NPU_DTYPE_FP32) return (int32_t)((const float *)t->ptr)[idx];
     return (int32_t)((const __fp16 *)t->ptr)[idx];
 }
 
-static inline void x1e_write_val(const x1e_gtensor_resolved_t *t, uint32_t idx, float v) {
-    if (t->dtype == X1E_NPU_DTYPE_FP32) ((float *)t->ptr)[idx] = v;
-    else if (t->dtype == X1E_NPU_DTYPE_INT32) ((int32_t *)t->ptr)[idx] = (int32_t)v;
-    else ((uint16_t *)t->ptr)[idx] = x1e_f2h(v);
+static inline void x1_write_val(const x1_gtensor_resolved_t *t, uint32_t idx, float v) {
+    if (t->dtype == X1_NPU_DTYPE_FP32) ((float *)t->ptr)[idx] = v;
+    else if (t->dtype == X1_NPU_DTYPE_INT32) ((int32_t *)t->ptr)[idx] = (int32_t)v;
+    else ((uint16_t *)t->ptr)[idx] = x1_f2h(v);
 }
 
 /* Same-dtype element copy without numeric conversion (data-movement ops) */
-static inline void x1e_copy_elem(const x1e_gtensor_resolved_t *to, uint32_t di,
-                                 const x1e_gtensor_resolved_t *ti, uint32_t si) {
+static inline void x1_copy_elem(const x1_gtensor_resolved_t *to, uint32_t di,
+                                 const x1_gtensor_resolved_t *ti, uint32_t si) {
     if (to->dtype == ti->dtype) {
-        if (to->dtype == X1E_NPU_DTYPE_FP32 || to->dtype == X1E_NPU_DTYPE_INT32)
+        if (to->dtype == X1_NPU_DTYPE_FP32 || to->dtype == X1_NPU_DTYPE_INT32)
             ((uint32_t *)to->ptr)[di] = ((const uint32_t *)ti->ptr)[si];
-        else if (to->dtype == X1E_NPU_DTYPE_INT8 || to->dtype == X1E_NPU_DTYPE_UINT8)
+        else if (to->dtype == X1_NPU_DTYPE_INT8 || to->dtype == X1_NPU_DTYPE_UINT8)
             ((uint8_t *)to->ptr)[di] = ((const uint8_t *)ti->ptr)[si];
         else
             ((uint16_t *)to->ptr)[di] = ((const uint16_t *)ti->ptr)[si];
         return;
     }
-    x1e_write_val(to, di, x1e_read_val(ti, si));
+    x1_write_val(to, di, x1_read_val(ti, si));
 }
 
-static __attribute__((noinline)) float x1e_fast_logf(float x) {
+static __attribute__((noinline)) float x1_fast_logf(float x) {
     if (!(x > 0.0f)) return -30.0f;
     uint32_t u = 0u;
     __builtin_memcpy(&u, &x, 4u);
@@ -475,16 +475,16 @@ static __attribute__((noinline)) float x1e_fast_logf(float x) {
 }
 
 typedef struct {
-    const x1e_npu_graph_op_t *op;
-    const x1e_gtensor_resolved_t *ti;
-    const x1e_gtensor_resolved_t *to;
-} x1e_slice_pad_ctx_t;
+    const x1_npu_graph_op_t *op;
+    const x1_gtensor_resolved_t *ti;
+    const x1_gtensor_resolved_t *to;
+} x1_slice_pad_ctx_t;
 
-static void x1e_slice_fast_worker(uint32_t tid, uint32_t nt, void *vctx) {
-    const x1e_slice_pad_ctx_t *c = (const x1e_slice_pad_ctx_t *)vctx;
-    const x1e_npu_graph_op_t *op = c->op;
-    const x1e_gtensor_resolved_t *ti = c->ti;
-    const x1e_gtensor_resolved_t *to = c->to;
+static void x1_slice_fast_worker(uint32_t tid, uint32_t nt, void *vctx) {
+    const x1_slice_pad_ctx_t *c = (const x1_slice_pad_ctx_t *)vctx;
+    const x1_npu_graph_op_t *op = c->op;
+    const x1_gtensor_resolved_t *ti = c->ti;
+    const x1_gtensor_resolved_t *to = c->to;
     uint32_t id[4], od[4], b[4], s[4], is[4];
     for (int k = 0; k < 4; ++k) {
         id[k] = op->p[k] ? op->p[k] : 1u;
@@ -493,7 +493,7 @@ static void x1e_slice_fast_worker(uint32_t tid, uint32_t nt, void *vctx) {
         od[k] = to->dims[k] ? to->dims[k] : 1u;
     }
     is[0] = id[1] * id[2] * id[3]; is[1] = id[2] * id[3]; is[2] = id[3]; is[3] = 1u;
-    const uint32_t esz = (ti->dtype == X1E_NPU_DTYPE_FP16) ? 2u : 4u;
+    const uint32_t esz = (ti->dtype == X1_NPU_DTYPE_FP16) ? 2u : 4u;
     const uint32_t rows = od[0] * od[1] * od[2];
     const uint32_t chunk = (rows + nt - 1u) / nt;
     const uint32_t r0 = tid * chunk;
@@ -511,10 +511,10 @@ static void x1e_slice_fast_worker(uint32_t tid, uint32_t nt, void *vctx) {
     }
 }
 
-static __attribute__((noinline)) void x1e_op_slice(const x1e_npu_graph_op_t *op,
-                                                    const x1e_gtensor_resolved_t *ti,
-                                                    const x1e_gtensor_resolved_t *to,
-                                                    x1e_pool_run_fn_t pool_run_fn) {
+static __attribute__((noinline)) void x1_op_slice(const x1_npu_graph_op_t *op,
+                                                    const x1_gtensor_resolved_t *ti,
+                                                    const x1_gtensor_resolved_t *to,
+                                                    x1_pool_run_fn_t pool_run_fn) {
     uint32_t id[4], od[4], b[4], s[4], is[4];
     for (int k = 0; k < 4; ++k) {
         id[k] = op->p[k] ? op->p[k] : 1u;
@@ -524,10 +524,10 @@ static __attribute__((noinline)) void x1e_op_slice(const x1e_npu_graph_op_t *op,
     }
     is[0] = id[1] * id[2] * id[3]; is[1] = id[2] * id[3]; is[2] = id[3]; is[3] = 1u;
     if (s[3] == 1u && ti->dtype == to->dtype &&
-        (ti->dtype == X1E_NPU_DTYPE_FP16 || ti->dtype == X1E_NPU_DTYPE_FP32 || ti->dtype == X1E_NPU_DTYPE_INT32)) {
+        (ti->dtype == X1_NPU_DTYPE_FP16 || ti->dtype == X1_NPU_DTYPE_FP32 || ti->dtype == X1_NPU_DTYPE_INT32)) {
         const uint32_t rows = od[0] * od[1] * od[2];
-        x1e_slice_pad_ctx_t ctx = { op, ti, to };
-        pool_run_fn((rows * od[3] >= 4096u && rows >= 4u) ? 4u : 1u, x1e_slice_fast_worker, &ctx);
+        x1_slice_pad_ctx_t ctx = { op, ti, to };
+        pool_run_fn((rows * od[3] >= 4096u && rows >= 4u) ? 4u : 1u, x1_slice_fast_worker, &ctx);
         return;
     }
     uint32_t oi = 0u;
@@ -538,15 +538,15 @@ static __attribute__((noinline)) void x1e_op_slice(const x1e_npu_graph_op_t *op,
             for (uint32_t o2 = 0u; o2 < od[2]; ++o2) {
                 uint32_t b2 = b1 + (b[2] + o2 * s[2]) * is[2];
                 for (uint32_t o3 = 0u; o3 < od[3]; ++o3)
-                    x1e_copy_elem(to, oi++, ti, b2 + (b[3] + o3 * s[3]) * is[3]);
+                    x1_copy_elem(to, oi++, ti, b2 + (b[3] + o3 * s[3]) * is[3]);
             }
         }
     }
 }
 
-static __attribute__((noinline, minsize)) void x1e_op_tile(const x1e_npu_graph_op_t *op,
-                                                   const x1e_gtensor_resolved_t *ti,
-                                                   const x1e_gtensor_resolved_t *to) {
+static __attribute__((noinline, minsize)) void x1_op_tile(const x1_npu_graph_op_t *op,
+                                                   const x1_gtensor_resolved_t *ti,
+                                                   const x1_gtensor_resolved_t *to) {
     uint32_t id[4], od[4], is[4];
     for (int k = 0; k < 4; ++k) {
         id[k] = op->p[k] ? op->p[k] : 1u;
@@ -561,15 +561,15 @@ static __attribute__((noinline, minsize)) void x1e_op_tile(const x1e_npu_graph_o
             for (uint32_t o2 = 0u; o2 < od[2]; ++o2) {
                 uint32_t b2 = b1 + (o2 % id[2]) * is[2];
                 for (uint32_t o3 = 0u; o3 < od[3]; ++o3)
-                    x1e_copy_elem(to, oi++, ti, b2 + (o3 % id[3]));
+                    x1_copy_elem(to, oi++, ti, b2 + (o3 % id[3]));
             }
         }
     }
 }
 
-static __attribute__((noinline, minsize)) void x1e_op_reduce(const x1e_npu_graph_op_t *op,
-                                                     const x1e_gtensor_resolved_t *ti,
-                                                     const x1e_gtensor_resolved_t *to) {
+static __attribute__((noinline, minsize)) void x1_op_reduce(const x1_npu_graph_op_t *op,
+                                                     const x1_gtensor_resolved_t *ti,
+                                                     const x1_gtensor_resolved_t *to) {
     const uint32_t kind = op->p[0];
     const uint32_t outer = op->p[1] ? op->p[1] : 1u;
     const uint32_t red   = op->p[2] ? op->p[2] : 1u;
@@ -577,37 +577,37 @@ static __attribute__((noinline, minsize)) void x1e_op_reduce(const x1e_npu_graph
     for (uint32_t o = 0u; o < outer; ++o) {
         for (uint32_t i = 0u; i < inner; ++i) {
             uint32_t dst = o * inner + i;
-            if (kind == X1E_NPU_RED_MAX || kind == X1E_NPU_RED_ARGMAX) {
-                float best = x1e_read_val(ti, (o * red) * inner + i);
+            if (kind == X1_NPU_RED_MAX || kind == X1_NPU_RED_ARGMAX) {
+                float best = x1_read_val(ti, (o * red) * inner + i);
                 uint32_t best_r = 0u;
                 for (uint32_t r = 1u; r < red; ++r) {
-                    float v = x1e_read_val(ti, (o * red + r) * inner + i);
+                    float v = x1_read_val(ti, (o * red + r) * inner + i);
                     if (v > best) { best = v; best_r = r; }
                 }
-                x1e_write_val(to, dst, (kind == X1E_NPU_RED_ARGMAX) ? (float)best_r : best);
-            } else if (kind == X1E_NPU_RED_SUM || kind == X1E_NPU_RED_MEAN) {
+                x1_write_val(to, dst, (kind == X1_NPU_RED_ARGMAX) ? (float)best_r : best);
+            } else if (kind == X1_NPU_RED_SUM || kind == X1_NPU_RED_MEAN) {
                 float sum = 0.0f;
-                for (uint32_t r = 0u; r < red; ++r) sum += x1e_read_val(ti, (o * red + r) * inner + i);
-                if (kind == X1E_NPU_RED_MEAN) sum /= (float)red;
-                x1e_write_val(to, dst, sum);
-            } else { /* X1E_NPU_RED_LOGSUMEXP */
-                float mx = x1e_read_val(ti, (o * red) * inner + i);
+                for (uint32_t r = 0u; r < red; ++r) sum += x1_read_val(ti, (o * red + r) * inner + i);
+                if (kind == X1_NPU_RED_MEAN) sum /= (float)red;
+                x1_write_val(to, dst, sum);
+            } else { /* X1_NPU_RED_LOGSUMEXP */
+                float mx = x1_read_val(ti, (o * red) * inner + i);
                 for (uint32_t r = 1u; r < red; ++r) {
-                    float v = x1e_read_val(ti, (o * red + r) * inner + i);
+                    float v = x1_read_val(ti, (o * red + r) * inner + i);
                     if (v > mx) mx = v;
                 }
                 float sum = 0.0f;
-                for (uint32_t r = 0u; r < red; ++r) sum += x1e_fast_expf(x1e_read_val(ti, (o * red + r) * inner + i) - mx);
-                x1e_write_val(to, dst, mx + x1e_fast_logf(sum));
+                for (uint32_t r = 0u; r < red; ++r) sum += x1_fast_expf(x1_read_val(ti, (o * red + r) * inner + i) - mx);
+                x1_write_val(to, dst, mx + x1_fast_logf(sum));
             }
         }
     }
 }
 
-static __attribute__((noinline, minsize)) void x1e_op_gather(const x1e_npu_graph_op_t *op,
-                                                     const x1e_gtensor_resolved_t *ti,
-                                                     const x1e_gtensor_resolved_t *tidx,
-                                                     const x1e_gtensor_resolved_t *to) {
+static __attribute__((noinline, minsize)) void x1_op_gather(const x1_npu_graph_op_t *op,
+                                                     const x1_gtensor_resolved_t *ti,
+                                                     const x1_gtensor_resolved_t *tidx,
+                                                     const x1_gtensor_resolved_t *to) {
     const uint32_t outer    = op->p[0] ? op->p[0] : 1u;
     const uint32_t axis_dim = op->p[1] ? op->p[1] : 1u;
     const uint32_t inner    = op->p[2] ? op->p[2] : 1u;
@@ -616,19 +616,19 @@ static __attribute__((noinline, minsize)) void x1e_op_gather(const x1e_npu_graph
     for (uint32_t b = 0u; b < batch; ++b) {
         for (uint32_t o = 0u; o < outer; ++o) {
             for (uint32_t k = 0u; k < K; ++k) {
-                int32_t idx = x1e_read_i32(tidx, b * K + k);
+                int32_t idx = x1_read_i32(tidx, b * K + k);
                 if (idx < 0) idx += (int32_t)axis_dim;
                 if (idx < 0) idx = 0;
                 if ((uint32_t)idx >= axis_dim) idx = (int32_t)axis_dim - 1;
                 size_t sb = ((size_t)(b * outer + o) * axis_dim + (uint32_t)idx) * inner;
                 size_t db = ((size_t)(b * outer + o) * K + k) * inner;
-                for (uint32_t i = 0u; i < inner; ++i) x1e_copy_elem(to, (uint32_t)(db + i), ti, (uint32_t)(sb + i));
+                for (uint32_t i = 0u; i < inner; ++i) x1_copy_elem(to, (uint32_t)(db + i), ti, (uint32_t)(sb + i));
             }
         }
     }
 }
 
-static inline void x1e_bcast_st4(const uint32_t d[4], const uint32_t od[4], uint32_t st[4]) {
+static inline void x1_bcast_st4(const uint32_t d[4], const uint32_t od[4], uint32_t st[4]) {
     uint32_t s = 1u;
     for (int k = 3; k >= 0; --k) {
         uint32_t dk = d[k] ? d[k] : 1u;
@@ -638,24 +638,24 @@ static inline void x1e_bcast_st4(const uint32_t d[4], const uint32_t od[4], uint
 }
 
 /* Forward declaration (defined after HVX load/store part helpers) */
-static void x1e_op_cmp_select(const x1e_npu_graph_op_t *op,
-                              const x1e_gtensor_resolved_t *ta,
-                              const x1e_gtensor_resolved_t *tb,
-                              const x1e_gtensor_resolved_t *tc,
-                              const x1e_gtensor_resolved_t *to,
+static void x1_op_cmp_select(const x1_npu_graph_op_t *op,
+                              const x1_gtensor_resolved_t *ta,
+                              const x1_gtensor_resolved_t *tb,
+                              const x1_gtensor_resolved_t *tc,
+                              const x1_gtensor_resolved_t *to,
                               void (*pool_run_fn)(uint32_t, void (*)(uint32_t, uint32_t, void *), void *));
 
-static inline void x1e_pad_fill_f16(uint16_t *p, uint32_t cnt, HVX_Vector vch) {
+static inline void x1_pad_fill_f16(uint16_t *p, uint32_t cnt, HVX_Vector vch) {
     uint32_t x = 0u;
     for (; x + 64u <= cnt; x += 64u) hvx_storeu_f16_unaligned((__fp16 *)(p + x), vch);
-    if (x < cnt) x1e_vstoreu_bytes(p + x, vch, (cnt - x) * 2u);
+    if (x < cnt) x1_vstoreu_bytes(p + x, vch, (cnt - x) * 2u);
 }
 
-static void x1e_pad_const_worker(uint32_t tid, uint32_t nt, void *vctx) {
-    const x1e_slice_pad_ctx_t *c = (const x1e_slice_pad_ctx_t *)vctx;
-    const x1e_npu_graph_op_t *op = c->op;
-    const x1e_gtensor_resolved_t *ti = c->ti;
-    const x1e_gtensor_resolved_t *to = c->to;
+static void x1_pad_const_worker(uint32_t tid, uint32_t nt, void *vctx) {
+    const x1_slice_pad_ctx_t *c = (const x1_slice_pad_ctx_t *)vctx;
+    const x1_npu_graph_op_t *op = c->op;
+    const x1_gtensor_resolved_t *ti = c->ti;
+    const x1_gtensor_resolved_t *to = c->to;
     float cval = 0.0f;
     __builtin_memcpy(&cval, &op->p[1], 4u);
     uint32_t id[4], pb[4], od[4], is[4];
@@ -665,7 +665,7 @@ static void x1e_pad_const_worker(uint32_t tid, uint32_t nt, void *vctx) {
         od[k] = to->dims[k] ? to->dims[k] : 1u;
     }
     is[0] = id[1] * id[2] * id[3]; is[1] = id[2] * id[3]; is[2] = id[3]; is[3] = 1u;
-    const uint16_t ch = x1e_f2h(cval);
+    const uint16_t ch = x1_f2h(cval);
     const HVX_Vector vch = Q6_V_vsplat_R(((uint32_t)ch << 16) | ch);
     uint16_t *dst = (uint16_t *)to->ptr;
     const uint16_t *src = (const uint16_t *)ti->ptr;
@@ -684,10 +684,10 @@ static void x1e_pad_const_worker(uint32_t tid, uint32_t nt, void *vctx) {
         const int32_t i2 = (int32_t)o2 - (int32_t)pb[2];
         uint16_t *drow = dst + (size_t)r * od[3];
         if (i0 < 0 || i0 >= (int32_t)id[0] || i1 < 0 || i1 >= (int32_t)id[1] || i2 < 0 || i2 >= (int32_t)id[2]) {
-            x1e_pad_fill_f16(drow, od[3], vch);
+            x1_pad_fill_f16(drow, od[3], vch);
             continue;
         }
-        if (pb[3]) x1e_pad_fill_f16(drow, pb[3], vch);
+        if (pb[3]) x1_pad_fill_f16(drow, pb[3], vch);
         const uint16_t *srow = src + (uint32_t)i0 * is[0] + (uint32_t)i1 * is[1] + (uint32_t)i2 * is[2];
         uint16_t *dc = drow + pb[3];
         uint32_t cx = 0u;
@@ -696,14 +696,14 @@ static void x1e_pad_const_worker(uint32_t tid, uint32_t nt, void *vctx) {
             *(HVX_UVector *)(dc + cx) = v;
         }
         if (cx < id[3]) __builtin_memcpy(dc + cx, srow + cx, (size_t)(id[3] - cx) * 2u);
-        if (pb[3] + id[3] < od[3]) x1e_pad_fill_f16(drow + pb[3] + id[3], od[3] - pb[3] - id[3], vch);
+        if (pb[3] + id[3] < od[3]) x1_pad_fill_f16(drow + pb[3] + id[3], od[3] - pb[3] - id[3], vch);
     }
 }
 
-static __attribute__((noinline)) void x1e_op_pad(const x1e_npu_graph_op_t *op,
-                                                  const x1e_gtensor_resolved_t *ti,
-                                                  const x1e_gtensor_resolved_t *to,
-                                                  x1e_pool_run_fn_t pool_run_fn) {
+static __attribute__((noinline)) void x1_op_pad(const x1_npu_graph_op_t *op,
+                                                  const x1_gtensor_resolved_t *ti,
+                                                  const x1_gtensor_resolved_t *to,
+                                                  x1_pool_run_fn_t pool_run_fn) {
     const uint32_t mode = op->p[0];
     float cval = 0.0f;
     __builtin_memcpy(&cval, &op->p[1], 4u);
@@ -715,11 +715,11 @@ static __attribute__((noinline)) void x1e_op_pad(const x1e_npu_graph_op_t *op,
     }
     is[0] = id[1] * id[2] * id[3]; is[1] = id[2] * id[3]; is[2] = id[3]; is[3] = 1u;
     uint32_t oi = 0u;
-    if (mode == X1E_NPU_PAD_CONST && ti->dtype == X1E_NPU_DTYPE_FP16 && to->dtype == X1E_NPU_DTYPE_FP16 &&
+    if (mode == X1_NPU_PAD_CONST && ti->dtype == X1_NPU_DTYPE_FP16 && to->dtype == X1_NPU_DTYPE_FP16 &&
         pb[3] + id[3] <= od[3]) {
         const uint32_t rows = od[0] * od[1] * od[2];
-        x1e_slice_pad_ctx_t ctx = { op, ti, to };
-        pool_run_fn((rows * od[3] >= 4096u && rows >= 4u) ? 4u : 1u, x1e_pad_const_worker, &ctx);
+        x1_slice_pad_ctx_t ctx = { op, ti, to };
+        pool_run_fn((rows * od[3] >= 4096u && rows >= 4u) ? 4u : 1u, x1_pad_const_worker, &ctx);
         return;
     }
     for (uint32_t o0 = 0u; o0 < od[0]; ++o0)
@@ -732,8 +732,8 @@ static __attribute__((noinline)) void x1e_op_pad(const x1e_npu_graph_op_t *op,
                     for (int k = 0; k < 4; ++k) {
                         int32_t v = (int32_t)oo[k] - (int32_t)pb[k];
                         if (v < 0 || v >= (int32_t)id[k]) {
-                            if (mode == X1E_NPU_PAD_CONST) { oob = 1; break; }
-                            if (mode == X1E_NPU_PAD_REFLECT && id[k] > 1u) {
+                            if (mode == X1_NPU_PAD_CONST) { oob = 1; break; }
+                            if (mode == X1_NPU_PAD_REFLECT && id[k] > 1u) {
                                 int32_t span = (int32_t)id[k] - 1;
                                 while (v < 0 || v > span) v = (v < 0) ? -v : (2 * span - v);
                             } else {
@@ -743,50 +743,50 @@ static __attribute__((noinline)) void x1e_op_pad(const x1e_npu_graph_op_t *op,
                         }
                         ii[k] = (uint32_t)v;
                     }
-                    if (oob) x1e_write_val(to, oi++, cval);
-                    else x1e_copy_elem(to, oi++, ti, ii[0] * is[0] + ii[1] * is[1] + ii[2] * is[2] + ii[3]);
+                    if (oob) x1_write_val(to, oi++, cval);
+                    else x1_copy_elem(to, oi++, ti, ii[0] * is[0] + ii[1] * is[1] + ii[2] * is[2] + ii[3]);
                 }
 }
 
 /* ==================== Fast fp16 glue kernels (HVX, 4 threads, no soft-fp16 calls) ====================
  * Hexagon has no scalar fp16 ALU: every scalar (float)h / (__fp16)f is a call into __extendhfsf2 /
- * __truncsfhf2. The generic x1e_read_val/x1e_write_val loops therefore cost ~100+ cycles/element and
+ * __truncsfhf2. The generic x1_read_val/x1_write_val loops therefore cost ~100+ cycles/element and
  * dominated cr_td (RESIZE+BIN_EW+CONCAT ~70% of 6.5 s). These paths keep everything in HVX. */
 
-static inline HVX_Vector x1e_hvx_ew_f16(HVX_Vector va, HVX_Vector vb, uint32_t bop) {
-    if (bop == X1E_NPU_BIN_MIN) return Q6_Vhf_vmin_VhfVhf(va, vb);
-    if (bop == X1E_NPU_BIN_MAX) return Q6_Vhf_vmax_VhfVhf(va, vb);
-    if (bop == X1E_NPU_BIN_MUL) {
+static inline HVX_Vector x1_hvx_ew_f16(HVX_Vector va, HVX_Vector vb, uint32_t bop) {
+    if (bop == X1_NPU_BIN_MIN) return Q6_Vhf_vmin_VhfVhf(va, vb);
+    if (bop == X1_NPU_BIN_MAX) return Q6_Vhf_vmax_VhfVhf(va, vb);
+    if (bop == X1_NPU_BIN_MUL) {
         HVX_VectorPair pr = Q6_Wqf32_vmpy_VhfVhf(va, vb);
         return qf32_even_odd_to_f16(Q6_V_lo_W(pr), Q6_V_hi_W(pr));
     }
     const HVX_Vector v1 = Q6_V_vsplat_R(0x3C003C00u);
     HVX_VectorPair pa = Q6_Wqf32_vmpy_VhfVhf(va, v1);
     HVX_VectorPair pb = Q6_Wqf32_vmpy_VhfVhf(vb, v1);
-    if (bop == X1E_NPU_BIN_DIV) {
+    if (bop == X1_NPU_BIN_DIV) {
         HVX_Vector re = Q6_Vqf32_vmpy_VsfVsf(Q6_Vsf_equals_Vqf32(Q6_V_lo_W(pa)),
-                                             x1e_hvx_rcp_signed_sf(Q6_Vsf_equals_Vqf32(Q6_V_lo_W(pb))));
+                                             x1_hvx_rcp_signed_sf(Q6_Vsf_equals_Vqf32(Q6_V_lo_W(pb))));
         HVX_Vector ro = Q6_Vqf32_vmpy_VsfVsf(Q6_Vsf_equals_Vqf32(Q6_V_hi_W(pa)),
-                                             x1e_hvx_rcp_signed_sf(Q6_Vsf_equals_Vqf32(Q6_V_hi_W(pb))));
+                                             x1_hvx_rcp_signed_sf(Q6_Vsf_equals_Vqf32(Q6_V_hi_W(pb))));
         return qf32_even_odd_to_f16(re, ro);
     }
-    HVX_Vector lo = (bop == X1E_NPU_BIN_ADD) ? Q6_Vqf32_vadd_Vqf32Vqf32(Q6_V_lo_W(pa), Q6_V_lo_W(pb))
+    HVX_Vector lo = (bop == X1_NPU_BIN_ADD) ? Q6_Vqf32_vadd_Vqf32Vqf32(Q6_V_lo_W(pa), Q6_V_lo_W(pb))
                                              : Q6_Vqf32_vsub_Vqf32Vqf32(Q6_V_lo_W(pa), Q6_V_lo_W(pb));
-    HVX_Vector hi = (bop == X1E_NPU_BIN_ADD) ? Q6_Vqf32_vadd_Vqf32Vqf32(Q6_V_hi_W(pa), Q6_V_hi_W(pb))
+    HVX_Vector hi = (bop == X1_NPU_BIN_ADD) ? Q6_Vqf32_vadd_Vqf32Vqf32(Q6_V_hi_W(pa), Q6_V_hi_W(pb))
                                              : Q6_Vqf32_vsub_Vqf32Vqf32(Q6_V_hi_W(pa), Q6_V_hi_W(pb));
     return qf32_even_odd_to_f16(lo, hi);
 }
 
 /* Store the first n (<64) halfwords of v without touching memory past ptr+n (bit copies only). */
-static inline void x1e_hvx_store_part_f16(__fp16 *ptr, HVX_Vector v, uint32_t n) {
-    if (n) x1e_vstoreu_bytes(ptr, v, 2u * (n > 64u ? 64u : n));
+static inline void x1_hvx_store_part_f16(__fp16 *ptr, HVX_Vector v, uint32_t n) {
+    if (n) x1_vstoreu_bytes(ptr, v, 2u * (n > 64u ? 64u : n));
 }
 
 /* Load n (<=64) halfwords, zero-padded; never touches a 128B block holding no requested element. */
-static inline HVX_Vector x1e_hvx_load_part_f16(const __fp16 *ptr, uint32_t n) {
+static inline HVX_Vector x1_hvx_load_part_f16(const __fp16 *ptr, uint32_t n) {
     if (n >= 64u) return hvx_loadu_masked_f16(ptr, 64u);
     if (n == 0u) return Q6_V_vzero();
-    return Q6_V_vmux_QVV(Q6_Q_vsetq_R(2u * n), x1e_ld_span_f16(ptr, n), Q6_V_vzero());
+    return Q6_V_vmux_QVV(Q6_Q_vsetq_R(2u * n), x1_ld_span_f16(ptr, n), Q6_V_vzero());
 }
 
 typedef struct {
@@ -795,10 +795,10 @@ typedef struct {
     uint32_t rows, run, total;  /* rows of `run` elements; last row clipped to `total` */
     uint32_t b_mode;            /* 0: b follows a; 1: b scalar b[row % bC]; 2: b row vector (lastdim) */
     uint32_t bC, bop, act;
-} x1e_ew_ctx_t;
+} x1_ew_ctx_t;
 
-static void x1e_ew_worker(uint32_t tid, uint32_t nt, void *vctx) {
-    const x1e_ew_ctx_t *p = (const x1e_ew_ctx_t *)vctx;
+static void x1_ew_worker(uint32_t tid, uint32_t nt, void *vctx) {
+    const x1_ew_ctx_t *p = (const x1_ew_ctx_t *)vctx;
     const uint32_t chunk = (p->rows + nt - 1u) / nt;
     const uint32_t r0 = tid * chunk;
     const uint32_t r1 = (r0 + chunk < p->rows) ? (r0 + chunk) : p->rows;
@@ -820,12 +820,12 @@ static void x1e_ew_worker(uint32_t tid, uint32_t nt, void *vctx) {
         for (; i + 64u <= n; i += 64u) {
             HVX_Vector va = hvx_loadu_masked_f16(ap + i, 64u);
             HVX_Vector vb = bp ? hvx_loadu_masked_f16(bp + i, 64u) : vbs;
-            hvx_storeu_f16_unaligned(op + i, hmx_vec_add_bias_act_f16(x1e_hvx_ew_f16(va, vb, p->bop), Q6_V_vzero(), 0u, p->act));
+            hvx_storeu_f16_unaligned(op + i, hmx_vec_add_bias_act_f16(x1_hvx_ew_f16(va, vb, p->bop), Q6_V_vzero(), 0u, p->act));
         }
         if (i < n) {
-            HVX_Vector va = x1e_hvx_load_part_f16(ap + i, n - i);
-            HVX_Vector vb = bp ? x1e_hvx_load_part_f16(bp + i, n - i) : vbs;
-            x1e_hvx_store_part_f16(op + i, hmx_vec_add_bias_act_f16(x1e_hvx_ew_f16(va, vb, p->bop), Q6_V_vzero(), 0u, p->act), n - i);
+            HVX_Vector va = x1_hvx_load_part_f16(ap + i, n - i);
+            HVX_Vector vb = bp ? x1_hvx_load_part_f16(bp + i, n - i) : vbs;
+            x1_hvx_store_part_f16(op + i, hmx_vec_add_bias_act_f16(x1_hvx_ew_f16(va, vb, p->bop), Q6_V_vzero(), 0u, p->act), n - i);
         }
     }
 }
@@ -836,10 +836,10 @@ typedef struct {
     __fp16 *o;
     uint32_t od[4], sa[4], sb[4];
     uint32_t bop, act;
-} x1e_ew_bcast4_ctx_t;
+} x1_ew_bcast4_ctx_t;
 
-static void x1e_ew_bcast4_worker(uint32_t tid, uint32_t nt, void *vctx) {
-    const x1e_ew_bcast4_ctx_t *p = (const x1e_ew_bcast4_ctx_t *)vctx;
+static void x1_ew_bcast4_worker(uint32_t tid, uint32_t nt, void *vctx) {
+    const x1_ew_bcast4_ctx_t *p = (const x1_ew_bcast4_ctx_t *)vctx;
     const uint32_t od1 = p->od[1], od2 = p->od[2], W = p->od[3];
     const uint32_t rows = p->od[0] * od1 * od2;
     const uint32_t chunk = (rows + nt - 1u) / nt;
@@ -861,15 +861,15 @@ static void x1e_ew_bcast4_worker(uint32_t tid, uint32_t nt, void *vctx) {
         for (; i + 64u <= W; i += 64u) {
             HVX_Vector va = sa3 ? hvx_loadu_masked_f16(ap + i, 64u) : vas;
             HVX_Vector vb = sb3 ? hvx_loadu_masked_f16(bp + i, 64u) : vbs;
-            HVX_Vector r = hmx_vec_add_bias_act_f16(x1e_hvx_ew_f16(va, vb, p->bop), Q6_V_vzero(), 0u, p->act);
+            HVX_Vector r = hmx_vec_add_bias_act_f16(x1_hvx_ew_f16(va, vb, p->bop), Q6_V_vzero(), 0u, p->act);
             hvx_storeu_f16_unaligned(op + i, r);
         }
         if (i < W) {
             const uint32_t n = W - i;
-            HVX_Vector va = sa3 ? x1e_hvx_load_part_f16(ap + i, n) : vas;
-            HVX_Vector vb = sb3 ? x1e_hvx_load_part_f16(bp + i, n) : vbs;
-            HVX_Vector r = hmx_vec_add_bias_act_f16(x1e_hvx_ew_f16(va, vb, p->bop), Q6_V_vzero(), 0u, p->act);
-            x1e_hvx_store_part_f16(op + i, r, n);
+            HVX_Vector va = sa3 ? x1_hvx_load_part_f16(ap + i, n) : vas;
+            HVX_Vector vb = sb3 ? x1_hvx_load_part_f16(bp + i, n) : vbs;
+            HVX_Vector r = hmx_vec_add_bias_act_f16(x1_hvx_ew_f16(va, vb, p->bop), Q6_V_vzero(), 0u, p->act);
+            x1_hvx_store_part_f16(op + i, r, n);
         }
     }
 }
@@ -879,10 +879,10 @@ typedef struct {
     const __fp16 *in;
     __fp16 *out;
     uint32_t total, act;
-} x1e_unary_ctx_t;
+} x1_unary_ctx_t;
 
-static void x1e_unary_worker(uint32_t tid, uint32_t nt, void *vctx) {
-    const x1e_unary_ctx_t *p = (const x1e_unary_ctx_t *)vctx;
+static void x1_unary_worker(uint32_t tid, uint32_t nt, void *vctx) {
+    const x1_unary_ctx_t *p = (const x1_unary_ctx_t *)vctx;
     const uint32_t chunk = (((p->total + nt - 1u) / nt) + 63u) & ~63u;
     const uint32_t i0 = tid * chunk;
     if (i0 >= p->total) return;
@@ -894,8 +894,8 @@ static void x1e_unary_worker(uint32_t tid, uint32_t nt, void *vctx) {
     }
     if (i < i1) {
         const uint32_t n = i1 - i;
-        HVX_Vector vx = x1e_hvx_load_part_f16(p->in + i, n);
-        x1e_hvx_store_part_f16(p->out + i, hmx_vec_add_bias_act_f16_n(vx, Q6_V_vzero(), 0u, p->act, n), n);
+        HVX_Vector vx = x1_hvx_load_part_f16(p->in + i, n);
+        x1_hvx_store_part_f16(p->out + i, hmx_vec_add_bias_act_f16_n(vx, Q6_V_vzero(), 0u, p->act, n), n);
     }
 }
 
@@ -905,10 +905,10 @@ typedef struct {
     __fp16 *o;
     uint32_t od[4], sa[4], sb[4], sc[4];
     uint32_t mode;
-} x1e_cmp_sel_ctx_t;
+} x1_cmp_sel_ctx_t;
 
-static void x1e_cmp_sel_worker(uint32_t tid, uint32_t nt, void *vctx) {
-    const x1e_cmp_sel_ctx_t *p = (const x1e_cmp_sel_ctx_t *)vctx;
+static void x1_cmp_sel_worker(uint32_t tid, uint32_t nt, void *vctx) {
+    const x1_cmp_sel_ctx_t *p = (const x1_cmp_sel_ctx_t *)vctx;
     const uint32_t od1 = p->od[1], od2 = p->od[2], W = p->od[3];
     const uint32_t rows = p->od[0] * od1 * od2;
     const uint32_t chunk = (rows + nt - 1u) / nt;
@@ -933,18 +933,18 @@ static void x1e_cmp_sel_worker(uint32_t tid, uint32_t nt, void *vctx) {
         const HVX_Vector vcs = (cp && !sc3) ? Q6_V_vsplat_R(((uint32_t)*(const uint16_t *)cp << 16) | *(const uint16_t *)cp) : v_zero;
         for (uint32_t i = 0u; i < W; i += 64u) {
             const uint32_t n = (W - i < 64u) ? (W - i) : 64u;
-            HVX_Vector va = sa3 ? x1e_hvx_load_part_f16(ap + i, n) : vas;
-            HVX_Vector vb = sb3 ? x1e_hvx_load_part_f16(bp + i, n) : vbs;
+            HVX_Vector va = sa3 ? x1_hvx_load_part_f16(ap + i, n) : vas;
+            HVX_Vector vb = sb3 ? x1_hvx_load_part_f16(bp + i, n) : vbs;
             HVX_Vector r;
-            if (p->mode == X1E_NPU_CMP_SELECT && cp) {
-                HVX_Vector vc = sc3 ? x1e_hvx_load_part_f16(cp + i, n) : vcs;
+            if (p->mode == X1_NPU_CMP_SELECT && cp) {
+                HVX_Vector vc = sc3 ? x1_hvx_load_part_f16(cp + i, n) : vcs;
                 HVX_VectorPred qz = Q6_Q_vcmp_eq_VhVh(Q6_V_vand_VV(va, v_absm), v_zero);
                 r = Q6_V_vmux_QVV(qz, vc, vb);
             } else {
                 HVX_VectorPred q;
-                if (p->mode == X1E_NPU_CMP_GE)      q = Q6_Q_not_Q(Q6_Q_vcmp_gt_VhfVhf(vb, va));
-                else if (p->mode == X1E_NPU_CMP_GT) q = Q6_Q_vcmp_gt_VhfVhf(va, vb);
-                else if (p->mode == X1E_NPU_CMP_LT) q = Q6_Q_vcmp_gt_VhfVhf(vb, va);
+                if (p->mode == X1_NPU_CMP_GE)      q = Q6_Q_not_Q(Q6_Q_vcmp_gt_VhfVhf(vb, va));
+                else if (p->mode == X1_NPU_CMP_GT) q = Q6_Q_vcmp_gt_VhfVhf(va, vb);
+                else if (p->mode == X1_NPU_CMP_LT) q = Q6_Q_vcmp_gt_VhfVhf(vb, va);
                 else {
                     HVX_Vector ab_nz = Q6_V_vand_VV(Q6_V_vor_VV(va, vb), v_absm);
                     q = Q6_Q_or_QQ(Q6_Q_vcmp_eq_VhVh(va, vb), Q6_Q_vcmp_eq_VhVh(ab_nz, v_zero));
@@ -952,27 +952,27 @@ static void x1e_cmp_sel_worker(uint32_t tid, uint32_t nt, void *vctx) {
                 r = Q6_V_vmux_QVV(q, v_one, v_zero);
             }
             if (n == 64u) hvx_storeu_f16_unaligned(op + i, r);
-            else x1e_hvx_store_part_f16(op + i, r, n);
+            else x1_hvx_store_part_f16(op + i, r, n);
         }
     }
 }
 
-static __attribute__((noinline, minsize)) void x1e_op_cmp_select(const x1e_npu_graph_op_t *op,
-                                                         const x1e_gtensor_resolved_t *ta,
-                                                         const x1e_gtensor_resolved_t *tb,
-                                                         const x1e_gtensor_resolved_t *tc,
-                                                         const x1e_gtensor_resolved_t *to,
+static __attribute__((noinline, minsize)) void x1_op_cmp_select(const x1_npu_graph_op_t *op,
+                                                         const x1_gtensor_resolved_t *ta,
+                                                         const x1_gtensor_resolved_t *tb,
+                                                         const x1_gtensor_resolved_t *tc,
+                                                         const x1_gtensor_resolved_t *to,
                                                          void (*pool_run_fn)(uint32_t, void (*)(uint32_t, uint32_t, void *), void *)) {
     const uint32_t mode = op->p[0];
     uint32_t od[4], sa[4], sb[4], sc[4] = {0u, 0u, 0u, 0u};
     for (int k = 0; k < 4; ++k) od[k] = to->dims[k] ? to->dims[k] : 1u;
-    x1e_bcast_st4(ta->dims, od, sa);
-    x1e_bcast_st4(tb->dims, od, sb);
-    if (tc) x1e_bcast_st4(tc->dims, od, sc);
-    if (ta->dtype == X1E_NPU_DTYPE_FP16 && tb->dtype == X1E_NPU_DTYPE_FP16 &&
-        to->dtype == X1E_NPU_DTYPE_FP16 && (!tc || tc->dtype == X1E_NPU_DTYPE_FP16) &&
+    x1_bcast_st4(ta->dims, od, sa);
+    x1_bcast_st4(tb->dims, od, sb);
+    if (tc) x1_bcast_st4(tc->dims, od, sc);
+    if (ta->dtype == X1_NPU_DTYPE_FP16 && tb->dtype == X1_NPU_DTYPE_FP16 &&
+        to->dtype == X1_NPU_DTYPE_FP16 && (!tc || tc->dtype == X1_NPU_DTYPE_FP16) &&
         sa[3] <= 1u && sb[3] <= 1u && (!tc || sc[3] <= 1u)) {
-        x1e_cmp_sel_ctx_t ctx = {
+        x1_cmp_sel_ctx_t ctx = {
             (const __fp16 *)ta->ptr, (const __fp16 *)tb->ptr,
             tc ? (const __fp16 *)tc->ptr : NULL, (__fp16 *)to->ptr,
             {od[0], od[1], od[2], od[3]}, {sa[0], sa[1], sa[2], sa[3]},
@@ -980,7 +980,7 @@ static __attribute__((noinline, minsize)) void x1e_op_cmp_select(const x1e_npu_g
         };
         const uint32_t rows = od[0] * od[1] * od[2];
         const uint32_t elms = rows * od[3];
-        pool_run_fn((elms >= 4096u && rows >= 4u) ? 4u : 1u, x1e_cmp_sel_worker, &ctx);
+        pool_run_fn((elms >= 4096u && rows >= 4u) ? 4u : 1u, x1_cmp_sel_worker, &ctx);
         return;
     }
     uint32_t oi = 0u;
@@ -990,15 +990,15 @@ static __attribute__((noinline, minsize)) void x1e_op_cmp_select(const x1e_npu_g
                 for (uint32_t o3 = 0u; o3 < od[3]; ++o3) {
                     uint32_t ia = o0 * sa[0] + o1 * sa[1] + o2 * sa[2] + o3 * sa[3];
                     uint32_t ib = o0 * sb[0] + o1 * sb[1] + o2 * sb[2] + o3 * sb[3];
-                    float a = x1e_read_val(ta, ia), b = x1e_read_val(tb, ib), res = 0.0f;
-                    if (mode == X1E_NPU_CMP_SELECT && tc) {
+                    float a = x1_read_val(ta, ia), b = x1_read_val(tb, ib), res = 0.0f;
+                    if (mode == X1_NPU_CMP_SELECT && tc) {
                         uint32_t ic = o0 * sc[0] + o1 * sc[1] + o2 * sc[2] + o3 * sc[3];
-                        res = (a != 0.0f) ? b : x1e_read_val(tc, ic);
-                    } else if (mode == X1E_NPU_CMP_GE) res = (a >= b) ? 1.0f : 0.0f;
-                    else if (mode == X1E_NPU_CMP_GT) res = (a > b) ? 1.0f : 0.0f;
-                    else if (mode == X1E_NPU_CMP_LT) res = (a < b) ? 1.0f : 0.0f;
+                        res = (a != 0.0f) ? b : x1_read_val(tc, ic);
+                    } else if (mode == X1_NPU_CMP_GE) res = (a >= b) ? 1.0f : 0.0f;
+                    else if (mode == X1_NPU_CMP_GT) res = (a > b) ? 1.0f : 0.0f;
+                    else if (mode == X1_NPU_CMP_LT) res = (a < b) ? 1.0f : 0.0f;
                     else res = (a == b) ? 1.0f : 0.0f;
-                    x1e_write_val(to, oi++, res);
+                    x1_write_val(to, oi++, res);
                 }
 }
 
@@ -1007,10 +1007,10 @@ typedef struct {
     const __fp16 *in;
     __fp16       *out;
     uint32_t      planes, Hi, Wi, Ho, Wo, KW, pw, is_max, act;
-} x1e_pool2_sw1_ctx_t;
+} x1_pool2_sw1_ctx_t;
 
-static void x1e_pool2_sw1_worker(uint32_t tid, uint32_t nt, void *vctx) {
-    const x1e_pool2_sw1_ctx_t *p = (const x1e_pool2_sw1_ctx_t *)vctx;
+static void x1_pool2_sw1_worker(uint32_t tid, uint32_t nt, void *vctx) {
+    const x1_pool2_sw1_ctx_t *p = (const x1_pool2_sw1_ctx_t *)vctx;
     const uint32_t items = p->planes * p->Ho;
     const uint32_t chunk = (items + nt - 1u) / nt;
     const uint32_t it0 = tid * chunk;
@@ -1029,8 +1029,8 @@ static void x1e_pool2_sw1_worker(uint32_t tid, uint32_t nt, void *vctx) {
         if (p->KW == 1u && p->pw == 0u) {
             for (uint32_t ow = 0u; ow < Wo; ow += 64u) {
                 const uint32_t n = (Wo - ow < 64u) ? (Wo - ow) : 64u;
-                HVX_Vector a = x1e_hvx_load_part_f16(r0 + ow, n);
-                HVX_Vector b = x1e_hvx_load_part_f16(r1 + ow, n);
+                HVX_Vector a = x1_hvx_load_part_f16(r0 + ow, n);
+                HVX_Vector b = x1_hvx_load_part_f16(r1 + ow, n);
                 HVX_Vector r;
                 if (p->is_max) {
                     r = Q6_Vhf_vmax_VhfVhf(a, b);
@@ -1040,9 +1040,9 @@ static void x1e_pool2_sw1_worker(uint32_t tid, uint32_t nt, void *vctx) {
                     r = qf32_even_odd_to_f16(Q6_Vqf32_vadd_Vqf32Vqf32(Q6_V_lo_W(m0), Q6_V_lo_W(m1)),
                                              Q6_Vqf32_vadd_Vqf32Vqf32(Q6_V_hi_W(m0), Q6_V_hi_W(m1)));
                 }
-                if (p->act != X1E_NPU_ACT_NONE) r = hmx_vec_add_bias_act_f16_n(r, v_zero, 0u, p->act, n);
+                if (p->act != X1_NPU_ACT_NONE) r = hmx_vec_add_bias_act_f16_n(r, v_zero, 0u, p->act, n);
                 if (n == 64u) hvx_storeu_f16_unaligned(orow + ow, r);
-                else x1e_hvx_store_part_f16(orow + ow, r, n);
+                else x1_hvx_store_part_f16(orow + ow, r, n);
             }
             continue;
         }
@@ -1052,24 +1052,24 @@ static void x1e_pool2_sw1_worker(uint32_t tid, uint32_t nt, void *vctx) {
             const uint32_t n = (Wo - ow < 64u) ? (Wo - ow) : 64u;
             HVX_Vector aL, aR, bL, bR;
             if (p->pw == 0u) {
-                aL = x1e_hvx_load_part_f16(r0 + ow, n);
-                bL = x1e_hvx_load_part_f16(r1 + ow, n);
+                aL = x1_hvx_load_part_f16(r0 + ow, n);
+                bL = x1_hvx_load_part_f16(r1 + ow, n);
                 const uint32_t nr = (ow + 1u + n <= Wi) ? n : ((Wi > ow + 1u) ? (Wi - ow - 1u) : 0u);
-                aR = x1e_hvx_load_part_f16(r0 + ow + 1u, nr);
-                bR = x1e_hvx_load_part_f16(r1 + ow + 1u, nr);
+                aR = x1_hvx_load_part_f16(r0 + ow + 1u, nr);
+                bR = x1_hvx_load_part_f16(r1 + ow + 1u, nr);
             } else {
                 if (ow == 0u) {
                     const uint32_t nl = (n > 1u) ? ((n - 1u < Wi) ? (n - 1u) : Wi) : 0u;
-                    aL = Q6_V_vlalign_VVR(x1e_hvx_load_part_f16(r0, nl), v_oob, 2u);
-                    bL = Q6_V_vlalign_VVR(x1e_hvx_load_part_f16(r1, nl), v_oob, 2u);
+                    aL = Q6_V_vlalign_VVR(x1_hvx_load_part_f16(r0, nl), v_oob, 2u);
+                    bL = Q6_V_vlalign_VVR(x1_hvx_load_part_f16(r1, nl), v_oob, 2u);
                 } else {
                     const uint32_t nl = (ow - 1u + n <= Wi) ? n : ((Wi > ow - 1u) ? (Wi - (ow - 1u)) : 0u);
-                    aL = x1e_hvx_load_part_f16(r0 + ow - 1u, nl);
-                    bL = x1e_hvx_load_part_f16(r1 + ow - 1u, nl);
+                    aL = x1_hvx_load_part_f16(r0 + ow - 1u, nl);
+                    bL = x1_hvx_load_part_f16(r1 + ow - 1u, nl);
                 }
                 const uint32_t nr = (ow + n <= Wi) ? n : ((Wi > ow) ? (Wi - ow) : 0u);
-                aR = x1e_hvx_load_part_f16(r0 + ow, nr);
-                bR = x1e_hvx_load_part_f16(r1 + ow, nr);
+                aR = x1_hvx_load_part_f16(r0 + ow, nr);
+                bR = x1_hvx_load_part_f16(r1 + ow, nr);
                 if (nr < n && p->is_max) {
                     HVX_VectorPred qr = Q6_Q_vsetq_R(2u * nr);
                     aR = Q6_V_vmux_QVV(qr, aR, v_oob);
@@ -1090,16 +1090,16 @@ static void x1e_pool2_sw1_worker(uint32_t tid, uint32_t nt, void *vctx) {
                                                         Q6_Vqf32_vadd_Vqf32Vqf32(Q6_V_hi_W(m2), Q6_V_hi_W(m3)));
                 r = qf32_even_odd_to_f16(lo, hi);
             }
-            if (p->act != X1E_NPU_ACT_NONE) r = hmx_vec_add_bias_act_f16_n(r, v_zero, 0u, p->act, n);
+            if (p->act != X1_NPU_ACT_NONE) r = hmx_vec_add_bias_act_f16_n(r, v_zero, 0u, p->act, n);
             if (n == 64u) hvx_storeu_f16_unaligned(orow + ow, r);
-            else x1e_hvx_store_part_f16(orow + ow, r, n);
+            else x1_hvx_store_part_f16(orow + ow, r, n);
         }
         if (p->pw == 1u && !p->is_max && Wi >= 1u) {
             float v0 = ((float)r0[0] + (float)r1[0]) * 0.5f;
-            orow[0] = (__fp16)x1e_apply_act(v0, p->act);
+            orow[0] = (__fp16)x1_apply_act(v0, p->act);
             if (Wo > Wi) {
                 float vl = ((float)r0[Wi - 1u] + (float)r1[Wi - 1u]) * 0.5f;
-                orow[Wi] = (__fp16)x1e_apply_act(vl, p->act);
+                orow[Wi] = (__fp16)x1_apply_act(vl, p->act);
             }
         }
     }
@@ -1108,23 +1108,23 @@ static void x1e_pool2_sw1_worker(uint32_t tid, uint32_t nt, void *vctx) {
 /* 4-thread HVX LayerNorm / RMSNorm along contiguous last dim D (fp16) */
 typedef struct {
     const __fp16 *in;
-    const x1e_gtensor_resolved_t *tg, *tb;
+    const x1_gtensor_resolved_t *tg, *tb;
     __fp16 *out;
     uint32_t R, D, is_layer, act;
     float eps;
     uint32_t tg_len, tb_len;
-} x1e_layernorm_ctx_t;
+} x1_layernorm_ctx_t;
 
-static void x1e_layernorm_worker(uint32_t tid, uint32_t nt, void *vctx) {
-    const x1e_layernorm_ctx_t *p = (const x1e_layernorm_ctx_t *)vctx;
+static void x1_layernorm_worker(uint32_t tid, uint32_t nt, void *vctx) {
+    const x1_layernorm_ctx_t *p = (const x1_layernorm_ctx_t *)vctx;
     const uint32_t D = p->D;
     const uint32_t chunk = (p->R + nt - 1u) / nt;
     const uint32_t r0 = tid * chunk;
     const uint32_t r1 = (r0 + chunk < p->R) ? (r0 + chunk) : p->R;
     const HVX_Vector v1 = Q6_V_vsplat_R(0x3C003C00u);
     const HVX_Vector vzero = Q6_V_vzero();
-    const __fp16 *gfp = (p->tg && p->tg->dtype == X1E_NPU_DTYPE_FP16) ? (const __fp16 *)p->tg->ptr : NULL;
-    const __fp16 *bfp = (p->tb && p->tb->dtype == X1E_NPU_DTYPE_FP16) ? (const __fp16 *)p->tb->ptr : NULL;
+    const __fp16 *gfp = (p->tg && p->tg->dtype == X1_NPU_DTYPE_FP16) ? (const __fp16 *)p->tg->ptr : NULL;
+    const __fp16 *bfp = (p->tb && p->tb->dtype == X1_NPU_DTYPE_FP16) ? (const __fp16 *)p->tb->ptr : NULL;
 
     for (uint32_t r = r0; r < r1; ++r) {
         const __fp16 *row = p->in + (size_t)r * D;
@@ -1134,7 +1134,7 @@ static void x1e_layernorm_worker(uint32_t tid, uint32_t nt, void *vctx) {
             HVX_Vector acc_e = vzero, acc_o = vzero;
             for (uint32_t d = 0u; d < D; d += 64u) {
                 const uint32_t n = (D - d < 64u) ? (D - d) : 64u;
-                HVX_Vector vx = x1e_hvx_load_part_f16(row + d, n);
+                HVX_Vector vx = x1_hvx_load_part_f16(row + d, n);
                 HVX_VectorPair wx = Q6_Wqf32_vmpy_VhfVhf(vx, v1);
                 acc_e = Q6_Vqf32_vadd_Vqf32Vqf32(acc_e, Q6_V_lo_W(wx));
                 acc_o = Q6_Vqf32_vadd_Vqf32Vqf32(acc_o, Q6_V_hi_W(wx));
@@ -1145,11 +1145,11 @@ static void x1e_layernorm_worker(uint32_t tid, uint32_t nt, void *vctx) {
             for (uint32_t i = 0u; i < 32u; ++i) sum += tmp[i];
             mean = sum / (float)D;
         }
-        const HVX_Vector vmean_sf = Q6_V_vsplat_R(x1e_f32_to_u32(mean));
+        const HVX_Vector vmean_sf = Q6_V_vsplat_R(x1_f32_to_u32(mean));
         HVX_Vector vac_e = vzero, vac_o = vzero;
         for (uint32_t d = 0u; d < D; d += 64u) {
             const uint32_t n = (D - d < 64u) ? (D - d) : 64u;
-            HVX_Vector vx = x1e_hvx_load_part_f16(row + d, n);
+            HVX_Vector vx = x1_hvx_load_part_f16(row + d, n);
             HVX_VectorPair wx = Q6_Wqf32_vmpy_VhfVhf(vx, v1);
             HVX_Vector de = Q6_Vsf_equals_Vqf32(Q6_Vqf32_vsub_VsfVsf(Q6_Vsf_equals_Vqf32(Q6_V_lo_W(wx)), vmean_sf));
             HVX_Vector do_ = Q6_Vsf_equals_Vqf32(Q6_Vqf32_vsub_VsfVsf(Q6_Vsf_equals_Vqf32(Q6_V_hi_W(wx)), vmean_sf));
@@ -1166,55 +1166,55 @@ static void x1e_layernorm_worker(uint32_t tid, uint32_t nt, void *vctx) {
         *(HVX_Vector *)vtmp = Q6_Vsf_equals_Vqf32(Q6_Vqf32_vadd_Vqf32Vqf32(vac_e, vac_o));
         float var = 0.0f;
         for (uint32_t i = 0u; i < 32u; ++i) var += vtmp[i];
-        const float inv_std = 1.0f / x1e_fast_sqrtf(var / (float)D + p->eps);
-        const HVX_Vector vinv_sf = Q6_V_vsplat_R(x1e_f32_to_u32(inv_std));
+        const float inv_std = 1.0f / x1_fast_sqrtf(var / (float)D + p->eps);
+        const HVX_Vector vinv_sf = Q6_V_vsplat_R(x1_f32_to_u32(inv_std));
 
         for (uint32_t d = 0u; d < D; d += 64u) {
             const uint32_t n = (D - d < 64u) ? (D - d) : 64u;
-            HVX_Vector vx = x1e_hvx_load_part_f16(row + d, n);
+            HVX_Vector vx = x1_hvx_load_part_f16(row + d, n);
             HVX_VectorPair wx = Q6_Wqf32_vmpy_VhfVhf(vx, v1);
             HVX_Vector de = Q6_Vsf_equals_Vqf32(Q6_Vqf32_vsub_VsfVsf(Q6_Vsf_equals_Vqf32(Q6_V_lo_W(wx)), vmean_sf));
             HVX_Vector do_ = Q6_Vsf_equals_Vqf32(Q6_Vqf32_vsub_VsfVsf(Q6_Vsf_equals_Vqf32(Q6_V_hi_W(wx)), vmean_sf));
             HVX_Vector ne = Q6_Vsf_equals_Vqf32(Q6_Vqf32_vmpy_VsfVsf(de, vinv_sf));
             HVX_Vector no_ = Q6_Vsf_equals_Vqf32(Q6_Vqf32_vmpy_VsfVsf(do_, vinv_sf));
             if (gfp && p->tg_len >= D) {
-                HVX_VectorPair wg = Q6_Wqf32_vmpy_VhfVhf(x1e_hvx_load_part_f16(gfp + d, n), v1);
+                HVX_VectorPair wg = Q6_Wqf32_vmpy_VhfVhf(x1_hvx_load_part_f16(gfp + d, n), v1);
                 ne = Q6_Vsf_equals_Vqf32(Q6_Vqf32_vmpy_VsfVsf(ne, Q6_Vsf_equals_Vqf32(Q6_V_lo_W(wg))));
                 no_ = Q6_Vsf_equals_Vqf32(Q6_Vqf32_vmpy_VsfVsf(no_, Q6_Vsf_equals_Vqf32(Q6_V_hi_W(wg))));
             }
             if (bfp && p->tb_len >= D) {
-                HVX_VectorPair wb = Q6_Wqf32_vmpy_VhfVhf(x1e_hvx_load_part_f16(bfp + d, n), v1);
+                HVX_VectorPair wb = Q6_Wqf32_vmpy_VhfVhf(x1_hvx_load_part_f16(bfp + d, n), v1);
                 ne = Q6_Vsf_equals_Vqf32(Q6_Vqf32_vadd_VsfVsf(ne, Q6_Vsf_equals_Vqf32(Q6_V_lo_W(wb))));
                 no_ = Q6_Vsf_equals_Vqf32(Q6_Vqf32_vadd_VsfVsf(no_, Q6_Vsf_equals_Vqf32(Q6_V_hi_W(wb))));
             }
             HVX_Vector res = qf32_even_odd_to_f16(Q6_Vqf32_vadd_VsfVsf(ne, vzero), Q6_Vqf32_vadd_VsfVsf(no_, vzero));
-            if (p->act != X1E_NPU_ACT_NONE) res = hmx_vec_add_bias_act_f16_n(res, vzero, 0u, p->act, n);
+            if (p->act != X1_NPU_ACT_NONE) res = hmx_vec_add_bias_act_f16_n(res, vzero, 0u, p->act, n);
             if (n == 64u) hvx_storeu_f16_unaligned(orow + d, res);
-            else x1e_hvx_store_part_f16(orow + d, res, n);
+            else x1_hvx_store_part_f16(orow + d, res, n);
         }
     }
 }
 
 /* Exact 2x bilinear upsample, half-pixel centers (align_corners=0), NCHW fp16.
  * out[2k] = .75 t[k] + .25 t[k-1], out[2k+1] = .75 t[k] + .25 t[k+1] (edge-clamped), separable. */
-#define X1E_RSZ2_MAXW 2048u
-static uint16_t g_rsz2_row[4][64u + X1E_RSZ2_MAXW + 64u] __attribute__((aligned(128)));
+#define X1_RSZ2_MAXW 2048u
+static uint16_t g_rsz2_row[4][64u + X1_RSZ2_MAXW + 64u] __attribute__((aligned(128)));
 
 typedef struct {
     const __fp16 *in;
     __fp16 *out;
     uint32_t planes, Hi, Wi;
-} x1e_rsz2_ctx_t;
+} x1_rsz2_ctx_t;
 
-static inline HVX_Vector x1e_hvx_blend_f16(HVX_Vector a, HVX_Vector b) { /* .75a + .25b */
+static inline HVX_Vector x1_hvx_blend_f16(HVX_Vector a, HVX_Vector b) { /* .75a + .25b */
     HVX_VectorPair pa = Q6_Wqf32_vmpy_VhfVhf(a, Q6_V_vsplat_R(0x3A003A00u));
     HVX_VectorPair pb = Q6_Wqf32_vmpy_VhfVhf(b, Q6_V_vsplat_R(0x34003400u));
     return qf32_even_odd_to_f16(Q6_Vqf32_vadd_Vqf32Vqf32(Q6_V_lo_W(pa), Q6_V_lo_W(pb)),
                                 Q6_Vqf32_vadd_Vqf32Vqf32(Q6_V_hi_W(pa), Q6_V_hi_W(pb)));
 }
 
-static void x1e_rsz2_worker(uint32_t tid, uint32_t nt, void *vctx) {
-    const x1e_rsz2_ctx_t *p = (const x1e_rsz2_ctx_t *)vctx;
+static void x1_rsz2_worker(uint32_t tid, uint32_t nt, void *vctx) {
+    const x1_rsz2_ctx_t *p = (const x1_rsz2_ctx_t *)vctx;
     const uint32_t Hi = p->Hi, Wi = p->Wi, Ho = Hi * 2u, Wo = Wi * 2u;
     if (Wi <= 63u && Wi > 0u) {
         const uint32_t items = p->planes * Hi;
@@ -1227,21 +1227,21 @@ static void x1e_rsz2_worker(uint32_t tid, uint32_t nt, void *vctx) {
             const uint32_t pl = it / Hi, k = it % Hi;
             const __fp16 *pin = p->in + (size_t)pl * Hi * Wi;
             const __fp16 *ra = pin + (size_t)k * Wi;
-            const HVX_Vector vk = x1e_hvx_load_part_f16(ra, Wi);
-            const HVX_Vector vp = (k > 0u) ? x1e_hvx_load_part_f16(ra - Wi, Wi) : vk;
-            const HVX_Vector vn = (k + 1u < Hi) ? x1e_hvx_load_part_f16(ra + Wi, Wi) : vk;
+            const HVX_Vector vk = x1_hvx_load_part_f16(ra, Wi);
+            const HVX_Vector vp = (k > 0u) ? x1_hvx_load_part_f16(ra - Wi, Wi) : vk;
+            const HVX_Vector vn = (k + 1u < Hi) ? x1_hvx_load_part_f16(ra + Wi, Wi) : vk;
             __fp16 *orow = p->out + ((size_t)pl * Ho + (size_t)k * 2u) * Wo;
             for (uint32_t pass = 0u; pass < 2u; ++pass) {
-                HVX_Vector A = x1e_hvx_blend_f16(vk, pass ? vn : vp);
+                HVX_Vector A = x1_hvx_blend_f16(vk, pass ? vn : vp);
                 HVX_Vector L = Q6_V_vmux_QVV(q_left, A, Q6_V_vlalign_VVR(A, A, 2u));
                 HVX_Vector R = Q6_V_vmux_QVV(q_right, Q6_V_valign_VVR(A, A, 2u), A);
-                HVX_VectorPair eo = Q6_W_vshuff_VVR(x1e_hvx_blend_f16(A, R), x1e_hvx_blend_f16(A, L), -2);
+                HVX_VectorPair eo = Q6_W_vshuff_VVR(x1_hvx_blend_f16(A, R), x1_hvx_blend_f16(A, L), -2);
                 __fp16 *od = orow + (pass ? Wo : 0u);
                 if (Wi > 32u) {
                     hvx_storeu_f16_unaligned(od, Q6_V_lo_W(eo));
-                    x1e_hvx_store_part_f16(od + 64, Q6_V_hi_W(eo), 2u * Wi - 64u);
+                    x1_hvx_store_part_f16(od + 64, Q6_V_hi_W(eo), 2u * Wi - 64u);
                 } else {
-                    x1e_hvx_store_part_f16(od, Q6_V_lo_W(eo), 2u * Wi);
+                    x1_hvx_store_part_f16(od, Q6_V_lo_W(eo), 2u * Wi);
                 }
             }
         }
@@ -1261,7 +1261,7 @@ static void x1e_rsz2_worker(uint32_t tid, uint32_t nt, void *vctx) {
         const __fp16 *rb = p->in + ((size_t)pl * Hi + kn) * Wi;
         for (uint32_t j = 0u; j < Wi; j += 64u) {
             const uint32_t n = (Wi - j < 64u) ? (Wi - j) : 64u;
-            HVX_Vector v = x1e_hvx_blend_f16(x1e_hvx_load_part_f16(ra + j, n), x1e_hvx_load_part_f16(rb + j, n));
+            HVX_Vector v = x1_hvx_blend_f16(x1_hvx_load_part_f16(ra + j, n), x1_hvx_load_part_f16(rb + j, n));
             *(HVX_Vector *)(t + j) = v; /* t is 128B aligned, buffer has >= 64 elements of slack */
         }
         tb[63] = tb[64];                     /* left clamp  t[-1] = t[0]    */
@@ -1272,16 +1272,16 @@ static void x1e_rsz2_worker(uint32_t tid, uint32_t nt, void *vctx) {
             HVX_Vector A = *(const HVX_Vector *)(t + j);
             HVX_Vector L = hvx_loadu_masked_f16(t + j - 1, 64u);
             HVX_Vector R = hvx_loadu_masked_f16(t + j + 1, 64u);
-            HVX_VectorPair eo = Q6_W_vshuff_VVR(x1e_hvx_blend_f16(A, R), x1e_hvx_blend_f16(A, L), -2);
+            HVX_VectorPair eo = Q6_W_vshuff_VVR(x1_hvx_blend_f16(A, R), x1_hvx_blend_f16(A, L), -2);
             __fp16 *od = orow + 2u * j;
             if (n == 64u) {
                 hvx_storeu_f16_unaligned(od, Q6_V_lo_W(eo));
                 hvx_storeu_f16_unaligned(od + 64, Q6_V_hi_W(eo));
             } else if (n > 32u) {
                 hvx_storeu_f16_unaligned(od, Q6_V_lo_W(eo));
-                x1e_hvx_store_part_f16(od + 64, Q6_V_hi_W(eo), 2u * n - 64u);
+                x1_hvx_store_part_f16(od + 64, Q6_V_hi_W(eo), 2u * n - 64u);
             } else {
-                x1e_hvx_store_part_f16(od, Q6_V_lo_W(eo), 2u * n);
+                x1_hvx_store_part_f16(od, Q6_V_lo_W(eo), 2u * n);
             }
         }
     }
@@ -1292,10 +1292,10 @@ typedef struct {
     const __fp16 *in;
     __fp16       *out;
     uint32_t      planes, Hi, Wi, Ho, Wo, is_max, act;
-} x1e_pool22_ctx_t;
+} x1_pool22_ctx_t;
 
-static void x1e_pool22_worker(uint32_t tid, uint32_t nt, void *vctx) {
-    const x1e_pool22_ctx_t *p = (const x1e_pool22_ctx_t *)vctx;
+static void x1_pool22_worker(uint32_t tid, uint32_t nt, void *vctx) {
+    const x1_pool22_ctx_t *p = (const x1_pool22_ctx_t *)vctx;
     const uint32_t items = p->planes * p->Ho;
     const uint32_t chunk = (items + nt - 1u) / nt;
     const uint32_t it0 = tid * chunk;
@@ -1310,10 +1310,10 @@ static void x1e_pool22_worker(uint32_t tid, uint32_t nt, void *vctx) {
             const uint32_t n = (p->Wo - ow < 64u) ? (p->Wo - ow) : 64u;
             const uint32_t span = 2u * n;
             const uint32_t c0 = (span > 64u) ? 64u : span;
-            const HVX_Vector a0 = x1e_ld_span_f16(r0 + 2u * ow, c0);
-            const HVX_Vector b0 = x1e_ld_span_f16(r1 + 2u * ow, c0);
-            const HVX_Vector a1 = (span > 64u) ? x1e_ld_span_f16(r0 + 2u * ow + 64u, span - 64u) : a0;
-            const HVX_Vector b1 = (span > 64u) ? x1e_ld_span_f16(r1 + 2u * ow + 64u, span - 64u) : b0;
+            const HVX_Vector a0 = x1_ld_span_f16(r0 + 2u * ow, c0);
+            const HVX_Vector b0 = x1_ld_span_f16(r1 + 2u * ow, c0);
+            const HVX_Vector a1 = (span > 64u) ? x1_ld_span_f16(r0 + 2u * ow + 64u, span - 64u) : a0;
+            const HVX_Vector b1 = (span > 64u) ? x1_ld_span_f16(r1 + 2u * ow + 64u, span - 64u) : b0;
             const HVX_VectorPair da = Q6_W_vdeal_VVR(a1, a0, -2);
             const HVX_VectorPair db = Q6_W_vdeal_VVR(b1, b0, -2);
             HVX_Vector r;
@@ -1331,9 +1331,9 @@ static void x1e_pool22_worker(uint32_t tid, uint32_t nt, void *vctx) {
                                                         Q6_Vqf32_vadd_Vqf32Vqf32(Q6_V_hi_W(m2), Q6_V_hi_W(m3)));
                 r = Q6_Vhf_equals_Wqf32(Q6_W_vcombine_VV(hi, lo));
             }
-            if (p->act != X1E_NPU_ACT_NONE) r = hmx_vec_add_bias_act_f16(r, Q6_V_vzero(), 0u, p->act);
+            if (p->act != X1_NPU_ACT_NONE) r = hmx_vec_add_bias_act_f16(r, Q6_V_vzero(), 0u, p->act);
             if (n == 64u) hvx_storeu_f16_unaligned(orow + ow, r);
-            else x1e_hvx_store_part_f16(orow + ow, r, n);
+            else x1_hvx_store_part_f16(orow + ow, r, n);
         }
     }
 }
@@ -1341,12 +1341,12 @@ static void x1e_pool22_worker(uint32_t tid, uint32_t nt, void *vctx) {
 /* fp16 sum/mean over contiguous rows (inner == 1): out[o] = reduce(in[o*red .. o*red+red)) */
 typedef struct {
     const __fp16 *in;
-    const x1e_gtensor_resolved_t *to;
+    const x1_gtensor_resolved_t *to;
     uint32_t outer, red, mean;
-} x1e_rsum_ctx_t;
+} x1_rsum_ctx_t;
 
-static void x1e_rsum_worker(uint32_t tid, uint32_t nt, void *vctx) {
-    const x1e_rsum_ctx_t *p = (const x1e_rsum_ctx_t *)vctx;
+static void x1_rsum_worker(uint32_t tid, uint32_t nt, void *vctx) {
+    const x1_rsum_ctx_t *p = (const x1_rsum_ctx_t *)vctx;
     const uint32_t chunk = (p->outer + nt - 1u) / nt;
     const uint32_t o0 = tid * chunk;
     const uint32_t o1 = (o0 + chunk < p->outer) ? (o0 + chunk) : p->outer;
@@ -1357,7 +1357,7 @@ static void x1e_rsum_worker(uint32_t tid, uint32_t nt, void *vctx) {
         HVX_Vector acc_lo = vzero, acc_hi = vzero;
         for (uint32_t k = 0u; k < p->red; k += 64u) {
             const uint32_t n = (p->red - k < 64u) ? (p->red - k) : 64u;
-            HVX_Vector v = x1e_ld_span_f16(row + k, n);
+            HVX_Vector v = x1_ld_span_f16(row + k, n);
             if (n < 64u) v = Q6_V_vmux_QVV(Q6_Q_vsetq_R(2u * n), v, vzero);
             const HVX_VectorPair w = Q6_Wqf32_vmpy_VhfVhf(v, v1);
             acc_lo = Q6_Vqf32_vadd_Vqf32Vqf32(acc_lo, Q6_V_lo_W(w));
@@ -1368,12 +1368,12 @@ static void x1e_rsum_worker(uint32_t tid, uint32_t nt, void *vctx) {
         float sum = 0.0f;
         for (uint32_t i = 0u; i < 32u; ++i) sum += tmp[i];
         if (p->mean) sum /= (float)p->red;
-        x1e_write_val(p->to, o, sum);
+        x1_write_val(p->to, o, sum);
     }
 }
 
 /* 4-thread HVX 128B memcpy (src/dst may be DDR or VTCM, any alignment) */
-static void x1e_memcpy_4t_worker(uint32_t tid, uint32_t nt, void *vctx) {
+static void x1_memcpy_4t_worker(uint32_t tid, uint32_t nt, void *vctx) {
     const hmx_copy_4t_ctx_t *p = (const hmx_copy_4t_ctx_t *)vctx;
     const size_t chunk = (((p->bytes + nt - 1u) / nt) + 127u) & ~(size_t)127u;
     const size_t off = (size_t)tid * chunk;
@@ -1391,12 +1391,12 @@ static void x1e_memcpy_4t_worker(uint32_t tid, uint32_t nt, void *vctx) {
 
 /* Softmax over arbitrary axis: [outer, D, inner] */
 typedef struct {
-    const x1e_gtensor_resolved_t *ti, *to;
+    const x1_gtensor_resolved_t *ti, *to;
     uint32_t D, R, inner;
-} x1e_softmax_ctx_t;
+} x1_softmax_ctx_t;
 
-static void x1e_softmax_axis_worker(uint32_t tid, uint32_t nt, void *vctx) {
-    const x1e_softmax_ctx_t *p = (const x1e_softmax_ctx_t *)vctx;
+static void x1_softmax_axis_worker(uint32_t tid, uint32_t nt, void *vctx) {
+    const x1_softmax_ctx_t *p = (const x1_softmax_ctx_t *)vctx;
     const uint32_t outer = p->R, D = p->D, inner = p->inner;
     const uint32_t blks_per_o = (inner + 63u) >> 6;
     const uint32_t tot_items = outer * blks_per_o;
@@ -1415,9 +1415,9 @@ static void x1e_softmax_axis_worker(uint32_t tid, uint32_t nt, void *vctx) {
         const uint32_t n = (inner - off < 64u) ? (inner - off) : 64u;
         const size_t base = (size_t)o * D * inner + off;
 
-        HVX_Vector vmax = x1e_ld_span_f16(src + base, n);
+        HVX_Vector vmax = x1_ld_span_f16(src + base, n);
         for (uint32_t d = 1u; d < D; ++d) {
-            HVX_Vector vx = x1e_ld_span_f16(src + base + (size_t)d * inner, n);
+            HVX_Vector vx = x1_ld_span_f16(src + base + (size_t)d * inner, n);
             vmax = Q6_Vhf_vmax_VhfVhf(vmax, vx);
         }
         HVX_VectorPair wmax = Q6_Wqf32_vmpy_VhfVhf(vmax, v1);
@@ -1426,57 +1426,57 @@ static void x1e_softmax_axis_worker(uint32_t tid, uint32_t nt, void *vctx) {
 
         HVX_Vector sum_e = Q6_V_vzero(), sum_o = Q6_V_vzero();
         for (uint32_t d = 0u; d < D; ++d) {
-            HVX_Vector vx = x1e_ld_span_f16(src + base + (size_t)d * inner, n);
+            HVX_Vector vx = x1_ld_span_f16(src + base + (size_t)d * inner, n);
             HVX_VectorPair wx = Q6_Wqf32_vmpy_VhfVhf(vx, v1);
             HVX_Vector de = Q6_Vsf_equals_Vqf32(Q6_Vqf32_vsub_VsfVsf(Q6_Vsf_equals_Vqf32(Q6_V_lo_W(wx)), smax_e));
             HVX_Vector do_ = Q6_Vsf_equals_Vqf32(Q6_Vqf32_vsub_VsfVsf(Q6_Vsf_equals_Vqf32(Q6_V_hi_W(wx)), smax_o));
-            HVX_Vector ee = x1e_hvx_exp_sf(de);
-            HVX_Vector eo = x1e_hvx_exp_sf(do_);
+            HVX_Vector ee = x1_hvx_exp_sf(de);
+            HVX_Vector eo = x1_hvx_exp_sf(do_);
             sum_e = Q6_Vqf32_vadd_Vqf32Vqf32(sum_e, Q6_Vqf32_vmpy_VsfVsf(ee, v1f));
             sum_o = Q6_Vqf32_vadd_Vqf32Vqf32(sum_o, Q6_Vqf32_vmpy_VsfVsf(eo, v1f));
         }
-        HVX_Vector inv_e = x1e_hvx_rcp_sf(Q6_Vsf_equals_Vqf32(sum_e));
-        HVX_Vector inv_o = x1e_hvx_rcp_sf(Q6_Vsf_equals_Vqf32(sum_o));
+        HVX_Vector inv_e = x1_hvx_rcp_sf(Q6_Vsf_equals_Vqf32(sum_e));
+        HVX_Vector inv_o = x1_hvx_rcp_sf(Q6_Vsf_equals_Vqf32(sum_o));
         for (uint32_t d = 0u; d < D; ++d) {
-            HVX_Vector vx = x1e_ld_span_f16(src + base + (size_t)d * inner, n);
+            HVX_Vector vx = x1_ld_span_f16(src + base + (size_t)d * inner, n);
             HVX_VectorPair wx = Q6_Wqf32_vmpy_VhfVhf(vx, v1);
-            HVX_Vector ee = x1e_hvx_exp_sf(Q6_Vsf_equals_Vqf32(Q6_Vqf32_vsub_VsfVsf(Q6_Vsf_equals_Vqf32(Q6_V_lo_W(wx)), smax_e)));
-            HVX_Vector eo = x1e_hvx_exp_sf(Q6_Vsf_equals_Vqf32(Q6_Vqf32_vsub_VsfVsf(Q6_Vsf_equals_Vqf32(Q6_V_hi_W(wx)), smax_o)));
+            HVX_Vector ee = x1_hvx_exp_sf(Q6_Vsf_equals_Vqf32(Q6_Vqf32_vsub_VsfVsf(Q6_Vsf_equals_Vqf32(Q6_V_lo_W(wx)), smax_e)));
+            HVX_Vector eo = x1_hvx_exp_sf(Q6_Vsf_equals_Vqf32(Q6_Vqf32_vsub_VsfVsf(Q6_Vsf_equals_Vqf32(Q6_V_hi_W(wx)), smax_o)));
             HVX_Vector res = qf32_even_odd_to_f16(Q6_Vqf32_vmpy_VsfVsf(ee, inv_e), Q6_Vqf32_vmpy_VsfVsf(eo, inv_o));
             if (n == 64u) hvx_storeu_f16_unaligned(dst + base + (size_t)d * inner, res);
-            else x1e_vstoreu_bytes(dst + base + (size_t)d * inner, res, n * 2u);
+            else x1_vstoreu_bytes(dst + base + (size_t)d * inner, res, n * 2u);
         }
     }
 }
 
-static void x1e_softmax_worker(uint32_t tid, uint32_t nt, void *vctx) {
-    const x1e_softmax_ctx_t *p = (const x1e_softmax_ctx_t *)vctx;
+static void x1_softmax_worker(uint32_t tid, uint32_t nt, void *vctx) {
+    const x1_softmax_ctx_t *p = (const x1_softmax_ctx_t *)vctx;
     const uint32_t chunk = (p->R + nt - 1u) / nt;
     const uint32_t r0 = tid * chunk;
     const uint32_t r1 = (r0 + chunk < p->R) ? (r0 + chunk) : p->R;
     const uint32_t D = p->D;
-    if (D <= 64u && p->ti->dtype == X1E_NPU_DTYPE_FP16 && p->to->dtype == X1E_NPU_DTYPE_FP16) {
+    if (D <= 64u && p->ti->dtype == X1_NPU_DTYPE_FP16 && p->to->dtype == X1_NPU_DTYPE_FP16) {
         const uint16_t *src = (const uint16_t *)p->ti->ptr;
         uint16_t *dst = (uint16_t *)p->to->ptr;
         float ev[64];
         for (uint32_t r = r0; r < r1; ++r) {
             const uint16_t *x = src + (size_t)r * D;
-            float mx = x1e_h2f(x[0]);
-            for (uint32_t d = 0u; d < D; ++d) { ev[d] = x1e_h2f(x[d]); if (ev[d] > mx) mx = ev[d]; }
+            float mx = x1_h2f(x[0]);
+            for (uint32_t d = 0u; d < D; ++d) { ev[d] = x1_h2f(x[d]); if (ev[d] > mx) mx = ev[d]; }
             float sum = 0.0f;
-            for (uint32_t d = 0u; d < D; ++d) { ev[d] = x1e_fast_expf(ev[d] - mx); sum += ev[d]; }
+            for (uint32_t d = 0u; d < D; ++d) { ev[d] = x1_fast_expf(ev[d] - mx); sum += ev[d]; }
             const float inv = (sum > 0.0f) ? (1.0f / sum) : 0.0f;
             uint16_t *y = dst + (size_t)r * D;
-            for (uint32_t d = 0u; d < D; ++d) y[d] = x1e_f2h(ev[d] * inv);
+            for (uint32_t d = 0u; d < D; ++d) y[d] = x1_f2h(ev[d] * inv);
         }
         return;
     }
-    if (D > 64u && p->ti->dtype == X1E_NPU_DTYPE_FP16 && p->to->dtype == X1E_NPU_DTYPE_FP16) {
+    if (D > 64u && p->ti->dtype == X1_NPU_DTYPE_FP16 && p->to->dtype == X1_NPU_DTYPE_FP16) {
         /* 3-pass streaming HVX softmax for arbitrary D > 64 (zero large stack arrays) */
         const __fp16 *src = (const __fp16 *)p->ti->ptr;
         __fp16 *dst = (__fp16 *)p->to->ptr;
         const HVX_Vector v1 = Q6_V_vsplat_R(0x3C003C00u);
-        const HVX_Vector v1f = Q6_V_vsplat_R(x1e_f32_to_u32(1.0f));
+        const HVX_Vector v1f = Q6_V_vsplat_R(x1_f32_to_u32(1.0f));
         const HVX_Vector v_ninf = Q6_V_vsplat_R(0xFBFFFBFFu);
         const HVX_Vector vzero = Q6_V_vzero();
         for (uint32_t r = r0; r < r1; ++r) {
@@ -1486,7 +1486,7 @@ static void x1e_softmax_worker(uint32_t tid, uint32_t nt, void *vctx) {
             HVX_Vector vmax = v_ninf;
             for (uint32_t d = 0u; d < D; d += 64u) {
                 const uint32_t n = (D - d < 64u) ? (D - d) : 64u;
-                HVX_Vector vx = x1e_hvx_load_part_f16(x + d, n);
+                HVX_Vector vx = x1_hvx_load_part_f16(x + d, n);
                 if (n < 64u) vx = Q6_V_vmux_QVV(Q6_Q_vsetq_R(2u * n), vx, v_ninf);
                 vmax = Q6_Vhf_vmax_VhfVhf(vmax, vx);
             }
@@ -1497,16 +1497,16 @@ static void x1e_softmax_worker(uint32_t tid, uint32_t nt, void *vctx) {
                 float v = (float)mx_buf[i];
                 if (v > mx) mx = v;
             }
-            const HVX_Vector vsmax = Q6_V_vsplat_R(x1e_f32_to_u32(mx));
+            const HVX_Vector vsmax = Q6_V_vsplat_R(x1_f32_to_u32(mx));
 
             HVX_Vector sum_e = vzero, sum_o = vzero;
             float tail_sum = 0.0f;
             for (uint32_t d = 0u; d < D; d += 64u) {
                 const uint32_t n = (D - d < 64u) ? (D - d) : 64u;
-                HVX_Vector vx = x1e_hvx_load_part_f16(x + d, n);
+                HVX_Vector vx = x1_hvx_load_part_f16(x + d, n);
                 HVX_VectorPair wx = Q6_Wqf32_vmpy_VhfVhf(vx, v1);
-                HVX_Vector ee = x1e_hvx_exp_sf(Q6_Vsf_equals_Vqf32(Q6_Vqf32_vsub_VsfVsf(Q6_Vsf_equals_Vqf32(Q6_V_lo_W(wx)), vsmax)));
-                HVX_Vector eo = x1e_hvx_exp_sf(Q6_Vsf_equals_Vqf32(Q6_Vqf32_vsub_VsfVsf(Q6_Vsf_equals_Vqf32(Q6_V_hi_W(wx)), vsmax)));
+                HVX_Vector ee = x1_hvx_exp_sf(Q6_Vsf_equals_Vqf32(Q6_Vqf32_vsub_VsfVsf(Q6_Vsf_equals_Vqf32(Q6_V_lo_W(wx)), vsmax)));
+                HVX_Vector eo = x1_hvx_exp_sf(Q6_Vsf_equals_Vqf32(Q6_Vqf32_vsub_VsfVsf(Q6_Vsf_equals_Vqf32(Q6_V_hi_W(wx)), vsmax)));
                 if (n == 64u) {
                     sum_e = Q6_Vqf32_vadd_Vqf32Vqf32(sum_e, Q6_Vqf32_vmpy_VsfVsf(ee, v1f));
                     sum_o = Q6_Vqf32_vadd_Vqf32Vqf32(sum_o, Q6_Vqf32_vmpy_VsfVsf(eo, v1f));
@@ -1522,51 +1522,51 @@ static void x1e_softmax_worker(uint32_t tid, uint32_t nt, void *vctx) {
             float sum = tail_sum;
             for (uint32_t i = 0u; i < 32u; ++i) sum += stmp[i];
             const float inv = (sum > 0.0f) ? (1.0f / sum) : 0.0f;
-            const HVX_Vector vinv = Q6_V_vsplat_R(x1e_f32_to_u32(inv));
+            const HVX_Vector vinv = Q6_V_vsplat_R(x1_f32_to_u32(inv));
 
             for (uint32_t d = 0u; d < D; d += 64u) {
                 const uint32_t n = (D - d < 64u) ? (D - d) : 64u;
-                HVX_Vector vx = x1e_hvx_load_part_f16(x + d, n);
+                HVX_Vector vx = x1_hvx_load_part_f16(x + d, n);
                 HVX_VectorPair wx = Q6_Wqf32_vmpy_VhfVhf(vx, v1);
-                HVX_Vector ee = x1e_hvx_exp_sf(Q6_Vsf_equals_Vqf32(Q6_Vqf32_vsub_VsfVsf(Q6_Vsf_equals_Vqf32(Q6_V_lo_W(wx)), vsmax)));
-                HVX_Vector eo = x1e_hvx_exp_sf(Q6_Vsf_equals_Vqf32(Q6_Vqf32_vsub_VsfVsf(Q6_Vsf_equals_Vqf32(Q6_V_hi_W(wx)), vsmax)));
+                HVX_Vector ee = x1_hvx_exp_sf(Q6_Vsf_equals_Vqf32(Q6_Vqf32_vsub_VsfVsf(Q6_Vsf_equals_Vqf32(Q6_V_lo_W(wx)), vsmax)));
+                HVX_Vector eo = x1_hvx_exp_sf(Q6_Vsf_equals_Vqf32(Q6_Vqf32_vsub_VsfVsf(Q6_Vsf_equals_Vqf32(Q6_V_hi_W(wx)), vsmax)));
                 HVX_Vector res = qf32_even_odd_to_f16(Q6_Vqf32_vmpy_VsfVsf(ee, vinv), Q6_Vqf32_vmpy_VsfVsf(eo, vinv));
                 if (n == 64u) hvx_storeu_f16_unaligned(y + d, res);
-                else x1e_hvx_store_part_f16(y + d, res, n);
+                else x1_hvx_store_part_f16(y + d, res, n);
             }
         }
         return;
     }
     for (uint32_t r = r0; r < r1; ++r) {
         const uint32_t base = r * D;
-        float mx = x1e_read_val(p->ti, base);
+        float mx = x1_read_val(p->ti, base);
         for (uint32_t d = 1u; d < D; ++d) {
-            float v = x1e_read_val(p->ti, base + d);
+            float v = x1_read_val(p->ti, base + d);
             if (v > mx) mx = v;
         }
         float sum = 0.0f;
         for (uint32_t d = 0u; d < D; ++d) {
-            float e = x1e_fast_expf(x1e_read_val(p->ti, base + d) - mx);
-            x1e_write_val(p->to, base + d, e);
+            float e = x1_fast_expf(x1_read_val(p->ti, base + d) - mx);
+            x1_write_val(p->to, base + d, e);
             sum += e;
         }
         const float inv = (sum > 0.0f) ? (1.0f / sum) : 0.0f;
-        for (uint32_t d = 0u; d < D; ++d) x1e_write_val(p->to, base + d, x1e_read_val(p->to, base + d) * inv);
+        for (uint32_t d = 0u; d < D; ++d) x1_write_val(p->to, base + d, x1_read_val(p->to, base + d) * inv);
     }
 }
 
 /* Generic 4-D transpose, split over the outermost two source dims */
 typedef struct {
-    const x1e_gtensor_resolved_t *ti, *to;
+    const x1_gtensor_resolved_t *ti, *to;
     uint32_t d[4], perm[4], os[4];
-} x1e_transpose_ctx_t;
+} x1_transpose_ctx_t;
 
-static void x1e_transpose_worker(uint32_t tid, uint32_t nt, void *vctx) {
-    const x1e_transpose_ctx_t *p = (const x1e_transpose_ctx_t *)vctx;
+static void x1_transpose_worker(uint32_t tid, uint32_t nt, void *vctx) {
+    const x1_transpose_ctx_t *p = (const x1_transpose_ctx_t *)vctx;
     uint32_t ost[4];
     for (int k = 0; k < 4; ++k) ost[p->perm[k]] = p->os[k]; /* dest stride per source axis */
     const uint32_t d0 = p->d[0], d1 = p->d[1], d2 = p->d[2], d3 = p->d[3];
-    const int is_f16 = (p->to->dtype == X1E_NPU_DTYPE_FP16 && p->ti->dtype == X1E_NPU_DTYPE_FP16);
+    const int is_f16 = (p->to->dtype == X1_NPU_DTYPE_FP16 && p->ti->dtype == X1_NPU_DTYPE_FP16);
 
     /* Fast Path 1: inner dim d3 stays contiguous (ost[3] == 1, e.g. perm=[0,2,1,3]) */
     if (is_f16 && ost[3] == 1u) {
@@ -1629,11 +1629,11 @@ static void x1e_transpose_worker(uint32_t tid, uint32_t nt, void *vctx) {
                 const HVX_Vector ro1 = Q6_V_hi_W(d);
                 __fp16 *dr0 = dptr + (size_t)(2u * rp) * R2;
                 if (r_cur == 64u) hvx_storeu_f16_unaligned(dr0, ro0);
-                else x1e_hvx_store_part_f16(dr0, ro0, r_cur);
+                else x1_hvx_store_part_f16(dr0, ro0, r_cur);
                 if (2u * rp + 1u < c_cur) {
                     __fp16 *dr1 = dr0 + R2;
                     if (r_cur == 64u) hvx_storeu_f16_unaligned(dr1, ro1);
-                    else x1e_hvx_store_part_f16(dr1, ro1, r_cur);
+                    else x1_hvx_store_part_f16(dr1, ro1, r_cur);
                 }
             }
         }
@@ -1657,7 +1657,7 @@ static void x1e_transpose_worker(uint32_t tid, uint32_t nt, void *vctx) {
                 si += d3;
                 continue;
             }
-            for (uint32_t i3 = 0u; i3 < d3; ++i3, ++si, di += ost[3]) x1e_copy_elem(p->to, di, p->ti, si);
+            for (uint32_t i3 = 0u; i3 < d3; ++i3, ++si, di += ost[3]) x1_copy_elem(p->to, di, p->ti, si);
         }
     }
 }
@@ -1665,17 +1665,17 @@ static void x1e_transpose_worker(uint32_t tid, uint32_t nt, void *vctx) {
 static uint16_t g_u8_to_f16[256];
 static uint32_t g_u8_to_f16_ready;
 
-static x1e_gtensor_resolved_t g_exec_rt[1024];
+static x1_gtensor_resolved_t g_exec_rt[1024];
 static uint8_t g_exec_written[1024];
 
 typedef struct {
     const uint8_t *src;
     uint16_t      *dst16;
     uint32_t       H, W, bpr;
-} x1e_bgra2nchw_ctx_t;
+} x1_bgra2nchw_ctx_t;
 
-static void x1e_bgra2nchw_worker(uint32_t tid, uint32_t nt, void *vctx) {
-    const x1e_bgra2nchw_ctx_t *p = (const x1e_bgra2nchw_ctx_t *)vctx;
+static void x1_bgra2nchw_worker(uint32_t tid, uint32_t nt, void *vctx) {
+    const x1_bgra2nchw_ctx_t *p = (const x1_bgra2nchw_ctx_t *)vctx;
     const uint32_t H = p->H, W = p->W, bpr = p->bpr;
     const size_t HW = (size_t)H * W;
     const uint32_t chunk = (H + nt - 1u) / nt;
@@ -1718,11 +1718,11 @@ static void x1e_bgra2nchw_worker(uint32_t tid, uint32_t nt, void *vctx) {
     }
 }
 
-static __attribute__((noinline)) void x1e_op_bgra8_to_nchw_f16(const x1e_npu_graph_op_t *op,
-                                                                 const x1e_gtensor_resolved_t *ti,
+static __attribute__((noinline)) void x1_op_bgra8_to_nchw_f16(const x1_npu_graph_op_t *op,
+                                                                 const x1_gtensor_resolved_t *ti,
                                                                  uint32_t ti_buf_len,
-                                                                 const x1e_gtensor_resolved_t *to,
-                                                                 x1e_pool_run_fn_t pool_run_fn) {
+                                                                 const x1_gtensor_resolved_t *to,
+                                                                 x1_pool_run_fn_t pool_run_fn) {
     const uint32_t H = op->p[0], W = op->p[1];
     uint32_t bpr = op->p[2];
     const uint32_t raw_bpr = W * 4u;
@@ -1737,11 +1737,11 @@ static __attribute__((noinline)) void x1e_op_bgra8_to_nchw_f16(const x1e_npu_gra
     const uint8_t *src = (const uint8_t *)ti->ptr;
     uint16_t *dst16 = (uint16_t *)to->ptr;
     if (!g_u8_to_f16_ready) {
-        for (uint32_t i = 0u; i < 256u; ++i) g_u8_to_f16[i] = x1e_f2h((float)i);
+        for (uint32_t i = 0u; i < 256u; ++i) g_u8_to_f16[i] = x1_f2h((float)i);
         g_u8_to_f16_ready = 1u;
     }
-    x1e_bgra2nchw_ctx_t ctx = { src, dst16, H, W, bpr };
-    pool_run_fn((H >= 8u) ? 4u : 1u, x1e_bgra2nchw_worker, &ctx);
+    x1_bgra2nchw_ctx_t ctx = { src, dst16, H, W, bpr };
+    pool_run_fn((H >= 8u) ? 4u : 1u, x1_bgra2nchw_worker, &ctx);
 }
 
 /* 4-thread HVX Wqf32 1D depthwise conv (KH=1, H_in=1, H_out=1, groups=C_in=C_out, sw=1) */
@@ -1751,10 +1751,10 @@ typedef struct {
     const __fp16 *bias;
     __fp16       *out;
     uint32_t      Nb, C, Wi, Wo, KW, KW_stride, pw, act;
-} x1e_dwconv1d_ctx_t;
+} x1_dwconv1d_ctx_t;
 
-static void x1e_dwconv1d_worker(uint32_t tid, uint32_t nt, void *vctx) {
-    const x1e_dwconv1d_ctx_t *p = (const x1e_dwconv1d_ctx_t *)vctx;
+static void x1_dwconv1d_worker(uint32_t tid, uint32_t nt, void *vctx) {
+    const x1_dwconv1d_ctx_t *p = (const x1_dwconv1d_ctx_t *)vctx;
     const uint32_t items = p->Nb * p->C;
     const uint32_t chunk = (items + nt - 1u) / nt;
     const uint32_t it0 = tid * chunk;
@@ -1817,7 +1817,7 @@ static void x1e_dwconv1d_worker(uint32_t tid, uint32_t nt, void *vctx) {
                     HVX_Vector vx;
                     if (iw0 >= 0 && (uint32_t)iw0 + n <= p->Wi) {
                         vx = (n == 64u) ? *(const HVX_UVector *)(xrow + iw0)
-                                        : x1e_hvx_load_part_f16(xrow + iw0, n);
+                                        : x1_hvx_load_part_f16(xrow + iw0, n);
                     } else {
                         __fp16 tmp[64] __attribute__((aligned(128)));
                         for (uint32_t i = 0u; i < n; ++i) {
@@ -1832,41 +1832,41 @@ static void x1e_dwconv1d_worker(uint32_t tid, uint32_t nt, void *vctx) {
                 }
             }
             HVX_Vector res = qf32_even_odd_to_f16(alo, ahi);
-            if (p->act != X1E_NPU_ACT_NONE) res = hmx_vec_add_bias_act_f16_n(res, vzero, 0u, p->act, n);
+            if (p->act != X1_NPU_ACT_NONE) res = hmx_vec_add_bias_act_f16_n(res, vzero, 0u, p->act, n);
             if (n == 64u) hvx_storeu_f16_unaligned(orow + ow, res);
-            else x1e_hvx_store_part_f16(orow + ow, res, n);
+            else x1_hvx_store_part_f16(orow + ow, res, n);
         }
     }
 }
 
-static inline int x1e_exec_graph(uint8_t *vtcm_base, uint32_t vtcm_size, x1e_pool_run_fn_t pool_run_fn,
+static inline int x1_exec_graph(uint8_t *vtcm_base, uint32_t vtcm_size, x1_pool_run_fn_t pool_run_fn,
                                  const uint8_t *plan_bytes, uint32_t plan_len,
                                  dsp_remote_arg_t *pra, uint32_t total_buf_args) {
-    if (!plan_bytes || plan_len < sizeof(x1e_npu_graph_hdr_t)) return -1;
-    const x1e_npu_graph_hdr_t *hdr = (const x1e_npu_graph_hdr_t *)plan_bytes;
-    if (hdr->magic != X1E_NPU_GRAPH_MAGIC || hdr->n_tensors > 1024u || hdr->n_ops > 1024u) return -2;
-    const size_t need_plan = sizeof(x1e_npu_graph_hdr_t)
-                           + (size_t)hdr->n_tensors * sizeof(x1e_npu_graph_tensor_t)
-                           + (size_t)hdr->n_ops * sizeof(x1e_npu_graph_op_t);
+    if (!plan_bytes || plan_len < sizeof(x1_npu_graph_hdr_t)) return -1;
+    const x1_npu_graph_hdr_t *hdr = (const x1_npu_graph_hdr_t *)plan_bytes;
+    if (hdr->magic != X1_NPU_GRAPH_MAGIC || hdr->n_tensors > 1024u || hdr->n_ops > 1024u) return -2;
+    const size_t need_plan = sizeof(x1_npu_graph_hdr_t)
+                           + (size_t)hdr->n_tensors * sizeof(x1_npu_graph_tensor_t)
+                           + (size_t)hdr->n_ops * sizeof(x1_npu_graph_op_t);
     if (plan_len < need_plan) return -3;
-    if (!vtcm_base || vtcm_size <= X1E_VTCM_ARENA_BASE_OFF) return -4;
+    if (!vtcm_base || vtcm_size <= X1_VTCM_ARENA_BASE_OFF) return -4;
 
     const uint32_t arena_aligned = (hdr->arena_bytes + 4095u) & ~4095u;
-    if (vtcm_size <= X1E_VTCM_SCRATCH_BASE_OFF + arena_aligned + 256u * 1024u) return -5;
-    const uint32_t scratch_cap = vtcm_size - X1E_VTCM_SCRATCH_BASE_OFF - arena_aligned;
+    if (vtcm_size <= X1_VTCM_SCRATCH_BASE_OFF + arena_aligned + 256u * 1024u) return -5;
+    const uint32_t scratch_cap = vtcm_size - X1_VTCM_SCRATCH_BASE_OFF - arena_aligned;
     uint8_t *arena_base = vtcm_base + vtcm_size - arena_aligned;
     const uint32_t arena_cap = arena_aligned;
 
-    const x1e_npu_graph_tensor_t *ts = (const x1e_npu_graph_tensor_t *)(plan_bytes + sizeof(x1e_npu_graph_hdr_t));
-    const x1e_npu_graph_op_t *ops = (const x1e_npu_graph_op_t *)(ts + hdr->n_tensors);
+    const x1_npu_graph_tensor_t *ts = (const x1_npu_graph_tensor_t *)(plan_bytes + sizeof(x1_npu_graph_hdr_t));
+    const x1_npu_graph_op_t *ops = (const x1_npu_graph_op_t *)(ts + hdr->n_tensors);
 
-    x1e_gtensor_resolved_t *rt = g_exec_rt;
+    x1_gtensor_resolved_t *rt = g_exec_rt;
     for (uint32_t i = 0u; i < hdr->n_tensors; ++i) {
         rt[i].loc = ts[i].loc;
         rt[i].dtype = ts[i].dtype;
         rt[i].byte_size = ts[i].byte_size;
         for (int d = 0; d < 4; ++d) rt[i].dims[d] = ts[i].dims[d];
-        if (ts[i].loc == X1E_NPU_TLOC_VTCM_ARENA) {
+        if (ts[i].loc == X1_NPU_TLOC_VTCM_ARENA) {
             if ((uint64_t)ts[i].byte_offset + ts[i].byte_size > arena_cap) return -6;
             rt[i].ptr = arena_base + ts[i].byte_offset;
         } else {
@@ -1881,58 +1881,58 @@ static inline int x1e_exec_graph(uint8_t *vtcm_base, uint32_t vtcm_size, x1e_poo
 
     /* Optional per-op profiling: hdr->flags bit0 + hdr->reserved[0] = 8B-aligned offset of u64[n_ops+1] in plan */
     uint64_t *prof = NULL;
-    if ((hdr->flags & X1E_NPU_GRAPH_FLAG_PROFILE) && hdr->reserved[0] && (hdr->reserved[0] & 7u) == 0u &&
+    if ((hdr->flags & X1_NPU_GRAPH_FLAG_PROFILE) && hdr->reserved[0] && (hdr->reserved[0] & 7u) == 0u &&
         (uint64_t)hdr->reserved[0] + 8ull * (hdr->n_ops + 1u) <= plan_len) {
         prof = (uint64_t *)(uintptr_t)(plan_bytes + hdr->reserved[0]);
     }
 
-    g_x1e_phase_on = 0u;
+    g_x1_phase_on = 0u;
     if (prof && (uint64_t)hdr->reserved[0] + 8ull * (hdr->n_ops + 9u) <= plan_len) {
-        g_x1e_phase_on = 1u;
-        for (int k = 0; k < 8; ++k) g_x1e_phase[k] = 0u;
+        g_x1_phase_on = 1u;
+        for (int k = 0; k < 8; ++k) g_x1_phase[k] = 0u;
     }
 
-    const int graph_hmx_mlrc = x1e_hmx_hw_lock_scoped();
-    g_x1e_hmx_held = (graph_hmx_mlrc == 0) ? 1u : 0u;
+    const int graph_hmx_mlrc = x1_hmx_hw_lock_scoped();
+    g_x1_hmx_held = (graph_hmx_mlrc == 0) ? 1u : 0u;
     int exec_rc = 0;
 
     for (uint32_t oi = 0u; oi < hdr->n_ops; ++oi) {
-        const x1e_npu_graph_op_t *op = &ops[oi];
+        const x1_npu_graph_op_t *op = &ops[oi];
         if (prof) prof[oi] = read_pcycles();
         if (op->out >= hdr->n_tensors) { exec_rc = -9; goto out_unlock; }
         is_written[op->out] = 1u;
-        const x1e_gtensor_resolved_t *to = &rt[op->out];
+        const x1_gtensor_resolved_t *to = &rt[op->out];
 
         switch (op->opcode) {
-        case X1E_NPU_GOP_GEMM_F16: {
+        case X1_NPU_GOP_GEMM_F16: {
             if (op->n_inputs < 2u || op->in[0] >= hdr->n_tensors || op->in[1] >= hdr->n_tensors) { exec_rc = -10; goto out_unlock; }
-            const x1e_gtensor_resolved_t *ta = &rt[op->in[0]];
-            const x1e_gtensor_resolved_t *tb = &rt[op->in[1]];
+            const x1_gtensor_resolved_t *ta = &rt[op->in[0]];
+            const x1_gtensor_resolved_t *tb = &rt[op->in[1]];
             const __fp16 *bias = (op->n_inputs >= 3u && op->in[2] < hdr->n_tensors) ? (const __fp16 *)rt[op->in[2]].ptr : NULL;
             const uint32_t M = op->p[0], N = op->p[1], K = op->p[2];
-            uint32_t gflags = (uint32_t)op->flags | X1E_NPU_FLAG_WITH_ACT(op->act);
-            if (tb->dtype == X1E_NPU_DTYPE_HMX_F16_PREPACK) gflags |= X1E_NPU_GEMM_FLAG_B_PREPACKED;
-            int rc = x1e_hmx_gemm_f16(vtcm_base, scratch_cap, pool_run_fn, M, N, K, gflags,
+            uint32_t gflags = (uint32_t)op->flags | X1_NPU_FLAG_WITH_ACT(op->act);
+            if (tb->dtype == X1_NPU_DTYPE_HMX_F16_PREPACK) gflags |= X1_NPU_GEMM_FLAG_B_PREPACKED;
+            int rc = x1_hmx_gemm_f16(vtcm_base, scratch_cap, pool_run_fn, M, N, K, gflags,
                                       (const __fp16 *)ta->ptr, (const __fp16 *)tb->ptr, bias, op->p[3], (__fp16 *)to->ptr);
             if (rc != 0) { exec_rc = rc; goto out_unlock; }
             break;
         }
 
-        case X1E_NPU_GOP_GEMM_W8A8: {
+        case X1_NPU_GOP_GEMM_W8A8: {
             if (op->n_inputs < 2u || op->in[0] >= hdr->n_tensors || op->in[1] >= hdr->n_tensors) { exec_rc = -10; goto out_unlock; }
             const __fp16 *bias = (op->n_inputs >= 3u && op->in[2] < hdr->n_tensors) ? (const __fp16 *)rt[op->in[2]].ptr : NULL;
             const float *ws = (op->n_inputs >= 4u && op->in[3] < hdr->n_tensors) ? (const float *)rt[op->in[3]].ptr : NULL;
-            int rc = x1e_hmx_gemm_w8a8(vtcm_base, scratch_cap, op->p[0], op->p[1], op->p[2],
-                                       (uint32_t)op->flags | X1E_NPU_FLAG_WITH_ACT(op->act),
+            int rc = x1_hmx_gemm_w8a8(vtcm_base, scratch_cap, op->p[0], op->p[1], op->p[2],
+                                       (uint32_t)op->flags | X1_NPU_FLAG_WITH_ACT(op->act),
                                        rt[op->in[0]].ptr, (const int8_t *)rt[op->in[1]].ptr, ws, bias, (__fp16 *)to->ptr);
             if (rc != 0) { exec_rc = rc; goto out_unlock; }
             break;
         }
 
-        case X1E_NPU_GOP_CONV2D_F16: {
+        case X1_NPU_GOP_CONV2D_F16: {
             if (op->n_inputs < 2u || op->in[0] >= hdr->n_tensors || op->in[1] >= hdr->n_tensors) { exec_rc = -10; goto out_unlock; }
-            const x1e_gtensor_resolved_t *ti = &rt[op->in[0]];
-            const x1e_gtensor_resolved_t *tw = &rt[op->in[1]];
+            const x1_gtensor_resolved_t *ti = &rt[op->in[0]];
+            const x1_gtensor_resolved_t *tw = &rt[op->in[1]];
             const __fp16 *bias = (op->n_inputs >= 3u && op->in[2] < hdr->n_tensors) ? (const __fp16 *)rt[op->in[2]].ptr : NULL;
             const uint32_t Nb = op->p[0], Ci = op->p[1], Hi = op->p[2], Wi = op->p[3];
             const uint32_t Co = op->p[4], KH = op->p[5], KW = op->p[6];
@@ -1940,37 +1940,37 @@ static inline int x1e_exec_graph(uint8_t *vtcm_base, uint32_t vtcm_size, x1e_poo
             const uint32_t ph = op->p[9], pw = op->p[10], groups = op->p[11] ? op->p[11] : 1u;
             const uint32_t Ho = (Hi + 2u * ph - KH) / sh + 1u;
             const uint32_t Wo = (Wi + 2u * pw - KW) / sw + 1u;
-            const uint32_t cflags = (uint32_t)op->flags | X1E_NPU_FLAG_WITH_ACT(op->act)
-                                  | ((tw->dtype == X1E_NPU_DTYPE_HMX_F16_PREPACK) ? X1E_NPU_GEMM_FLAG_B_PREPACKED : 0u);
+            const uint32_t cflags = (uint32_t)op->flags | X1_NPU_FLAG_WITH_ACT(op->act)
+                                  | ((tw->dtype == X1_NPU_DTYPE_HMX_F16_PREPACK) ? X1_NPU_GEMM_FLAG_B_PREPACKED : 0u);
             if (groups == Ci && Ci == Co && KH == 3u && KW == 3u && sh == sw && ph == pw) {
-                dwconv3_v2_ctx_t dctx = { Co, Hi, Wi, sh, ph, op->act, Ho, Wo, (op->flags & X1E_NPU_FLAG_NHWC) ? 1u : 0u, Nb,
+                dwconv3_v2_ctx_t dctx = { Co, Hi, Wi, sh, ph, op->act, Ho, Wo, (op->flags & X1_NPU_FLAG_NHWC) ? 1u : 0u, Nb,
                                           (const __fp16 *)ti->ptr, (const __fp16 *)tw->ptr, bias, (__fp16 *)to->ptr };
                 pool_run_fn(4u, dwconv3_v2_worker, &dctx);
             } else if (groups == Ci && Ci == Co && KH == 1u && Hi == 1u && Ho == 1u && sw == 1u &&
-                       !(cflags & (X1E_NPU_FLAG_NHWC | X1E_NPU_GEMM_FLAG_B_PREPACKED))) {
-                const uint32_t kw_stride = (cflags & X1E_NPU_CONV_FLAG_KW_PADDED) ? (KW + (KW & 1u)) : KW;
-                x1e_dwconv1d_ctx_t d1ctx = {
+                       !(cflags & (X1_NPU_FLAG_NHWC | X1_NPU_GEMM_FLAG_B_PREPACKED))) {
+                const uint32_t kw_stride = (cflags & X1_NPU_CONV_FLAG_KW_PADDED) ? (KW + (KW & 1u)) : KW;
+                x1_dwconv1d_ctx_t d1ctx = {
                     (const __fp16 *)ti->ptr, (const __fp16 *)tw->ptr, bias, (__fp16 *)to->ptr,
                     Nb, Ci, Wi, Wo, KW, kw_stride, pw, op->act
                 };
-                pool_run_fn((Nb * Ci >= 4u) ? 4u : 1u, x1e_dwconv1d_worker, &d1ctx);
+                pool_run_fn((Nb * Ci >= 4u) ? 4u : 1u, x1_dwconv1d_worker, &d1ctx);
             } else if (groups == 1u) {
-                int rc = x1e_hmx_conv2d_f16(vtcm_base, scratch_cap, pool_run_fn,
+                int rc = x1_hmx_conv2d_f16(vtcm_base, scratch_cap, pool_run_fn,
                                             Nb, Ci, Hi, Wi, Co, KH, KW, sh, sw, ph, pw, 1u, 1u,
                                             Ho, Wo, cflags, (const __fp16 *)ti->ptr, (const __fp16 *)tw->ptr, bias, (__fp16 *)to->ptr);
                 if (rc != 0) { exec_rc = rc; goto out_unlock; }
             } else {
-                if (!(cflags & (X1E_NPU_FLAG_NHWC | X1E_NPU_GEMM_FLAG_B_PREPACKED)) &&
-                    x1e_hmx_conv2d_nchw_t(vtcm_base, scratch_cap, pool_run_fn, Nb, Ci, Hi, Wi, Co, KH, KW, sh, sw,
+                if (!(cflags & (X1_NPU_FLAG_NHWC | X1_NPU_GEMM_FLAG_B_PREPACKED)) &&
+                    x1_hmx_conv2d_nchw_t(vtcm_base, scratch_cap, pool_run_fn, Nb, Ci, Hi, Wi, Co, KH, KW, sh, sw,
                                           ph, pw, 1u, 1u, Ho, Wo, op->act, groups,
-                                          (cflags & X1E_NPU_CONV_FLAG_KW_PADDED) ? 1u : 0u, (const __fp16 *)ti->ptr,
+                                          (cflags & X1_NPU_CONV_FLAG_KW_PADDED) ? 1u : 0u, (const __fp16 *)ti->ptr,
                                           (const __fp16 *)tw->ptr, bias, (__fp16 *)to->ptr) == 0) break;
-                if (cflags & X1E_NPU_CONV_FLAG_KW_PADDED) { exec_rc = -101; goto out_unlock; }
+                if (cflags & X1_NPU_CONV_FLAG_KW_PADDED) { exec_rc = -101; goto out_unlock; }
                 /* Group convolution (each group g handles Ci/groups -> Co/groups in NCHW) */
                 const uint32_t ci_g = Ci / groups, co_g = Co / groups;
                 for (uint32_t nb = 0u; nb < Nb; ++nb) {
                     for (uint32_t g = 0u; g < groups; ++g) {
-                        int rc = x1e_hmx_conv2d_f16(vtcm_base, scratch_cap, pool_run_fn,
+                        int rc = x1_hmx_conv2d_f16(vtcm_base, scratch_cap, pool_run_fn,
                                                     1u, ci_g, Hi, Wi, co_g, KH, KW, sh, sw, ph, pw, 1u, 1u,
                                                     Ho, Wo, cflags,
                                                     (const __fp16 *)ti->ptr + ((size_t)nb * Ci + (size_t)g * ci_g) * Hi * Wi,
@@ -1984,54 +1984,54 @@ static inline int x1e_exec_graph(uint8_t *vtcm_base, uint32_t vtcm_size, x1e_poo
             break;
         }
 
-        case X1E_NPU_GOP_DWCONV3_F16: {
+        case X1_NPU_GOP_DWCONV3_F16: {
             if (op->n_inputs < 2u) { exec_rc = -10; goto out_unlock; }
             const __fp16 *bias = (op->n_inputs >= 3u && op->in[2] < hdr->n_tensors) ? (const __fp16 *)rt[op->in[2]].ptr : NULL;
             dwconv3_v2_ctx_t dctx = {
                 op->p[0], op->p[1], op->p[2], op->p[3] ? op->p[3] : 1u, op->p[4], op->act,
-                op->p[5], op->p[6], (op->flags & X1E_NPU_FLAG_NHWC) ? 1u : 0u, op->p[7] ? op->p[7] : 1u,
+                op->p[5], op->p[6], (op->flags & X1_NPU_FLAG_NHWC) ? 1u : 0u, op->p[7] ? op->p[7] : 1u,
                 (const __fp16 *)rt[op->in[0]].ptr, (const __fp16 *)rt[op->in[1]].ptr, bias, (__fp16 *)to->ptr
             };
             pool_run_fn(4u, dwconv3_v2_worker, &dctx);
             break;
         }
 
-        case X1E_NPU_GOP_BINARY_EW: {
+        case X1_NPU_GOP_BINARY_EW: {
             if (op->n_inputs < 2u) { exec_rc = -10; goto out_unlock; }
-            const x1e_gtensor_resolved_t *ta = &rt[op->in[0]];
-            const x1e_gtensor_resolved_t *tb = &rt[op->in[1]];
+            const x1_gtensor_resolved_t *ta = &rt[op->in[0]];
+            const x1_gtensor_resolved_t *tb = &rt[op->in[1]];
             const uint32_t bin_op = op->p[0];
-            const uint32_t elms_o = x1e_gtensor_elms(to);
-            const uint32_t elms_b = x1e_gtensor_elms(tb);
+            const uint32_t elms_o = x1_gtensor_elms(to);
+            const uint32_t elms_b = x1_gtensor_elms(tb);
             const uint32_t bcast_mode = op->p[1]; /* 0=same/elemwise, 1=scalar_b, 2=channel(NCHW C=p[2],HW=p[3]), 3=lastdim(M*N,N=p[2]) */
             const uint32_t ew_C = op->p[2] ? op->p[2] : 1u, ew_HW = op->p[3] ? op->p[3] : 1u;
-            if (ta->dtype == X1E_NPU_DTYPE_FP16 && tb->dtype == X1E_NPU_DTYPE_FP16 && to->dtype == X1E_NPU_DTYPE_FP16 &&
-                x1e_gtensor_elms(ta) == elms_o && bin_op <= X1E_NPU_BIN_MAX &&
+            if (ta->dtype == X1_NPU_DTYPE_FP16 && tb->dtype == X1_NPU_DTYPE_FP16 && to->dtype == X1_NPU_DTYPE_FP16 &&
+                x1_gtensor_elms(ta) == elms_o && bin_op <= X1_NPU_BIN_MAX &&
                 ((bcast_mode == 0u && elms_b == elms_o) || (bcast_mode == 1u && elms_b >= 1u) ||
                  (bcast_mode == 2u && elms_b >= ew_C && (elms_o % ew_HW) == 0u) ||
                  (bcast_mode == 3u && elms_b >= ew_C && (elms_o % ew_C) == 0u))) {
-                x1e_ew_ctx_t ec = { (const __fp16 *)ta->ptr, (const __fp16 *)tb->ptr, (__fp16 *)to->ptr,
+                x1_ew_ctx_t ec = { (const __fp16 *)ta->ptr, (const __fp16 *)tb->ptr, (__fp16 *)to->ptr,
                                     0u, 0u, elms_o, 0u, 1u, bin_op, op->act };
                 if (bcast_mode == 2u)      { ec.run = ew_HW; ec.b_mode = 1u; ec.bC = ew_C; }
                 else if (bcast_mode == 3u) { ec.run = ew_C;  ec.b_mode = 2u; }
                 else                       { ec.run = 4096u; ec.b_mode = (bcast_mode == 1u) ? 1u : 0u; }
                 ec.rows = (elms_o + ec.run - 1u) / ec.run;
-                pool_run_fn((elms_o >= 8192u) ? 4u : 1u, x1e_ew_worker, &ec);
-            } else if (bcast_mode == 4u && ta->dtype == X1E_NPU_DTYPE_FP16 &&
-                       tb->dtype == X1E_NPU_DTYPE_FP16 && to->dtype == X1E_NPU_DTYPE_FP16 &&
-                       bin_op <= X1E_NPU_BIN_MAX) {
+                pool_run_fn((elms_o >= 8192u) ? 4u : 1u, x1_ew_worker, &ec);
+            } else if (bcast_mode == 4u && ta->dtype == X1_NPU_DTYPE_FP16 &&
+                       tb->dtype == X1_NPU_DTYPE_FP16 && to->dtype == X1_NPU_DTYPE_FP16 &&
+                       bin_op <= X1_NPU_BIN_MAX) {
                 uint32_t od[4], sa[4], sb[4];
                 for (int k = 0; k < 4; ++k) od[k] = to->dims[k] ? to->dims[k] : 1u;
-                x1e_bcast_st4(ta->dims, od, sa);
-                x1e_bcast_st4(tb->dims, od, sb);
+                x1_bcast_st4(ta->dims, od, sa);
+                x1_bcast_st4(tb->dims, od, sb);
                 if (sa[3] <= 1u && sb[3] <= 1u) {
-                    x1e_ew_bcast4_ctx_t bc = {
+                    x1_ew_bcast4_ctx_t bc = {
                         (const __fp16 *)ta->ptr, (const __fp16 *)tb->ptr, (__fp16 *)to->ptr,
                         {od[0], od[1], od[2], od[3]}, {sa[0], sa[1], sa[2], sa[3]},
                         {sb[0], sb[1], sb[2], sb[3]}, bin_op, op->act
                     };
                     const uint32_t rows = od[0] * od[1] * od[2];
-                    pool_run_fn((elms_o >= 4096u && rows >= 4u) ? 4u : 1u, x1e_ew_bcast4_worker, &bc);
+                    pool_run_fn((elms_o >= 4096u && rows >= 4u) ? 4u : 1u, x1_ew_bcast4_worker, &bc);
                 } else {
                     goto bin_ew_bcast4_scalar;
                 }
@@ -2039,8 +2039,8 @@ static inline int x1e_exec_graph(uint8_t *vtcm_base, uint32_t vtcm_size, x1e_poo
 bin_ew_bcast4_scalar: ;
                 uint32_t od[4], sa[4], sb[4];
                 for (int k = 0; k < 4; ++k) od[k] = to->dims[k] ? to->dims[k] : 1u;
-                x1e_bcast_st4(ta->dims, od, sa);
-                x1e_bcast_st4(tb->dims, od, sb);
+                x1_bcast_st4(ta->dims, od, sa);
+                x1_bcast_st4(tb->dims, od, sb);
                 uint32_t oi = 0u;
                 for (uint32_t o0 = 0u; o0 < od[0]; ++o0)
                     for (uint32_t o1 = 0u; o1 < od[1]; ++o1)
@@ -2048,16 +2048,16 @@ bin_ew_bcast4_scalar: ;
                             for (uint32_t o3 = 0u; o3 < od[3]; ++o3) {
                                 uint32_t ia = o0 * sa[0] + o1 * sa[1] + o2 * sa[2] + o3 * sa[3];
                                 uint32_t ib = o0 * sb[0] + o1 * sb[1] + o2 * sb[2] + o3 * sb[3];
-                                float a = x1e_read_val(ta, ia), b = x1e_read_val(tb, ib), r = 0.0f;
+                                float a = x1_read_val(ta, ia), b = x1_read_val(tb, ib), r = 0.0f;
                                 switch (bin_op) {
-                                case X1E_NPU_BIN_ADD: r = a + b; break;
-                                case X1E_NPU_BIN_SUB: r = a - b; break;
-                                case X1E_NPU_BIN_MUL: r = a * b; break;
-                                case X1E_NPU_BIN_DIV: r = (b != 0.0f) ? (a / b) : 0.0f; break;
-                                case X1E_NPU_BIN_MIN: r = (a < b) ? a : b; break;
-                                case X1E_NPU_BIN_MAX: r = (a > b) ? a : b; break;
+                                case X1_NPU_BIN_ADD: r = a + b; break;
+                                case X1_NPU_BIN_SUB: r = a - b; break;
+                                case X1_NPU_BIN_MUL: r = a * b; break;
+                                case X1_NPU_BIN_DIV: r = (b != 0.0f) ? (a / b) : 0.0f; break;
+                                case X1_NPU_BIN_MIN: r = (a < b) ? a : b; break;
+                                case X1_NPU_BIN_MAX: r = (a > b) ? a : b; break;
                                 }
-                                x1e_write_val(to, oi++, x1e_apply_act(r, op->act));
+                                x1_write_val(to, oi++, x1_apply_act(r, op->act));
                             }
             } else {
                 const uint32_t C = op->p[2] ? op->p[2] : 1u, HW = op->p[3] ? op->p[3] : 1u;
@@ -2067,179 +2067,179 @@ bin_ew_bcast4_scalar: ;
                     else if (bcast_mode == 2u) bi = (i / HW) % C;
                     else if (bcast_mode == 3u) bi = i % C;
                     else if (elms_b > 0u) bi = i % elms_b;
-                    float a = x1e_read_val(ta, i), b = x1e_read_val(tb, bi), r = 0.0f;
+                    float a = x1_read_val(ta, i), b = x1_read_val(tb, bi), r = 0.0f;
                     switch (bin_op) {
-                    case X1E_NPU_BIN_ADD: r = a + b; break;
-                    case X1E_NPU_BIN_SUB: r = a - b; break;
-                    case X1E_NPU_BIN_MUL: r = a * b; break;
-                    case X1E_NPU_BIN_DIV: r = (b != 0.0f) ? (a / b) : 0.0f; break;
-                    case X1E_NPU_BIN_MIN: r = (a < b) ? a : b; break;
-                    case X1E_NPU_BIN_MAX: r = (a > b) ? a : b; break;
+                    case X1_NPU_BIN_ADD: r = a + b; break;
+                    case X1_NPU_BIN_SUB: r = a - b; break;
+                    case X1_NPU_BIN_MUL: r = a * b; break;
+                    case X1_NPU_BIN_DIV: r = (b != 0.0f) ? (a / b) : 0.0f; break;
+                    case X1_NPU_BIN_MIN: r = (a < b) ? a : b; break;
+                    case X1_NPU_BIN_MAX: r = (a > b) ? a : b; break;
                     }
-                    x1e_write_val(to, i, x1e_apply_act(r, op->act));
+                    x1_write_val(to, i, x1_apply_act(r, op->act));
                 }
             }
             break;
         }
 
-        case X1E_NPU_GOP_UNARY_ACT: {
-            const x1e_gtensor_resolved_t *ta = &rt[op->in[0]];
-            const uint32_t elms = x1e_gtensor_elms(to);
+        case X1_NPU_GOP_UNARY_ACT: {
+            const x1_gtensor_resolved_t *ta = &rt[op->in[0]];
+            const uint32_t elms = x1_gtensor_elms(to);
             const uint32_t uact = op->act ? op->act : op->p[0];
-            if (ta->dtype == X1E_NPU_DTYPE_FP16 && to->dtype == X1E_NPU_DTYPE_FP16 &&
-                x1e_gtensor_elms(ta) == elms && uact <= X1E_NPU_ACT_EXP) {
-                x1e_unary_ctx_t uc = { (const __fp16 *)ta->ptr, (__fp16 *)to->ptr, elms, uact };
-                pool_run_fn((elms >= 4096u) ? 4u : 1u, x1e_unary_worker, &uc);
+            if (ta->dtype == X1_NPU_DTYPE_FP16 && to->dtype == X1_NPU_DTYPE_FP16 &&
+                x1_gtensor_elms(ta) == elms && uact <= X1_NPU_ACT_EXP) {
+                x1_unary_ctx_t uc = { (const __fp16 *)ta->ptr, (__fp16 *)to->ptr, elms, uact };
+                pool_run_fn((elms >= 4096u) ? 4u : 1u, x1_unary_worker, &uc);
                 break;
             }
-            for (uint32_t i = 0u; i < elms; ++i) x1e_write_val(to, i, x1e_apply_act(x1e_read_val(ta, i), uact));
+            for (uint32_t i = 0u; i < elms; ++i) x1_write_val(to, i, x1_apply_act(x1_read_val(ta, i), uact));
             break;
         }
 
-        case X1E_NPU_GOP_NORM: {
-            const x1e_gtensor_resolved_t *ti = &rt[op->in[0]];
+        case X1_NPU_GOP_NORM: {
+            const x1_gtensor_resolved_t *ti = &rt[op->in[0]];
             const uint32_t norm_kind = op->p[0];
             float eps = 1e-5f;
             __builtin_memcpy(&eps, &op->p[1], 4u);
             if (eps <= 0.0f) eps = 1e-5f;
-            if (norm_kind == X1E_NPU_NORM_BATCH) {
+            if (norm_kind == X1_NPU_NORM_BATCH) {
                 /* Pre-baked gamma*x + beta per channel */
-                const x1e_gtensor_resolved_t *tg = &rt[op->in[1]];
-                const x1e_gtensor_resolved_t *tb = (op->n_inputs >= 3u) ? &rt[op->in[2]] : NULL;
+                const x1_gtensor_resolved_t *tg = &rt[op->in[1]];
+                const x1_gtensor_resolved_t *tb = (op->n_inputs >= 3u) ? &rt[op->in[2]] : NULL;
                 const uint32_t Nb = op->p[2] ? op->p[2] : 1u, C = op->p[3] ? op->p[3] : 1u, HW = op->p[4] ? op->p[4] : 1u;
-                const uint32_t nhwc = (op->flags & X1E_NPU_FLAG_NHWC) ? 1u : 0u;
+                const uint32_t nhwc = (op->flags & X1_NPU_FLAG_NHWC) ? 1u : 0u;
                 for (uint32_t n = 0u; n < Nb; ++n) {
                     if (!nhwc) {
                         for (uint32_t c = 0u; c < C; ++c) {
-                            float g = x1e_read_val(tg, c), b = tb ? x1e_read_val(tb, c) : 0.0f;
+                            float g = x1_read_val(tg, c), b = tb ? x1_read_val(tb, c) : 0.0f;
                             size_t off = ((size_t)n * C + c) * HW;
                             for (uint32_t k = 0u; k < HW; ++k)
-                                x1e_write_val(to, off + k, x1e_apply_act(x1e_read_val(ti, off + k) * g + b, op->act));
+                                x1_write_val(to, off + k, x1_apply_act(x1_read_val(ti, off + k) * g + b, op->act));
                         }
                     } else {
                         for (uint32_t k = 0u; k < HW; ++k) {
                             size_t off = ((size_t)n * HW + k) * C;
                             for (uint32_t c = 0u; c < C; ++c) {
-                                float g = x1e_read_val(tg, c), b = tb ? x1e_read_val(tb, c) : 0.0f;
-                                x1e_write_val(to, off + c, x1e_apply_act(x1e_read_val(ti, off + c) * g + b, op->act));
+                                float g = x1_read_val(tg, c), b = tb ? x1_read_val(tb, c) : 0.0f;
+                                x1_write_val(to, off + c, x1_apply_act(x1_read_val(ti, off + c) * g + b, op->act));
                             }
                         }
                     }
                 }
             } else {
                 /* LayerNorm / RMSNorm along last axis D = p[2] across R rows */
-                const x1e_gtensor_resolved_t *tg = (op->n_inputs >= 2u && op->in[1] < hdr->n_tensors) ? &rt[op->in[1]] : NULL;
-                const x1e_gtensor_resolved_t *tb = (op->n_inputs >= 3u && op->in[2] < hdr->n_tensors) ? &rt[op->in[2]] : NULL;
+                const x1_gtensor_resolved_t *tg = (op->n_inputs >= 2u && op->in[1] < hdr->n_tensors) ? &rt[op->in[1]] : NULL;
+                const x1_gtensor_resolved_t *tb = (op->n_inputs >= 3u && op->in[2] < hdr->n_tensors) ? &rt[op->in[2]] : NULL;
                 const uint32_t D = op->p[2] ? op->p[2] : to->dims[3];
-                const uint32_t R = x1e_gtensor_elms(ti) / D;
-                if (ti->dtype == X1E_NPU_DTYPE_FP16 && to->dtype == X1E_NPU_DTYPE_FP16 &&
-                    (!tg || tg->dtype == X1E_NPU_DTYPE_FP16) && (!tb || tb->dtype == X1E_NPU_DTYPE_FP16)) {
-                    x1e_layernorm_ctx_t lc = {
+                const uint32_t R = x1_gtensor_elms(ti) / D;
+                if (ti->dtype == X1_NPU_DTYPE_FP16 && to->dtype == X1_NPU_DTYPE_FP16 &&
+                    (!tg || tg->dtype == X1_NPU_DTYPE_FP16) && (!tb || tb->dtype == X1_NPU_DTYPE_FP16)) {
+                    x1_layernorm_ctx_t lc = {
                         (const __fp16 *)ti->ptr, tg, tb, (__fp16 *)to->ptr,
-                        R, D, (norm_kind == X1E_NPU_NORM_LAYER) ? 1u : 0u, op->act, eps,
-                        tg ? x1e_gtensor_elms(tg) : 0u, tb ? x1e_gtensor_elms(tb) : 0u
+                        R, D, (norm_kind == X1_NPU_NORM_LAYER) ? 1u : 0u, op->act, eps,
+                        tg ? x1_gtensor_elms(tg) : 0u, tb ? x1_gtensor_elms(tb) : 0u
                     };
-                    pool_run_fn((R >= 4u) ? 4u : 1u, x1e_layernorm_worker, &lc);
+                    pool_run_fn((R >= 4u) ? 4u : 1u, x1_layernorm_worker, &lc);
                     break;
                 }
                 for (uint32_t r = 0u; r < R; ++r) {
                     const uint32_t base = r * D;
                     float mean = 0.0f;
-                    if (norm_kind == X1E_NPU_NORM_LAYER) {
-                        for (uint32_t d = 0u; d < D; ++d) mean += x1e_read_val(ti, base + d);
+                    if (norm_kind == X1_NPU_NORM_LAYER) {
+                        for (uint32_t d = 0u; d < D; ++d) mean += x1_read_val(ti, base + d);
                         mean /= (float)D;
                     }
                     float var = 0.0f;
                     for (uint32_t d = 0u; d < D; ++d) {
-                        float diff = x1e_read_val(ti, base + d) - mean;
+                        float diff = x1_read_val(ti, base + d) - mean;
                         var += diff * diff;
                     }
-                    float inv_std = 1.0f / x1e_fast_sqrtf(var / (float)D + eps);
+                    float inv_std = 1.0f / x1_fast_sqrtf(var / (float)D + eps);
                     for (uint32_t d = 0u; d < D; ++d) {
-                        float v = (x1e_read_val(ti, base + d) - mean) * inv_std;
-                        if (tg) v *= x1e_read_val(tg, d);
-                        if (tb) v += x1e_read_val(tb, d);
-                        x1e_write_val(to, base + d, x1e_apply_act(v, op->act));
+                        float v = (x1_read_val(ti, base + d) - mean) * inv_std;
+                        if (tg) v *= x1_read_val(tg, d);
+                        if (tb) v += x1_read_val(tb, d);
+                        x1_write_val(to, base + d, x1_apply_act(v, op->act));
                     }
                 }
             }
             break;
         }
 
-        case X1E_NPU_GOP_SOFTMAX: {
-            const x1e_gtensor_resolved_t *ti = &rt[op->in[0]];
-            const uint32_t D = op->p[0] ? op->p[0] : x1e_gtensor_elms(ti);
+        case X1_NPU_GOP_SOFTMAX: {
+            const x1_gtensor_resolved_t *ti = &rt[op->in[0]];
+            const uint32_t D = op->p[0] ? op->p[0] : x1_gtensor_elms(ti);
             const uint32_t inner = op->p[2] ? op->p[2] : 1u;
-            if (inner > 1u && ti->dtype == X1E_NPU_DTYPE_FP16 && to->dtype == X1E_NPU_DTYPE_FP16) {
-                const uint32_t outer = op->p[1] ? op->p[1] : (x1e_gtensor_elms(ti) / (D * inner));
-                x1e_softmax_ctx_t sc = { ti, to, D, outer, inner };
+            if (inner > 1u && ti->dtype == X1_NPU_DTYPE_FP16 && to->dtype == X1_NPU_DTYPE_FP16) {
+                const uint32_t outer = op->p[1] ? op->p[1] : (x1_gtensor_elms(ti) / (D * inner));
+                x1_softmax_ctx_t sc = { ti, to, D, outer, inner };
                 const uint32_t blks = outer * ((inner + 63u) >> 6);
-                pool_run_fn((blks >= 4u) ? 4u : 1u, x1e_softmax_axis_worker, &sc);
+                pool_run_fn((blks >= 4u) ? 4u : 1u, x1_softmax_axis_worker, &sc);
                 break;
             }
-            const uint32_t R = x1e_gtensor_elms(ti) / D;
-            x1e_softmax_ctx_t sc = { ti, to, D, R, 1u };
-            pool_run_fn((R >= 64u) ? 4u : 1u, x1e_softmax_worker, &sc);
+            const uint32_t R = x1_gtensor_elms(ti) / D;
+            x1_softmax_ctx_t sc = { ti, to, D, R, 1u };
+            pool_run_fn((R >= 64u) ? 4u : 1u, x1_softmax_worker, &sc);
             break;
         }
 
-        case X1E_NPU_GOP_POOL: {
-            const x1e_gtensor_resolved_t *ti = &rt[op->in[0]];
+        case X1_NPU_GOP_POOL: {
+            const x1_gtensor_resolved_t *ti = &rt[op->in[0]];
             const uint32_t ptype = op->p[0], Nb = op->p[1] ? op->p[1] : 1u, C = op->p[2];
             const uint32_t Hi = op->p[3], Wi = op->p[4], KH = op->p[5], KW = op->p[6];
             const uint32_t sh = op->p[7] ? op->p[7] : 1u, sw = op->p[8] ? op->p[8] : 1u;
             const uint32_t ph = op->p[9], pw = op->p[10];
-            const uint32_t Ho = (ptype == X1E_NPU_POOL_GLOBAL_AVG) ? 1u : ((Hi + 2u * ph - KH) / sh + 1u);
-            const uint32_t Wo = (ptype == X1E_NPU_POOL_GLOBAL_AVG) ? 1u : ((Wi + 2u * pw - KW) / sw + 1u);
-            const uint32_t nhwc = (op->flags & X1E_NPU_FLAG_NHWC) ? 1u : 0u;
-            const uint32_t kH = (ptype == X1E_NPU_POOL_GLOBAL_AVG) ? Hi : KH;
-            const uint32_t kW = (ptype == X1E_NPU_POOL_GLOBAL_AVG) ? Wi : KW;
-            if (!nhwc && ptype != X1E_NPU_POOL_GLOBAL_AVG && KH == 2u && KW == 2u && sh == 2u && sw == 2u &&
+            const uint32_t Ho = (ptype == X1_NPU_POOL_GLOBAL_AVG) ? 1u : ((Hi + 2u * ph - KH) / sh + 1u);
+            const uint32_t Wo = (ptype == X1_NPU_POOL_GLOBAL_AVG) ? 1u : ((Wi + 2u * pw - KW) / sw + 1u);
+            const uint32_t nhwc = (op->flags & X1_NPU_FLAG_NHWC) ? 1u : 0u;
+            const uint32_t kH = (ptype == X1_NPU_POOL_GLOBAL_AVG) ? Hi : KH;
+            const uint32_t kW = (ptype == X1_NPU_POOL_GLOBAL_AVG) ? Wi : KW;
+            if (!nhwc && ptype != X1_NPU_POOL_GLOBAL_AVG && KH == 2u && KW == 2u && sh == 2u && sw == 2u &&
                 ph == 0u && pw == 0u && Ho * 2u <= Hi && Wo * 2u <= Wi &&
-                ti->dtype == X1E_NPU_DTYPE_FP16 && to->dtype == X1E_NPU_DTYPE_FP16) {
-                x1e_pool22_ctx_t pc = { (const __fp16 *)ti->ptr, (__fp16 *)to->ptr, Nb * C, Hi, Wi, Ho, Wo,
-                                        (ptype == X1E_NPU_POOL_MAX) ? 1u : 0u, op->act };
-                pool_run_fn((Nb * C * Ho >= 16u) ? 4u : 1u, x1e_pool22_worker, &pc);
+                ti->dtype == X1_NPU_DTYPE_FP16 && to->dtype == X1_NPU_DTYPE_FP16) {
+                x1_pool22_ctx_t pc = { (const __fp16 *)ti->ptr, (__fp16 *)to->ptr, Nb * C, Hi, Wi, Ho, Wo,
+                                        (ptype == X1_NPU_POOL_MAX) ? 1u : 0u, op->act };
+                pool_run_fn((Nb * C * Ho >= 16u) ? 4u : 1u, x1_pool22_worker, &pc);
                 break;
             }
-            if (!nhwc && ptype != X1E_NPU_POOL_GLOBAL_AVG && KH == 2u && sh == 2u && ph == 0u && sw == 1u &&
+            if (!nhwc && ptype != X1_NPU_POOL_GLOBAL_AVG && KH == 2u && sh == 2u && ph == 0u && sw == 1u &&
                 (KW == 1u || KW == 2u) && pw <= 1u && !(KW == 1u && pw != 0u) &&
-                Ho * 2u <= Hi && ti->dtype == X1E_NPU_DTYPE_FP16 && to->dtype == X1E_NPU_DTYPE_FP16) {
-                x1e_pool2_sw1_ctx_t pc1 = { (const __fp16 *)ti->ptr, (__fp16 *)to->ptr, Nb * C, Hi, Wi, Ho, Wo,
-                                            KW, pw, (ptype == X1E_NPU_POOL_MAX) ? 1u : 0u, op->act };
-                pool_run_fn((Nb * C * Ho >= 16u) ? 4u : 1u, x1e_pool2_sw1_worker, &pc1);
+                Ho * 2u <= Hi && ti->dtype == X1_NPU_DTYPE_FP16 && to->dtype == X1_NPU_DTYPE_FP16) {
+                x1_pool2_sw1_ctx_t pc1 = { (const __fp16 *)ti->ptr, (__fp16 *)to->ptr, Nb * C, Hi, Wi, Ho, Wo,
+                                            KW, pw, (ptype == X1_NPU_POOL_MAX) ? 1u : 0u, op->act };
+                pool_run_fn((Nb * C * Ho >= 16u) ? 4u : 1u, x1_pool2_sw1_worker, &pc1);
                 break;
             }
-            if (!nhwc && ptype == X1E_NPU_POOL_GLOBAL_AVG && op->act == X1E_NPU_ACT_NONE &&
-                ti->dtype == X1E_NPU_DTYPE_FP16 && Hi * Wi >= 64u) {
-                x1e_rsum_ctx_t rc = { (const __fp16 *)ti->ptr, to, Nb * C, Hi * Wi, 1u };
-                pool_run_fn((Nb * C >= 4u) ? 4u : 1u, x1e_rsum_worker, &rc);
+            if (!nhwc && ptype == X1_NPU_POOL_GLOBAL_AVG && op->act == X1_NPU_ACT_NONE &&
+                ti->dtype == X1_NPU_DTYPE_FP16 && Hi * Wi >= 64u) {
+                x1_rsum_ctx_t rc = { (const __fp16 *)ti->ptr, to, Nb * C, Hi * Wi, 1u };
+                pool_run_fn((Nb * C >= 4u) ? 4u : 1u, x1_rsum_worker, &rc);
                 break;
             }
             for (uint32_t n = 0u; n < Nb; ++n) {
                 for (uint32_t c = 0u; c < C; ++c) {
                     for (uint32_t oh = 0u; oh < Ho; ++oh) {
                         for (uint32_t ow = 0u; ow < Wo; ++ow) {
-                            float acc = (ptype == X1E_NPU_POOL_MAX) ? -65504.0f : 0.0f;
+                            float acc = (ptype == X1_NPU_POOL_MAX) ? -65504.0f : 0.0f;
                             uint32_t cnt = 0u;
                             for (uint32_t kh = 0u; kh < kH; ++kh) {
-                                int32_t ih = (int32_t)(oh * sh + kh) - (int32_t)((ptype == X1E_NPU_POOL_GLOBAL_AVG) ? 0u : ph);
+                                int32_t ih = (int32_t)(oh * sh + kh) - (int32_t)((ptype == X1_NPU_POOL_GLOBAL_AVG) ? 0u : ph);
                                 if (ih < 0 || (uint32_t)ih >= Hi) continue;
                                 for (uint32_t kw = 0u; kw < kW; ++kw) {
-                                    int32_t iw = (int32_t)(ow * sw + kw) - (int32_t)((ptype == X1E_NPU_POOL_GLOBAL_AVG) ? 0u : pw);
+                                    int32_t iw = (int32_t)(ow * sw + kw) - (int32_t)((ptype == X1_NPU_POOL_GLOBAL_AVG) ? 0u : pw);
                                     if (iw < 0 || (uint32_t)iw >= Wi) continue;
                                     uint32_t idx = nhwc ? (((n * Hi + (uint32_t)ih) * Wi + (uint32_t)iw) * C + c)
                                                         : (((n * C + c) * Hi + (uint32_t)ih) * Wi + (uint32_t)iw);
-                                    float v = x1e_read_val(ti, idx);
-                                    if (ptype == X1E_NPU_POOL_MAX) { if (v > acc) acc = v; }
+                                    float v = x1_read_val(ti, idx);
+                                    if (ptype == X1_NPU_POOL_MAX) { if (v > acc) acc = v; }
                                     else { acc += v; }
                                     cnt++;
                                 }
                             }
-                            if (ptype != X1E_NPU_POOL_MAX && cnt > 0u) acc /= (float)cnt;
+                            if (ptype != X1_NPU_POOL_MAX && cnt > 0u) acc /= (float)cnt;
                             uint32_t oidx = nhwc ? (((n * Ho + oh) * Wo + ow) * C + c)
                                                  : (((n * C + c) * Ho + oh) * Wo + ow);
-                            x1e_write_val(to, oidx, x1e_apply_act(acc, op->act));
+                            x1_write_val(to, oidx, x1_apply_act(acc, op->act));
                         }
                     }
                 }
@@ -2247,16 +2247,16 @@ bin_ew_bcast4_scalar: ;
             break;
         }
 
-        case X1E_NPU_GOP_RESIZE: {
-            const x1e_gtensor_resolved_t *ti = &rt[op->in[0]];
+        case X1_NPU_GOP_RESIZE: {
+            const x1_gtensor_resolved_t *ti = &rt[op->in[0]];
             const uint32_t mode = op->p[0], Nb = op->p[1] ? op->p[1] : 1u, C = op->p[2];
             const uint32_t Hi = op->p[3], Wi = op->p[4], Ho = op->p[5], Wo = op->p[6];
-            const uint32_t nhwc = (op->flags & X1E_NPU_FLAG_NHWC) ? 1u : 0u;
+            const uint32_t nhwc = (op->flags & X1_NPU_FLAG_NHWC) ? 1u : 0u;
             const uint32_t align_corners = op->p[7];
             if (mode != 1u && !nhwc && !align_corners && Ho == 2u * Hi && Wo == 2u * Wi && Hi > 0u &&
-                Wi > 0u && Wi <= X1E_RSZ2_MAXW && ti->dtype == X1E_NPU_DTYPE_FP16 && to->dtype == X1E_NPU_DTYPE_FP16) {
-                x1e_rsz2_ctx_t rc2 = { (const __fp16 *)ti->ptr, (__fp16 *)to->ptr, Nb * C, Hi, Wi };
-                pool_run_fn(4u, x1e_rsz2_worker, &rc2);
+                Wi > 0u && Wi <= X1_RSZ2_MAXW && ti->dtype == X1_NPU_DTYPE_FP16 && to->dtype == X1_NPU_DTYPE_FP16) {
+                x1_rsz2_ctx_t rc2 = { (const __fp16 *)ti->ptr, (__fp16 *)to->ptr, Nb * C, Hi, Wi };
+                pool_run_fn(4u, x1_rsz2_worker, &rc2);
                 break;
             }
             for (uint32_t oh = 0u; oh < Ho; ++oh) {
@@ -2273,7 +2273,7 @@ bin_ew_bcast4_scalar: ;
                             for (uint32_t c = 0u; c < C; ++c) {
                                 uint32_t si = nhwc ? (((n * Hi + sy) * Wi + sx) * C + c) : (((n * C + c) * Hi + sy) * Wi + sx);
                                 uint32_t di = nhwc ? (((n * Ho + oh) * Wo + ow) * C + c) : (((n * C + c) * Ho + oh) * Wo + ow);
-                                x1e_copy_elem(to, di, ti, si);
+                                x1_copy_elem(to, di, ti, si);
                             }
                         }
                     }
@@ -2295,10 +2295,10 @@ bin_ew_bcast4_scalar: ;
                                 uint32_t i01 = nhwc ? (((n * Hi + y0) * Wi + x1) * C + c) : (((n * C + c) * Hi + y0) * Wi + x1);
                                 uint32_t i10 = nhwc ? (((n * Hi + y1) * Wi + x0) * C + c) : (((n * C + c) * Hi + y1) * Wi + x0);
                                 uint32_t i11 = nhwc ? (((n * Hi + y1) * Wi + x1) * C + c) : (((n * C + c) * Hi + y1) * Wi + x1);
-                                float v = (1.0f - dy) * ((1.0f - dx) * x1e_read_val(ti, i00) + dx * x1e_read_val(ti, i01))
-                                        + dy * ((1.0f - dx) * x1e_read_val(ti, i10) + dx * x1e_read_val(ti, i11));
+                                float v = (1.0f - dy) * ((1.0f - dx) * x1_read_val(ti, i00) + dx * x1_read_val(ti, i01))
+                                        + dy * ((1.0f - dx) * x1_read_val(ti, i10) + dx * x1_read_val(ti, i11));
                                 uint32_t di = nhwc ? (((n * Ho + oh) * Wo + ow) * C + c) : (((n * C + c) * Ho + oh) * Wo + ow);
-                                x1e_write_val(to, di, v);
+                                x1_write_val(to, di, v);
                             }
                         }
                     }
@@ -2307,18 +2307,18 @@ bin_ew_bcast4_scalar: ;
             break;
         }
 
-        case X1E_NPU_GOP_CONCAT: {
+        case X1_NPU_GOP_CONCAT: {
             /* Concat along axis=op->p[0] (default channel C in NCHW: axis=1, NHWC: axis=3) */
             const uint32_t outer = op->p[1] ? op->p[1] : 1u;
             const uint32_t inner = op->p[2] ? op->p[2] : 1u;
             uint32_t c_off = 0u, tot_c = 0u;
             for (uint32_t k = 0u; k < op->n_inputs && k < 4u; ++k) {
-                tot_c += x1e_gtensor_elms(&rt[op->in[k]]) / (outer * inner);
+                tot_c += x1_gtensor_elms(&rt[op->in[k]]) / (outer * inner);
             }
             for (uint32_t k = 0u; k < op->n_inputs && k < 4u; ++k) {
-                const x1e_gtensor_resolved_t *ti = &rt[op->in[k]];
-                const uint32_t ck = x1e_gtensor_elms(ti) / (outer * inner);
-                const uint32_t esz = (ti->dtype == X1E_NPU_DTYPE_FP16) ? 2u : (ti->dtype == X1E_NPU_DTYPE_FP32 ? 4u : 0u);
+                const x1_gtensor_resolved_t *ti = &rt[op->in[k]];
+                const uint32_t ck = x1_gtensor_elms(ti) / (outer * inner);
+                const uint32_t esz = (ti->dtype == X1_NPU_DTYPE_FP16) ? 2u : (ti->dtype == X1_NPU_DTYPE_FP32 ? 4u : 0u);
                 for (uint32_t o = 0u; o < outer; ++o) {
                     const uint32_t sbase = o * ck * inner;
                     const uint32_t dbase = (o * tot_c + c_off) * inner;
@@ -2327,36 +2327,36 @@ bin_ew_bcast4_scalar: ;
                                                  (const uint8_t *)ti->ptr + (size_t)sbase * esz,
                                                  (size_t)ck * inner * esz };
                         if (cc.dst == cc.src) continue;
-                        if (cc.bytes >= 4096u) pool_run_fn(4u, x1e_memcpy_4t_worker, &cc);
+                        if (cc.bytes >= 4096u) pool_run_fn(4u, x1_memcpy_4t_worker, &cc);
                         else __builtin_memcpy(cc.dst, cc.src, cc.bytes);
                         continue;
                     }
-                    for (uint32_t x = 0u; x < ck * inner; ++x) x1e_write_val(to, dbase + x, x1e_read_val(ti, sbase + x));
+                    for (uint32_t x = 0u; x < ck * inner; ++x) x1_write_val(to, dbase + x, x1_read_val(ti, sbase + x));
                 }
                 c_off += ck;
             }
             break;
         }
 
-        case X1E_NPU_GOP_RESHAPE_CPY: {
-            const x1e_gtensor_resolved_t *ti = &rt[op->in[0]];
-            const uint32_t elms = x1e_gtensor_elms(to);
+        case X1_NPU_GOP_RESHAPE_CPY: {
+            const x1_gtensor_resolved_t *ti = &rt[op->in[0]];
+            const uint32_t elms = x1_gtensor_elms(to);
             if (ti->dtype == to->dtype && ti->byte_size == to->byte_size) {
                 if (to->ptr == ti->ptr) break;
                 if (to->byte_size >= 4096u) {
                     hmx_copy_4t_ctx_t mc = { (uint8_t *)to->ptr, (const uint8_t *)ti->ptr, to->byte_size };
-                    pool_run_fn(4u, x1e_memcpy_4t_worker, &mc);
+                    pool_run_fn(4u, x1_memcpy_4t_worker, &mc);
                 } else {
                     __builtin_memcpy(to->ptr, ti->ptr, to->byte_size);
                 }
             } else {
-                for (uint32_t i = 0u; i < elms; ++i) x1e_write_val(to, i, x1e_read_val(ti, i));
+                for (uint32_t i = 0u; i < elms; ++i) x1_write_val(to, i, x1_read_val(ti, i));
             }
             break;
         }
 
-        case X1E_NPU_GOP_TRANSPOSE: {
-            const x1e_gtensor_resolved_t *ti = &rt[op->in[0]];
+        case X1_NPU_GOP_TRANSPOSE: {
+            const x1_gtensor_resolved_t *ti = &rt[op->in[0]];
             const uint32_t d0 = op->p[0] ? op->p[0] : 1u, d1 = op->p[1] ? op->p[1] : 1u;
             const uint32_t d2 = op->p[2] ? op->p[2] : 1u, d3 = op->p[3] ? op->p[3] : 1u;
             const uint32_t p0 = op->p[4], p1 = op->p[5], p2 = op->p[6], p3 = op->p[7];
@@ -2365,70 +2365,70 @@ bin_ew_bcast4_scalar: ;
             const uint32_t is[4] = { d1 * d2 * d3, d2 * d3, d3, 1u };
             const uint32_t os[4] = { nd[1] * nd[2] * nd[3], nd[2] * nd[3], nd[3], 1u };
             (void)is;
-            x1e_transpose_ctx_t tc = { ti, to, { d0, d1, d2, d3 }, { p0, p1, p2, p3 }, { os[0], os[1], os[2], os[3] } };
-            pool_run_fn((d0 * d1 * d2 * d3 >= 4096u) ? 4u : 1u, x1e_transpose_worker, &tc);
+            x1_transpose_ctx_t tc = { ti, to, { d0, d1, d2, d3 }, { p0, p1, p2, p3 }, { os[0], os[1], os[2], os[3] } };
+            pool_run_fn((d0 * d1 * d2 * d3 >= 4096u) ? 4u : 1u, x1_transpose_worker, &tc);
             break;
         }
 
-        case X1E_NPU_GOP_MATMUL_BATCH: {
-            const x1e_gtensor_resolved_t *ta = &rt[op->in[0]];
-            const x1e_gtensor_resolved_t *tb = &rt[op->in[1]];
+        case X1_NPU_GOP_MATMUL_BATCH: {
+            const x1_gtensor_resolved_t *ta = &rt[op->in[0]];
+            const x1_gtensor_resolved_t *tb = &rt[op->in[1]];
             const uint32_t B = op->p[0] ? op->p[0] : 1u, M = op->p[1], N = op->p[2], K = op->p[3];
-            const uint32_t gflags = (uint32_t)op->flags | X1E_NPU_FLAG_WITH_ACT(op->act);
+            const uint32_t gflags = (uint32_t)op->flags | X1_NPU_FLAG_WITH_ACT(op->act);
             for (uint32_t b = 0u; b < B; ++b) {
                 const __fp16 *ap = (const __fp16 *)ta->ptr + (size_t)b * M * K;
                 const __fp16 *bp = (const __fp16 *)tb->ptr + (size_t)b * K * N;
                 __fp16 *cp = (__fp16 *)to->ptr + (size_t)b * M * N;
-                int rc = x1e_hmx_gemm_f16(vtcm_base, scratch_cap, pool_run_fn, M, N, K, gflags, ap, bp, NULL, 0u, cp);
+                int rc = x1_hmx_gemm_f16(vtcm_base, scratch_cap, pool_run_fn, M, N, K, gflags, ap, bp, NULL, 0u, cp);
                 if (rc != 0) { exec_rc = rc; goto out_unlock; }
             }
             break;
         }
 
-        case X1E_NPU_GOP_SLICE:
+        case X1_NPU_GOP_SLICE:
             if (op->n_inputs < 1u || op->in[0] >= hdr->n_tensors) { exec_rc = -10; goto out_unlock; }
-            x1e_op_slice(op, &rt[op->in[0]], to, pool_run_fn);
+            x1_op_slice(op, &rt[op->in[0]], to, pool_run_fn);
             break;
 
-        case X1E_NPU_GOP_TILE:
+        case X1_NPU_GOP_TILE:
             if (op->n_inputs < 1u || op->in[0] >= hdr->n_tensors) { exec_rc = -10; goto out_unlock; }
-            x1e_op_tile(op, &rt[op->in[0]], to);
+            x1_op_tile(op, &rt[op->in[0]], to);
             break;
 
-        case X1E_NPU_GOP_REDUCE:
+        case X1_NPU_GOP_REDUCE:
             if (op->n_inputs < 1u || op->in[0] >= hdr->n_tensors) { exec_rc = -10; goto out_unlock; }
-            if ((op->p[0] == X1E_NPU_RED_SUM || op->p[0] == X1E_NPU_RED_MEAN) && (op->p[3] ? op->p[3] : 1u) == 1u &&
-                rt[op->in[0]].dtype == X1E_NPU_DTYPE_FP16 && (op->p[2] ? op->p[2] : 1u) >= 64u) {
-                x1e_rsum_ctx_t rc = { (const __fp16 *)rt[op->in[0]].ptr, to, op->p[1] ? op->p[1] : 1u,
-                                      op->p[2], (op->p[0] == X1E_NPU_RED_MEAN) ? 1u : 0u };
-                pool_run_fn((rc.outer >= 4u) ? 4u : 1u, x1e_rsum_worker, &rc);
+            if ((op->p[0] == X1_NPU_RED_SUM || op->p[0] == X1_NPU_RED_MEAN) && (op->p[3] ? op->p[3] : 1u) == 1u &&
+                rt[op->in[0]].dtype == X1_NPU_DTYPE_FP16 && (op->p[2] ? op->p[2] : 1u) >= 64u) {
+                x1_rsum_ctx_t rc = { (const __fp16 *)rt[op->in[0]].ptr, to, op->p[1] ? op->p[1] : 1u,
+                                      op->p[2], (op->p[0] == X1_NPU_RED_MEAN) ? 1u : 0u };
+                pool_run_fn((rc.outer >= 4u) ? 4u : 1u, x1_rsum_worker, &rc);
                 break;
             }
-            x1e_op_reduce(op, &rt[op->in[0]], to);
+            x1_op_reduce(op, &rt[op->in[0]], to);
             break;
 
-        case X1E_NPU_GOP_GATHER:
+        case X1_NPU_GOP_GATHER:
             if (op->n_inputs < 2u || op->in[0] >= hdr->n_tensors || op->in[1] >= hdr->n_tensors) { exec_rc = -10; goto out_unlock; }
-            x1e_op_gather(op, &rt[op->in[0]], &rt[op->in[1]], to);
+            x1_op_gather(op, &rt[op->in[0]], &rt[op->in[1]], to);
             break;
 
-        case X1E_NPU_GOP_CMP_SELECT: {
+        case X1_NPU_GOP_CMP_SELECT: {
             if (op->n_inputs < 2u || op->in[0] >= hdr->n_tensors || op->in[1] >= hdr->n_tensors) { exec_rc = -10; goto out_unlock; }
-            const x1e_gtensor_resolved_t *tc = (op->n_inputs >= 3u && op->in[2] < hdr->n_tensors) ? &rt[op->in[2]] : NULL;
-            x1e_op_cmp_select(op, &rt[op->in[0]], &rt[op->in[1]], tc, to, pool_run_fn);
+            const x1_gtensor_resolved_t *tc = (op->n_inputs >= 3u && op->in[2] < hdr->n_tensors) ? &rt[op->in[2]] : NULL;
+            x1_op_cmp_select(op, &rt[op->in[0]], &rt[op->in[1]], tc, to, pool_run_fn);
             break;
         }
 
-        case X1E_NPU_GOP_PAD:
+        case X1_NPU_GOP_PAD:
             if (op->n_inputs < 1u || op->in[0] >= hdr->n_tensors) { exec_rc = -10; goto out_unlock; }
-            x1e_op_pad(op, &rt[op->in[0]], to, pool_run_fn);
+            x1_op_pad(op, &rt[op->in[0]], to, pool_run_fn);
             break;
 
-        case X1E_NPU_GOP_BGRA8_TO_NCHW_F16: {
+        case X1_NPU_GOP_BGRA8_TO_NCHW_F16: {
             if (op->n_inputs < 1u || op->in[0] >= hdr->n_tensors) { exec_rc = -10; goto out_unlock; }
-            const x1e_npu_graph_tensor_t *it = &ts[op->in[0]];
-            uint32_t iblen = (it->loc == X1E_NPU_TLOC_EXT_BUF) ? pra[it->ext_idx].buf.nLen : rt[op->in[0]].byte_size;
-            x1e_op_bgra8_to_nchw_f16(op, &rt[op->in[0]], iblen, to, pool_run_fn);
+            const x1_npu_graph_tensor_t *it = &ts[op->in[0]];
+            uint32_t iblen = (it->loc == X1_NPU_TLOC_EXT_BUF) ? pra[it->ext_idx].buf.nLen : rt[op->in[0]].byte_size;
+            x1_op_bgra8_to_nchw_f16(op, &rt[op->in[0]], iblen, to, pool_run_fn);
             break;
         }
 
@@ -2439,21 +2439,21 @@ bin_ew_bcast4_scalar: ;
     }
 
 out_unlock:
-    g_x1e_hmx_held = 0u;
-    x1e_hmx_hw_unlock_scoped(graph_hmx_mlrc);
+    g_x1_hmx_held = 0u;
+    x1_hmx_hw_unlock_scoped(graph_hmx_mlrc);
     if (exec_rc != 0) return exec_rc;
 
     for (uint32_t i = 0u; i < hdr->n_tensors; ++i) {
-        if (rt[i].loc == X1E_NPU_TLOC_EXT_BUF && is_written[i] && (ts[i].ext_idx >= 3u || total_buf_args <= 3u)) {
+        if (rt[i].loc == X1_NPU_TLOC_EXT_BUF && is_written[i] && (ts[i].ext_idx >= 3u || total_buf_args <= 3u)) {
             l2flush_range(rt[i].ptr, rt[i].byte_size);
         }
     }
     if (prof) {
         prof[hdr->n_ops] = read_pcycles();
         uint32_t n_stamps = hdr->n_ops + 1u;
-        if (g_x1e_phase_on) {
-            for (int k = 0; k < 8; ++k) prof[hdr->n_ops + 1u + (uint32_t)k] = g_x1e_phase[k];
-            g_x1e_phase_on = 0u;
+        if (g_x1_phase_on) {
+            for (int k = 0; k < 8; ++k) prof[hdr->n_ops + 1u + (uint32_t)k] = g_x1_phase[k];
+            g_x1_phase_on = 0u;
             n_stamps += 8u;
         }
         l2flush_range(prof, 8u * n_stamps);
@@ -2461,4 +2461,4 @@ out_unlock:
     return 0;
 }
 
-#endif /* X1E_NPU_GRAPH_H */
+#endif /* X1_NPU_GRAPH_H */

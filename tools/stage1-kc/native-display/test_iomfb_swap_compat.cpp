@@ -5,21 +5,21 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "X1EDpu10Bit.h"
-#include "X1EIomfbSwapCompat.h"
+#include "X1Dpu10Bit.h"
+#include "X1IomfbSwapCompat.h"
 
 int main()
 {
-    uint8_t src[x1e_iomfb::kIomfbSwapRecSize273];
-    uint8_t dst[x1e_iomfb::kIomfbSwapRecSize272];
+    uint8_t src[x1_iomfb::kIomfbSwapRecSize273];
+    uint8_t dst[x1_iomfb::kIomfbSwapRecSize272];
 
     for (uint32_t i = 0; i < sizeof(src); i++)
         src[i] = static_cast<uint8_t>((i * 37u + 13u) & 0xFFu);
     memset(dst, 0xAA, sizeof(dst));
 
-    assert(!x1e_iomfb::x1eTranslateSwapRec2096To1760(nullptr, dst));
-    assert(!x1e_iomfb::x1eTranslateSwapRec2096To1760(src, nullptr));
-    assert(x1e_iomfb::x1eTranslateSwapRec2096To1760(src, dst));
+    assert(!x1_iomfb::x1TranslateSwapRec2096To1760(nullptr, dst));
+    assert(!x1_iomfb::x1TranslateSwapRec2096To1760(src, nullptr));
+    assert(x1_iomfb::x1TranslateSwapRec2096To1760(src, dst));
 
     // Verify all three ranges: [0..152), [216..780)->[152..716), [812..1856)->[716..1760).
     assert(memcmp(dst + 0, src + 0, 152u) == 0);
@@ -34,16 +34,16 @@ int main()
     assert(dst[716] == src[812]);
     assert(dst[1759] == src[1855]);
 
-    const x1e_10bit::ScanoutFormatInfo lossInfo =
-        x1e_10bit::classifyFormat(x1e_10bit::kFourccLosslessBGRA, true);
-    assert(lossInfo.kind == x1e_10bit::kScanBgra8);
-    assert(lossInfo.srcFmt == x1e_10bit::kSrcFmtBgra8);
-    assert(lossInfo.unpack == x1e_10bit::kUnpackBgra);
+    const x1_10bit::ScanoutFormatInfo lossInfo =
+        x1_10bit::classifyFormat(x1_10bit::kFourccLosslessBGRA, true);
+    assert(lossInfo.kind == x1_10bit::kScanBgra8);
+    assert(lossInfo.srcFmt == x1_10bit::kSrcFmtBgra8);
+    assert(lossInfo.unpack == x1_10bit::kUnpackBgra);
     assert(lossInfo.bpp == 4u);
 
-    const x1e_10bit::ScanoutFormatInfo bgraInfo =
-        x1e_10bit::classifyFormat(x1e_10bit::kFourccBGRA, false);
-    assert(bgraInfo.kind == x1e_10bit::kScanBgra8);
+    const x1_10bit::ScanoutFormatInfo bgraInfo =
+        x1_10bit::classifyFormat(x1_10bit::kFourccBGRA, false);
+    assert(bgraInfo.kind == x1_10bit::kScanBgra8);
     assert(bgraInfo.bpp == 4u);
 
     printf("test_iomfb_swap_compat: PASS\n");

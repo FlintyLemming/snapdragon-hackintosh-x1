@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Build build/efi/kc-x1e.macho.trustcache from your own macOS IPSW.
+"""Build build/efi/kc-x1.macho.trustcache from your own macOS IPSW.
 
 The kernel needs the static trust caches of the macOS build on the system disk: the OS one (StaticTrustCache) and the
 two Cryptex1 ones (SystemOS, AppOS). This tool takes them from an IPSW you downloaded yourself (a .ipsw file or its
@@ -82,7 +82,7 @@ def main():
     ap.add_argument("--ipsw", required=True, help="the .ipsw file or its unpacked directory")
     ap.add_argument("--device-class", default="k114cap", help="BuildIdentity DeviceClass (default: k114cap)")
     ap.add_argument("--extra", action="append", default=[], type=Path, help="raw trust cache module to prepend")
-    ap.add_argument("--out", type=Path, default=ROOT / "build/efi/kc-x1e.macho.trustcache")
+    ap.add_argument("--out", type=Path, default=ROOT / "build/efi/kc-x1.macho.trustcache")
     a = ap.parse_args()
 
     src = Source(a.ipsw)

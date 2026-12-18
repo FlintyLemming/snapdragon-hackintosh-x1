@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /*
- * Host tests for X1ECameraLadder.h against a board model: GCC/CAMCC branch, RCG and GDSC behaviour, TLMM, the CCI queue
+ * Host tests for X1CameraLadder.h against a board model: GCC/CAMCC branch, RCG and GDSC behaviour, TLMM, the CCI queue
  * protocol, an OV02C10 that only answers when it is clocked, powered and out of reset, and RPMh. The model also enforces the
  * access rules the ladder relies on (no CAMCC access without GCC's camera AHB, no CCI access while TITAN_TOP is collapsed or
  * CCI's clocks are off) and checks that every power-down restores the as-found registers.
@@ -10,7 +10,7 @@
  * and stream, CSIPHY rails and lanes, CSID receiver and RDI0, write master and reg update), and a DMA window that flags
  * any frame written while it is not set up, and any teardown while a write master can still write.
  *
- * c++ -std=c++17 -DX1E_CAM_HOST -Wall -Wextra -Werror -fsanitize=address,undefined -I. test_camera_host.cpp -o /tmp/t && /tmp/t
+ * c++ -std=c++17 -DX1_CAM_HOST -Wall -Wextra -Werror -fsanitize=address,undefined -I. test_camera_host.cpp -o /tmp/t && /tmp/t
  */
 #include <assert.h>
 #include <stdio.h>
@@ -19,9 +19,9 @@
 #include <string>
 #include <vector>
 
-#include "X1ECameraLadder.h"
+#include "X1CameraLadder.h"
 
-using namespace x1e_cam;
+using namespace x1_cam;
 
 struct Board {
     std::map<uint32_t, uint32_t> reg[(int)Blk::Count];
@@ -857,7 +857,7 @@ static void testStreamBars()
     expectC3Restored(b, before, "c4-then-c3");
 }
 
-/* Shutter park / unpark (X1ECamera.cpp powers the path down while the shutter is closed): repeated stop + start cycles
+/* Shutter park / unpark (X1Camera.cpp powers the path down while the shutter is closed): repeated stop + start cycles
  * each leave the board exactly as found (everything powered down) and stream again afterwards. */
 static void testStreamParkCycles()
 {

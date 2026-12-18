@@ -182,7 +182,7 @@ int main() {
         }
 
         // 用 MultiTileDpbRewriter 合并 4 条独立码流（含故意乱序/非均匀交错）
-        x1e_hevc::MultiTileDpbRewriter rew;
+        x1_hevc::MultiTileDpbRewriter rew;
         if (!rew.ensureHvcc(perTile[0][0].hvcc.data(), perTile[0][0].hvcc.size())) {
             printf("FAIL: ensureHvcc failed!\n");
             return 1;

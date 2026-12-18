@@ -22,8 +22,8 @@ struct IOAESKeyData {
 };
 
 enum IOAESOperation : uint32_t {
-    kX1EAESEncrypt = 0,
-    kX1EAESDecrypt = 1,
+    kX1AESEncrypt = 0,
+    kX1AESDecrypt = 1,
 };
 
 class IOAESAcceleratorCommand;

@@ -52,7 +52,7 @@ Model and RAM, macOS version and build, boot entry and boot args, commit hashes,
 - One topic per PR. Open an issue to discuss large changes first.
 - Put new boot args in `config/unixnu.toml` and document them in the PR. Defaults must keep the existing behavior.
 - Logic that can be unit-tested on the host (for example `tools/stage1-kc/native-*/test_*.c*`) needs tests that pass under ASan / UBSan.
-- Kernel changes go into `patches/xnu-x1e/` as patch files and must be added to `series`.
+- Kernel changes go into `patches/xnu-x1/` as patch files and must be added to `series`.
 - If you change user-visible behavior, update the docs in all three languages (简体中文, 繁體中文, English). If translating is a problem, ask a maintainer for help in the PR.
 
 ## Reporting issues

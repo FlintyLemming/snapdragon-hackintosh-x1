@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Copyright (c) 2026, UniXNU contributors. Copied unchanged from UniXNU-sheng package/WifiScanResult.h (commit 993f6bd) for X1EApple80211.cpp.
+// Copyright (c) 2026, UniXNU contributors. Copied unchanged from UniXNU-sheng package/WifiScanResult.h (commit 993f6bd) for X1Apple80211.cpp.
 // IO80211 26C5035r scan results use a 0x8e8-byte record, 2048 information-element bytes at 0x8c,
 // and a continuous-clock timestamp at 0x8d0. CoreWiFi uses the timestamp to age results.
 // Short requests receive the record prefix and the information elements that fit.

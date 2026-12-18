@@ -1,24 +1,25 @@
 #!/usr/bin/env python3
-# Stage 5 W4: pack the WCN7850 firmware into a DarwinBoot addon (<kernel>.gpuaddon) for X1EWifi.
+# Stage 5 W4: pack the WCN7850 firmware into a DarwinBoot addon (<kernel>.gpuaddon) for X1Wifi.
 #
 # DarwinBoot only checks "NGPUADD2" at 0 and the total size (u64) at 16, then publishes the payload's
-# physical range as /chosen/memory-map/GpuAddon (the ADT needs the placeholder: build_x1e_adt.py --addon).
-# Layout (ours): "NGPUADD2" | "X1EW" | u32 count | u64 total | count x {char name[48]; u64 off; u64 size} | blobs (4 KiB aligned).
+# physical range as /chosen/memory-map/GpuAddon (the ADT needs the placeholder: build_x1_adt.py --addon).
+# Layout (ours): "NGPUADD2" | "X1WF" | u32 count | u64 total | count x {char name[48]; u64 off; u64 size} | blobs (4 KiB aligned).
 #
 # The firmware is Qualcomm's, taken from the build host's linux-firmware: the output lives only in build/
 # and on the lab ESP, never in git, never distributed.
 #
 # W5 extras (both optional, both only in build/ and on the lab ESP):
-#   --bundle DIR  (default build/stage5-wifi/bundle, from build-supplicant-macos.sh): x1e-wpa_supplicant,
-#                 org.x1e.wifi.supplicant.plist, x1e-wifi-install.sh; X1EWifi serves them read-only as
-#                 sysctl debug.x1e_wifi_{supplicant,plist,install} so the target can install the supplicant without network.
+#   --bundle DIR  (default build/stage5-wifi/bundle, from build-supplicant-macos.sh): x1-wpa_supplicant,
+#                 org.x1.wifi.supplicant.plist, x1-wifi-install.sh; X1Wifi serves them read-only as
+#                 sysctl debug.x1_wifi_{supplicant,plist,install} so the target can install the supplicant without network.
 #   --join FILE   (default build/stage5-wifi/join.txt): network name on line 1, WPA2 passphrase on line 2, written by the
-#                 user. X1EWifi joins that network once the supplicant is on the control socket; never logged, never
+#                 user. X1Wifi joins that network once the supplicant is on the control socket; never logged, never
 #                 exposed through sysctl. The lab ESP then holds the key in plain text: delete the file when done.
 from __future__ import annotations
 
 import argparse
 import lzma
+import os
 import struct
 import subprocess
 from pathlib import Path
@@ -29,7 +30,7 @@ BOARD_BT_FILES = {
     "lenovo-83ed": BT_FILES,
     "asus-x1407qa": ("wcnhpbtfw21.tlv", "wcnhpnv21g.b10c"),
 }
-BUNDLE = ("x1e-wpa_supplicant", "org.x1e.wifi.supplicant.plist", "x1e-wifi-install.sh")
+BUNDLE = ("x1-wpa_supplicant", "org.x1.wifi.supplicant.plist", "x1-wifi-install.sh")
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -65,7 +66,8 @@ def read_fw_blob(directory: Path, name: str) -> bytes | None:
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--board", choices=sorted(BOARD_BT_FILES), default="lenovo-83ed")
+    default_board = os.environ.get("X1_BOARD") or os.environ.get("X1E_BOARD") or "asus-x1407qa"
+    ap.add_argument("--board", choices=sorted(BOARD_BT_FILES), default=default_board)
     ap.add_argument("--bt-only", action="store_true",
                     help="pack only Bluetooth firmware blobs (skip Wi-Fi firmware, supplicant bundle, and join.txt)")
     ap.add_argument("--fw-dir", type=Path, default=Path("/lib/firmware/ath12k/WCN7850/hw2.0"))
@@ -113,7 +115,7 @@ def main():
         body += data
         body += bytes((-len(body)) % 4096)
     total = at + len(body)
-    out = bytearray(b"NGPUADD2" + b"X1EW" + struct.pack("<IQ", len(blobs), total))
+    out = bytearray(b"NGPUADD2" + b"X1WF" + struct.pack("<IQ", len(blobs), total))
     out += b"".join(entries)
     out += bytes(at - len(out))
     out += body

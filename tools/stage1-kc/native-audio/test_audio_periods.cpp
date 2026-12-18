@@ -1,10 +1,10 @@
-#include "X1EAudioPeriods.h"
-#include "X1ESoundWireDout.h"
+#include "X1AudioPeriods.h"
+#include "X1SoundWireDout.h"
 #include <cassert>
 #include <cstdio>
 #include <cstring>
 
-using namespace x1e_audio;
+using namespace x1_audio;
 
 static void checkDout()
 {

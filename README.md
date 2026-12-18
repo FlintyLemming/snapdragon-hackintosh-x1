@@ -1,12 +1,12 @@
 <p align="center">
-  <img src="docs/assets/elite-circuit.webp" alt="Snapdragon X Elite" width="100%">
+  <img src="docs/assets/elite-circuit.webp" alt="Snapdragon X" width="100%">
 </p>
 
-<h1 align="center">Snapdragon Hackintosh</h1>
+<h1 align="center">Snapdragon Hackintosh X1</h1>
 
 <p align="center">
-  <b>在骁龙 X Elite 笔记本上，从 UEFI 直接启动 macOS 27</b><br>
-  联想 Yoga Slim 7x · X1E-78-100 · 12 核 Oryon · Adreno X1-85 · macOS 27.3（26C60）
+  <b>在骁龙 X 笔记本上，从 UEFI 直接启动 macOS 27</b><br>
+  华硕无畏 14 骁龙版 X1407QA（X1-26-100 · Adreno X1-45，默认）· 联想 Yoga Slim 7x（X1E-78-100 · Adreno X1-85）· macOS 27.3
 </p>
 
 <p align="center">
@@ -14,7 +14,8 @@
 </p>
 
 <p align="center">
-  <a href="https://apple.sqlsec.com/">官网</a> ·
+  <a href="https://github.com/FlintyLemming/snapdragon-hackintosh-x1">仓库主页</a> ·
+  <a href="docs/zh-CN/porting-x1407qa.md">X1407QA 移植指南</a> ·
   <a href="docs/zh-CN/install.md">安装教程</a> ·
   <a href="docs/zh-CN/benchmarks.md">跑分与优化</a> ·
   <a href="docs/zh-CN/architecture.md">工作原理</a> ·
@@ -24,11 +25,11 @@
 ---
 
 > [!WARNING]
-> 这是实验性软件，按现状提供。安装可能导致设备无法启动或数据丢失，请先备份，只在备用机上尝试。本项目由社区独立开展，开源、非营利，与 Apple、高通、联想均无隶属关系。项目**不分发**任何 Apple 系统文件和高通、联想固件。
+> 这是实验性软件，按现状提供。安装可能导致设备无法启动或数据丢失，请先备份，只在备用机上尝试。本项目由社区独立开展，开源、非营利，与 Apple、高通、华硕、联想均无隶属关系。项目**不分发**任何 Apple 系统文件和高通、华硕、联想固件。
 
 ## 这是什么
 
-Snapdragon Hackintosh 让 macOS 27 **直接跑在骁龙 X Elite 笔记本上**：不用虚拟机，也不借 Linux 宿主。启动链为：
+[Snapdragon Hackintosh X1](https://github.com/FlintyLemming/snapdragon-hackintosh-x1)（基于上游 [sqlsec/Snapdragon-Hackintosh](https://github.com/sqlsec/Snapdragon-Hackintosh)）让 macOS 27 **直接跑在骁龙 X 笔记本上**：不用虚拟机，也不借 Linux 宿主。默认构建板型为 `asus-x1407qa`（华硕无畏 14 骁龙版 X1407QA），同时完整保留 `lenovo-83ed`（联想 Yoga Slim 7x）支持。启动链为：
 
 ```
 原厂 Insyde UEFI → UniXNU 引导菜单 → DarwinBoot → XNU（EL1，Gunyah 在 EL2）+ 原生驱动
@@ -71,18 +72,18 @@ Snapdragon Hackintosh 让 macOS 27 **直接跑在骁龙 X Elite 笔记本上**�
 | 睡眠与唤醒 | ⏳ | 待验证 |
 | iPhone 镜像 / 随航 / 接力 | ⏳ | 待验证 |
 
-✅ 已在实机验证 · 🔧 调试中 · ⏳ 待验证。目前只在 Yoga Slim 7x（83ED，32 GB）上验证过，其他骁龙 X 机型尚未确认兼容。
+✅ 已在实机验证 · 🔧 调试中 · ⏳ 待验证。上表为上游 Yoga Slim 7x（`lenovo-83ed`，32 GB）实测状态；华硕无畏 14 骁龙版 X1407QA（`asus-x1407qa`，16 GB，X1-26-100 / Adreno X1-45）的实测与移植进展见 **[X1407QA 移植指南](docs/zh-CN/porting-x1407qa.md)**。
 
 ## 快速开始
 
-完整步骤见 **[安装教程](docs/zh-CN/install.md)**。大致流程如下：
+完整步骤见 **[安装教程](docs/zh-CN/install.md)** 与 **[X1407QA 移植指南](docs/zh-CN/porting-x1407qa.md)**。大致流程如下：
 
-1. 在 Yoga 上保留 Windows，安装一个 aarch64 Linux，用来构建和部署。
+1. 在目标机上保留 Windows，安装一个 aarch64 Linux，用来构建和部署。
 2. 备份 ESP 和分区表：`sudo tools/backup-boot.sh`。
 3. 腾出约 100 GB 空间，新建 APFS 分区和 iSC 分区。
 4. 用 [macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM) 从你自己下载的 macOS 27.3 IPSW 生成内核缓存和系统盘，再写入新分区。
 5. 为本机生成**独立的**序列号和磁盘配置：`tools/gen-identity.py`、`sudo tools/detect-disk-layout.py --write`。
-6. 构建引导器和内核：`tools/build-unixnu-efi.sh`、`tools/stage1-kc/build-kc-x1e.sh`。
+6. 构建引导器和内核：`tools/build-unixnu-efi.sh`、`tools/stage1-kc/build-kc-x1.sh`（默认 `X1_BOARD=asus-x1407qa`；Yoga Slim 7x 请传 `X1_BOARD=lenovo-83ed`）。
 7. 部署到 ESP，并设置一次性启动项：`sudo tools/deploy-esp.sh`，然后重启。
 
 > [!IMPORTANT]
@@ -92,12 +93,12 @@ Snapdragon Hackintosh 让 macOS 27 **直接跑在骁龙 X Elite 笔记本上**�
 
 | 路径 | 内容 |
 | --- | --- |
-| [patches/xnu-x1e/](patches/xnu-x1e/) | xnu-12377 内核补丁（SMP、控制台、PSCI、内存布局、macOS 27 适配、睡眠等） |
+| [patches/xnu-x1/](patches/xnu-x1/) | xnu-12377 内核补丁（SMP、控制台、PSCI、内存布局、macOS 27 适配、睡眠等） |
 | [patches/efi/](patches/efi/) | DarwinBoot 补丁（8 GiB 内存窗口、EBS 诊断） |
 | [patches/drivers/](patches/drivers/) | 上游驱动补丁（16 CPU、RTC 时钟、Ath12kWifi 完整改动） |
 | [tools/stage1-kc/](tools/stage1-kc/) | **原生 kext 源码**与 Kernel Collection 构建脚本 |
 | [tools/stage1-kernel/](tools/stage1-kernel/) | XNU 内核构建、Apple 设备树（ADT）生成 |
-| [tools/stage4-native-metal/](tools/stage4-native-metal/) | Adreno X1-85 原生 Metal 插件（`v59`）的完整补丁与构建脚本 |
+| [tools/stage4-native-metal/](tools/stage4-native-metal/) | Adreno X1-45 / X1-85 原生 Metal 插件（`v59` + `x145`）的完整补丁与构建脚本 |
 | [tools/stage5-wifi/](tools/stage5-wifi/)、[tools/stage5-bt/](tools/stage5-bt/) | Wi-Fi / 蓝牙用户态组件 |
 | [tools/perf-suite/](tools/perf-suite/)、[tools/frame-pacing/](tools/frame-pacing/) | 跑分与流畅度测试套件（提交 PR 时必须用） |
 | [config/](config/) | 引导菜单模板、本机配置模板 |
@@ -109,8 +110,8 @@ Snapdragon Hackintosh 让 macOS 27 **直接跑在骁龙 X Elite 笔记本上**�
 
 ## 致谢
 
-本项目站在这些社区项目的肩膀上（按字母排序）：[UniXNU](https://github.com/UniXNU)（引导、DarwinBoot、驱动框架）、[Snapintosh](https://github.com/Snapintosh)（X2 Elite、SnapI2CHID）、[macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM)（k27 内核与 KC 工具链）、[xnulinux](https://github.com/AFK-surf/xnulinux)、[lenzhang/UniXNU-xiaomipad8pro](https://github.com/lenzhang/UniXNU-xiaomipad8pro)、[yzddmr6](https://github.com/yzddmr6)、[CyberK1911](https://github.com/CyberK1911)、[mccding](https://github.com/mccding)、[Mesa](https://gitlab.freedesktop.org/mesa/mesa)，以及 Apple 开源的 [XNU](https://github.com/apple-oss-distributions/xnu)。完整列表见 [tools/fetch-refs.sh](tools/fetch-refs.sh)。
+本项目基于上游 [sqlsec/Snapdragon-Hackintosh](https://github.com/sqlsec/Snapdragon-Hackintosh)（[上游官网](https://apple.sqlsec.com/)），并站在这些社区项目的肩膀上（按字母排序）：[UniXNU](https://github.com/UniXNU)（引导、DarwinBoot、驱动框架）、[Snapintosh](https://github.com/Snapintosh)（X2 Elite、SnapI2CHID）、[macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM)（k27 内核与 KC 工具链）、[xnulinux](https://github.com/AFK-surf/xnulinux)、[lenzhang/UniXNU-xiaomipad8pro](https://github.com/lenzhang/UniXNU-xiaomipad8pro)、[yzddmr6](https://github.com/yzddmr6)、[CyberK1911](https://github.com/CyberK1911)、[mccding](https://github.com/mccding)、[Mesa](https://gitlab.freedesktop.org/mesa/mesa)，以及 Apple 开源的 [XNU](https://github.com/apple-oss-distributions/xnu)。完整列表见 [tools/fetch-refs.sh](tools/fetch-refs.sh)。
 
 ## 许可证
 
-本项目原创代码以 [MIT 许可证](LICENSE) 发布，第三方代码说明见 [NOTICE](NOTICE)。各源文件以文件头标注的许可证为准。改写自第三方的代码保留原作者版权头（MIT / BSD / APSL）。GPL 组件（如 Ath12k Wi-Fi）作为独立组件构建，保持原许可证。本仓库不包含任何 Apple、高通或联想的二进制文件。
+本项目原创代码以 [MIT 许可证](LICENSE) 发布，第三方代码说明见 [NOTICE](NOTICE)。各源文件以文件头标注的许可证为准。改写自第三方的代码保留原作者版权头（MIT / BSD / APSL）。GPL 组件（如 Ath12k Wi-Fi）作为独立组件构建，保持原许可证。本仓库不包含任何 Apple、高通、华硕或联想的二进制文件。

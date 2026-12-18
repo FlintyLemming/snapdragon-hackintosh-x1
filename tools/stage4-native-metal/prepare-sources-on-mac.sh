@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Lay out ~/x1e-native-metal on an Apple Silicon Mac so build-bundle-on-mac.sh can build
+# Lay out ~/x1-native-metal on an Apple Silicon Mac so build-bundle-on-mac.sh can build
 # NativeAdrenoMetalV2.bundle (v59, Geekbench 7 Metal 20,619 / OpenCL 15,427 on the Yoga Slim 7x).
 #
-#   src/                 UniXNU/NativeMetal f884d7e (MIT) + patches/NativeMetal-x1e-v59.patch + NativeMetal-x1e-x145.patch
-#   mesa/                Mesa 85fda3b36405 (MIT) + patches/mesa-85fda3b-x1e-ir3.patch (ir3 offset / subgroup / preamble fixes)
+#   src/                 UniXNU/NativeMetal f884d7e (MIT) + patches/NativeMetal-x1-v59.patch + NativeMetal-x1-x145.patch
+#   mesa/                Mesa 85fda3b36405 (MIT) + patches/mesa-85fda3b-x1-ir3.patch (ir3 offset / subgroup / preamble fixes)
 #   build-mesa-arm64e/   static arm64e Mesa compiler archives the bundle links against
 #   venv/                Python with meson's mako dependency
 #
-# The two patches are cumulative: they replace x1e-native-metal-all.patch, x1e-wave1-16-gpu-opt.patch,
+# The two patches are cumulative: they replace x1-native-metal-all.patch, x1-wave1-16-gpu-opt.patch,
 # trackA-rt-pass-opt.patch, ui-smoothness-6layer-b1-b4.patch and air-absdiff-and-opencl.patch, which are kept
-# only as history in history/. NativeMetal-x1e-x145.patch layers universal runtime Adreno X1-45 (0x43030c00)
+# only as history in history/. NativeMetal-x1-x145.patch layers universal runtime Adreno X1-45 (0x43030c00)
 # support on top of v59 without altering Adreno 740/750/X1-85 paths.
 #
 # Needs on the Mac: Xcode (macOS 27 SDK), Homebrew python (>= 3.10) meson ninja bison llvm@22, rustup nightly with rust-src.
@@ -19,11 +19,11 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 MAC_HOST="${MAC_HOST:-mac-builder}"
 FORCE="${1:-}"
 
-WORK_DIR="${X1E_NM_WORK:-x1e-native-metal}"   # relative to the Mac user's home; build-bundle-on-mac.sh expects the default
+WORK_DIR="${X1_NM_WORK:-x1-native-metal}"   # relative to the Mac user's home; build-bundle-on-mac.sh expects the default
 PATCH_FILES=(
-  "$ROOT/tools/stage4-native-metal/patches/NativeMetal-x1e-v59.patch"
-  "$ROOT/tools/stage4-native-metal/patches/mesa-85fda3b-x1e-ir3.patch"
-  "$ROOT/tools/stage4-native-metal/NativeMetal-x1e-x145.patch"
+  "$ROOT/tools/stage4-native-metal/patches/NativeMetal-x1-v59.patch"
+  "$ROOT/tools/stage4-native-metal/patches/mesa-85fda3b-x1-ir3.patch"
+  "$ROOT/tools/stage4-native-metal/NativeMetal-x1-x145.patch"
 )
 
 run_prepare() {
@@ -55,14 +55,14 @@ if [ ! -d src ]; then
     git clone -q https://github.com/UniXNU/NativeMetal.git src
   fi
   git -C src checkout -q f884d7ea60213e366d6b3da4d3427ac151b41ad2
-  git -C src apply --whitespace=nowarn "$WORK/patches/NativeMetal-x1e-v59.patch"
-  git -C src apply --whitespace=nowarn "$WORK/patches/NativeMetal-x1e-x145.patch"
+  git -C src apply --whitespace=nowarn "$WORK/patches/NativeMetal-x1-v59.patch"
+  git -C src apply --whitespace=nowarn "$WORK/patches/NativeMetal-x1-x145.patch"
 fi
 
 if [ ! -d mesa ]; then
   git clone -q --filter=blob:none https://gitlab.freedesktop.org/mesa/mesa.git mesa
   git -C mesa checkout -q 85fda3b36405bcaea8bffc64aa4f2651dc90770d
-  git -C mesa apply --whitespace=nowarn "$WORK/patches/mesa-85fda3b-x1e-ir3.patch"
+  git -C mesa apply --whitespace=nowarn "$WORK/patches/mesa-85fda3b-x1-ir3.patch"
 fi
 
 if [ ! -x venv/bin/python3 ]; then

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Copyright (c) 2026, UniXNU contributors. Copied unchanged from UniXNU-sheng package/WifiScanPolicy.h (commit 993f6bd) for X1EApple80211.cpp.
+// Copyright (c) 2026, UniXNU contributors. Copied unchanged from UniXNU-sheng package/WifiScanPolicy.h (commit 993f6bd) for X1Apple80211.cpp.
 // What WifiNet.cpp does with the networks the Wi-Fi module holds and with a scan request while a network is joined. Host-tested by
 // tests/wifi_scan_policy_host.c.
 // - The module holds the networks of its last scan, each with the time since it was last heard (nw_wifi_bss_get). The system's list

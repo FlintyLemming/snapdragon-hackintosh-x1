@@ -56,7 +56,7 @@ UInt32 SnapI2CHIDKeyboard::getProductID() { return fBus->device()->desc.product_
 UInt32 SnapI2CHIDKeyboard::getVersion() { return fBus->device()->desc.device_version; }
 /* HID country code 33, US: the A16's ANSI layout (the keyboardtype preference is keyed by it). */
 UInt32 SnapI2CHIDKeyboard::getCountryCode() { return 33; }
-#ifdef X1E_BOARD_ASUS_X1407QA
+#ifdef X1_BOARD_ASUS_X1407QA
 OSString *SnapI2CHIDKeyboard::getManufacturer() { return OSString::withCString("ASUS"); }
 #else
 OSString *SnapI2CHIDKeyboard::getManufacturer() { return OSString::withCString("Lenovo"); }
@@ -86,7 +86,7 @@ void SnapI2CHIDKeyboard::emit(void *ctx, uint32_t page, uint32_t usage, uint32_t
             static int sNativeBl = -1;
             if (sNativeBl < 0) {
                 uint32_t v = 0;
-                sNativeBl = (PE_parse_boot_argn("x1e-backlight", &v, sizeof(v)) && v) ? 1 : 0;
+                sNativeBl = (PE_parse_boot_argn("x1-backlight", &v, sizeof(v)) && v) ? 1 : 0;
             }
             static IOService *sDisp = nullptr;
             if (!sNativeBl && !sDisp) {
@@ -97,7 +97,7 @@ void SnapI2CHIDKeyboard::emit(void *ctx, uint32_t page, uint32_t usage, uint32_t
                 }
             }
             if (sDisp)
-                (void)sDisp->callPlatformFunction("X1EBrightnessStep", false,
+                (void)sDisp->callPlatformFunction("X1BrightnessStep", false,
                                                   reinterpret_cast<void *>(static_cast<intptr_t>(brDelta)),
                                                   nullptr, nullptr, nullptr);
         }

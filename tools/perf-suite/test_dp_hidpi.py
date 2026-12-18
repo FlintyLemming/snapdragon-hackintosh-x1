@@ -59,7 +59,7 @@ def validate_modes(text, rates):
 
 
 class HiDPITest(unittest.TestCase):
-    records = Path(__file__).resolve().parents[2] / "research/2026-12-13-x1e-547-display"
+    records = Path(__file__).resolve().parents[2] / "research/2026-12-13-x1-547-display"
     plist_path = records / "hidpi-overrides.plist"
     log_path = records / "hidpi-reconnect.log"
     rates = (144,)
@@ -92,8 +92,8 @@ class HiDPITest(unittest.TestCase):
             self.assertEqual(registers[0x10], 1280)
             self.assertIn(registers[0x14], range(0x20000000, 0x2c000000, 48 << 20))
             self.assertTrue(fits_slot(width * 2, height * 2, registers[0x24]))
-            self.assertIn('"X1EExternalFetch" = Yes', hardware)
-            self.assertIn('"X1EExternalLatchTimeouts" = 0', hardware)
+            self.assertIn('"X1ExternalFetch" = Yes', hardware)
+            self.assertIn('"X1ExternalLatchTimeouts" = 0', hardware)
 
     def test_reject_internal_or_partial_override(self):
         for bad_path in (None, "DisplayVendorID-610/DisplayProductID-756e6b6e"):

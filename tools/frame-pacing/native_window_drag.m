@@ -121,7 +121,7 @@ static CVReturn cvDisplayLinkCallback(CVDisplayLinkRef displayLink,
                                               styleMask:mask
                                                 backing:NSBackingStoreBuffered
                                                   defer:NO];
-    self.window.title = @"X1E Native Window Drag Benchmark";
+    self.window.title = @"X1 Native Window Drag Benchmark";
     self.window.titlebarAppearsTransparent = YES;
     self.window.releasedWhenClosed = NO;
 

@@ -71,8 +71,8 @@ def job(line):
     if name.startswith("src/nw_mhi") or name == "shim/src/mhi_hook.c" or name.startswith("src/nw_qrtr"):
         extra += ["-I", str(SRC / "out/mhi-src")]
     if name == "src/nw_wifi.c":
-        # nw_wifi_start() zeroes ath12k_debug_mask; send that store to a board-owned sink so X1EWifi can
-        # enable BOOT/QMI/PCI/HTC/MAC debug lines during bring-up (x1e-wifi-debug).
+        # nw_wifi_start() zeroes ath12k_debug_mask; send that store to a board-owned sink so X1Wifi can
+        # enable BOOT/QMI/PCI/HTC/MAC debug lines during bring-up (x1-wifi-debug).
         extra += ["-Dath12k_debug_mask=nw_board_debug_mask_sink"]
     if name.startswith("src/") and not name.startswith("src/nw_cfg80211_") and name not in ("src/nw_awdl_bridge.c", "src/nw_fils.c", "src/nw_crypto_mac80211.c"):
         extra += ["-I", str(SRC / "out/ath12k-src"), "-I", str(SRC / "out/ath12k-src/wifi7")]
@@ -134,7 +134,7 @@ def patch_reg_freq_range():
         return
     old = "\tif (supported_bands & WMI_HOST_WLAN_5GHZ_CAP && !ar->supports_6ghz) {"
     assert s.count(old) == 1, "reg 5 GHz branch mark"
-    s = s.replace(old, "\t/* W4m (X1E board build): single-pdev chips also need the 5 GHz range */\n"
+    s = s.replace(old, "\t/* W4m (X1 board build): single-pdev chips also need the 5 GHz range */\n"
                        "\tif (supported_bands & WMI_HOST_WLAN_5GHZ_CAP &&\n"
                        "\t    (!ar->supports_6ghz || ab->hw_params->single_pdev_only)) {", 1)
     if p.is_symlink():
@@ -147,7 +147,7 @@ def patch_dp_peer_id_zero():
     # ath12k_dp_peer_find_by_peerid() mistakenly rejected !peer_id as invalid, dropping all RX/TX data-plane frames.
     p = SRC / "out/ath12k-src/dp_peer.c"
     s = p.read_text()
-    if "W11 (X1E board build)" in s:
+    if "W11 (X1 board build)" in s:
         return
     old = "\tif (!peer_id || peer_id >= ATH12K_DP_PEER_ID_INVALID)\n\t\treturn NULL;"
     if old not in s and "\tif (peer_id >= ATH12K_DP_PEER_ID_INVALID)\n\t\treturn NULL;" in s:
@@ -155,7 +155,7 @@ def patch_dp_peer_id_zero():
     assert s.count(old) == 1, "dp_peer_find_by_peerid !peer_id mark"
     s = s.replace(
         old,
-        "\t/* W11 (X1E board build): peer_id 0 is valid on WCN7850 firmware */\n"
+        "\t/* W11 (X1 board build): peer_id 0 is valid on WCN7850 firmware */\n"
         "\tif (peer_id >= ATH12K_DP_PEER_ID_INVALID)\n"
         "\t\treturn NULL;",
         1,

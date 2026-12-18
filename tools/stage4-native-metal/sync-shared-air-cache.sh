@@ -10,7 +10,7 @@ SSH_KEY="${SSH_KEY:-$HOME/.ssh/id_ed25519}"
 
 ssh -n -i "$SSH_KEY" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=5 "$MAC_HOST" '
 set -euo pipefail
-cat > /tmp/x1e-sync-air.sh <<'\''EOS'\''
+cat > /tmp/x1-sync-air.sh <<'\''EOS'\''
 #!/bin/sh
 set -eu
 DST="/Library/GPUBundles/NativeAdrenoMetal.cache/air-v3"
@@ -27,9 +27,9 @@ CNT=$(find "$DST" -type f | wc -l | tr -d " ")
 SZ=$(du -sh "$DST" | awk "{print \$1}")
 echo "C4 shared AIR cache synced: before=$BEFORE files=$CNT size=$SZ"
 EOS
-chmod +x /tmp/x1e-sync-air.sh
-if ! sudo -n sh /tmp/x1e-sync-air.sh 2>/dev/null; then
-  echo "sync-shared-air-cache: needs passwordless sudo on the target (or run /tmp/x1e-sync-air.sh manually)" >&2; exit 1
+chmod +x /tmp/x1-sync-air.sh
+if ! sudo -n sh /tmp/x1-sync-air.sh 2>/dev/null; then
+  echo "sync-shared-air-cache: needs passwordless sudo on the target (or run /tmp/x1-sync-air.sh manually)" >&2; exit 1
 fi
-rm -f /tmp/x1e-sync-air.sh
+rm -f /tmp/x1-sync-air.sh
 '

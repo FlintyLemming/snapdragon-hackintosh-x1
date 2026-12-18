@@ -89,12 +89,12 @@ void SnapI2CHIDBus::publish()
             }
         }
     }
-    /* x1e-touch-native=1 (2026-12-08): publish the touch screen as its own raw IOHIDDevice (the Goodix descriptor: 10 finger
+    /* x1-touch-native=1 (2026-12-08): publish the touch screen as its own raw IOHIDDevice (the Goodix descriptor: 10 finger
      * collections + contact count) so Apple's HID event driver makes digitizer events, and mark it as the built-in display's
      * touch screen for WindowServer / BackBoardHIDTouchEventProcessor (DisplayIntegrated, DeviceUsagePairs 0x0D/0x04, displayUUID).
      * Default 0 keeps SnapI2CHIDTouchscreen (one contact, absolute pointer). */
     uint32_t touchNative = 0;
-    (void)PE_parse_boot_argn("x1e-touch-native", &touchNative, sizeof(touchNative));
+    (void)PE_parse_boot_argn("x1-touch-native", &touchNative, sizeof(touchNative));
     bool touchRaw = false;
     if (isTouchscreen && touchNative) {
         touchRaw = true;
@@ -155,14 +155,14 @@ void SnapI2CHIDBus::publish()
             snprintf(uuid, sizeof(uuid), "44726F69-6456-4D00-0000-%012x", (2944u << 16) | 1840u);
             uuidSrc = "panel-size fallback";
         }
-        /* x1e-touch-native=2 (4.82): re-packed reports with In Range / Touch Valid / Untouch (touch-native.h, after
+        /* x1-touch-native=2 (4.82): re-packed reports with In Range / Touch Valid / Untouch (touch-native.h, after
          * UniXNU-xiaomipad8pro's PianoTouch); =1 passes the Goodix descriptor and reports through unchanged (4.81). */
         const bool synth = touchNative >= 2 && hid->enableTouchSynth();
         hid->setProperty("DisplayIntegrated", kOSBooleanTrue);
         hid->setProperty("DigitizerCollectionDispatch", kOSBooleanTrue);
         if (uuid[0])
             hid->setProperty("displayUUID", uuid);
-        IOLog(LOG_PREFIX "addr 0x%02x: touch screen as raw HID device (x1e-touch-native=%u, %s), displayUUID=%s (%s)\n",
+        IOLog(LOG_PREFIX "addr 0x%02x: touch screen as raw HID device (x1-touch-native=%u, %s), displayUUID=%s (%s)\n",
               fCfg.address, touchNative, synth ? "re-packed slots" : "Goodix pass-through", uuid, uuidSrc);
         /* 4.83: WindowServer's handle_digitizer_added reads displayUUID from the *event service* (4.82 on the target: "digitizer
          * service has no usable displayUUID property; treating as no digitizer added", and the AppleUserHIDEventService above the
@@ -261,13 +261,13 @@ IOReturn SnapI2CHIDBus::gatedStop(OSObject *owner, void *, void *, void *, void 
     self->fKeyboard = nullptr;
     self->fPointer = nullptr;
     self->fTouchscreen = nullptr;
-#if X1E_TRACKPAD_TEST
+#if X1_TRACKPAD_TEST
     self->cancelTrackpadTest();
 #endif
     self->fMTSchedule.nextCheckUs = ~0ull;
     self->fIrqActive = false;
     if (self->fIrqSlot >= 0) {
-        X1EHidIrqManager::instance().unregisterPin(self->fIrqSlot);
+        X1HidIrqManager::instance().unregisterPin(self->fIrqSlot);
         self->fIrqSlot = -1;
     }
     i2c_hid_stop(self->fDev);

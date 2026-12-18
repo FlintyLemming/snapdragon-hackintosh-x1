@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Copyright (c) 2026, UniXNU contributors. Synced from UniXNU-sheng/package/WifiScan.h for X1EApple80211 / X1EWifiAwdl.
+// Copyright (c) 2026, UniXNU contributors. Synced from UniXNU-sheng/package/WifiScan.h for X1Apple80211 / X1WifiAwdl.
 // The Apple80211 scan surface of WifiNet.cpp, as IO80211 26C5035r uses it. Host-tested by tests/wifi_scan_host.c.
 // - The card capabilities (request 12): a bitmap, bit n in byte n / 8. Apple80211Scan keeps it at its context + 0x58 and tests two bits
 //   before a scan: 22 (byte 2 bit 6), without which a scan that names networks fails at once with -3903 and never reaches the driver,

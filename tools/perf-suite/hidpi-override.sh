@@ -32,13 +32,13 @@ for arg in "$@"; do
 done
 ACTION="${ACTION:---status}"
 TARGET="${TARGET:-user@yoga.local}"
-KEY="${X1E_LAB_KEY:-$HOME/.ssh/id_ed25519}"
+KEY="${X1_LAB_KEY:-$HOME/.ssh/id_ed25519}"
 SSH=(ssh -i "$KEY" -o IdentitiesOnly=yes -o ConnectTimeout=5)
 
 OVERRIDE_DIR="/Library/Displays/Contents/Resources/Overrides/DisplayVendorID-610"
 OVERRIDE_FILE_A068="$OVERRIDE_DIR/DisplayProductID-a068"
 OVERRIDE_FILE_UNKN="$OVERRIDE_DIR/DisplayProductID-756e6b6e"
-BACKUP_DIR="/Library/Displays/Contents/Resources/Overrides/.x1e-hidpi-backup"
+BACKUP_DIR="/Library/Displays/Contents/Resources/Overrides/.x1-hidpi-backup"
 
 gen_plist() {
 local prod_id="${1:-0x756e6b6e}"
@@ -105,14 +105,14 @@ PY
 
 case "$ACTION" in
   --install)
-    TMP_UNKN="/tmp/x1e-DisplayProductID-756e6b6e.plist"
-    TMP_A068="/tmp/x1e-DisplayProductID-a068.plist"
+    TMP_UNKN="/tmp/x1-DisplayProductID-756e6b6e.plist"
+    TMP_A068="/tmp/x1-DisplayProductID-a068.plist"
     gen_plist 0x756e6b6e "$PROFILE" > "$TMP_UNKN"
     gen_plist 0xa068     "$PROFILE" > "$TMP_A068"
-    scp -q -i "$KEY" -o IdentitiesOnly=yes -o StrictHostKeyChecking=no "$TMP_UNKN" "$TARGET:/tmp/x1e-DisplayProductID-756e6b6e.plist"
-    scp -q -i "$KEY" -o IdentitiesOnly=yes -o StrictHostKeyChecking=no "$TMP_A068" "$TARGET:/tmp/x1e-DisplayProductID-a068.plist"
+    scp -q -i "$KEY" -o IdentitiesOnly=yes -o StrictHostKeyChecking=no "$TMP_UNKN" "$TARGET:/tmp/x1-DisplayProductID-756e6b6e.plist"
+    scp -q -i "$KEY" -o IdentitiesOnly=yes -o StrictHostKeyChecking=no "$TMP_A068" "$TARGET:/tmp/x1-DisplayProductID-a068.plist"
     rm -f "$TMP_UNKN" "$TMP_A068"
-    "${SSH[@]}" "$TARGET" "sudo -n bash -c 'set -eu; mkdir -p \"$OVERRIDE_DIR\" \"$BACKUP_DIR\"; for id in 756e6b6e a068; do for ext in \"\" \".plist\"; do f=\"$OVERRIDE_DIR/DisplayProductID-\${id}\${ext}\"; if [ -f \"\$f\" ] && [ ! -f \"$BACKUP_DIR/DisplayProductID-\${id}\${ext}.orig\" ]; then cp -p \"\$f\" \"$BACKUP_DIR/DisplayProductID-\${id}\${ext}.orig\"; fi; cp \"/tmp/x1e-DisplayProductID-\$id.plist\" \"\$f\"; chown root:wheel \"\$f\"; chmod 644 \"\$f\"; plutil -lint \"\$f\"; done; rm -f \"/tmp/x1e-DisplayProductID-\$id.plist\"; done; echo \"HIDPI_OVERRIDE_INSTALLED ($PROFILE): 756e6b6e + a068 (both plain and .plist)\"'"
+    "${SSH[@]}" "$TARGET" "sudo -n bash -c 'set -eu; mkdir -p \"$OVERRIDE_DIR\" \"$BACKUP_DIR\"; for id in 756e6b6e a068; do for ext in \"\" \".plist\"; do f=\"$OVERRIDE_DIR/DisplayProductID-\${id}\${ext}\"; if [ -f \"\$f\" ] && [ ! -f \"$BACKUP_DIR/DisplayProductID-\${id}\${ext}.orig\" ]; then cp -p \"\$f\" \"$BACKUP_DIR/DisplayProductID-\${id}\${ext}.orig\"; fi; cp \"/tmp/x1-DisplayProductID-\$id.plist\" \"\$f\"; chown root:wheel \"\$f\"; chmod 644 \"\$f\"; plutil -lint \"\$f\"; done; rm -f \"/tmp/x1-DisplayProductID-\$id.plist\"; done; echo \"HIDPI_OVERRIDE_INSTALLED ($PROFILE): 756e6b6e + a068 (both plain and .plist)\"'"
     ;;
   --rollback)
     "${SSH[@]}" "$TARGET" "sudo -n bash -c 'set -eu; for id in 756e6b6e a068; do for ext in \"\" \".plist\"; do f=\"$OVERRIDE_DIR/DisplayProductID-\${id}\${ext}\"; if [ -f \"$BACKUP_DIR/DisplayProductID-\${id}\${ext}.orig\" ]; then cp -p \"$BACKUP_DIR/DisplayProductID-\${id}\${ext}.orig\" \"\$f\"; chown root:wheel \"\$f\"; chmod 644 \"\$f\"; else rm -f \"\$f\"; fi; done; done; echo HIDPI_OVERRIDE_ROLLED_BACK'"

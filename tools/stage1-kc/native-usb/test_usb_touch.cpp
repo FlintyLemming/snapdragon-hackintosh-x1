@@ -1,4 +1,4 @@
-#include "X1EUsbTouch.h"
+#include "X1UsbTouch.h"
 #include "../native-input/hid-rdesc.h"
 #include <cassert>
 #include <cstdio>
@@ -7,8 +7,8 @@
 #include <string>
 #include <vector>
 
-namespace usb = x1eusbTouch;
-namespace touch = x1etouch;
+namespace usb = x1usbTouch;
+namespace touch = x1touch;
 
 static void testSourceDescriptor(const char *path)
 {

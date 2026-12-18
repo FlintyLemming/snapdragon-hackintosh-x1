@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /*
- * test_ane_coreml_e2e.mm: End-to-end verification of X1EAneBridge via CoreML MLModel
+ * test_ane_coreml_e2e.mm: End-to-end verification of X1AneBridge via CoreML MLModel
  * (MLModel.availableComputeDevices, CPUOnly vs CPUAndGPU vs All) AND direct
  * _ANEClient verification + 6-process concurrent stress + 5-model A0 baseline bench.
  */
@@ -32,7 +32,7 @@ static void read_cdsp_counters(long long *inv_ok, long long *inv_err) {
     *inv_err = -1;
     char buf[512] = {0};
     size_t sz = sizeof(buf) - 1;
-    if (sysctlbyname("debug.x1e_cdsp_stats", buf, &sz, nullptr, 0) == 0) {
+    if (sysctlbyname("debug.x1_cdsp_stats", buf, &sz, nullptr, 0) == 0) {
         const char *p = strstr(buf, "invOk=");
         if (p) *inv_ok = atoll(p + 6);
         const char *q = strstr(buf, "invErr=");
@@ -43,12 +43,12 @@ static void read_cdsp_counters(long long *inv_ok, long long *inv_err) {
 static void print_sys_line(const char *tag) {
     char buf[512] = {0};
     size_t sz = sizeof(buf) - 1;
-    if (sysctlbyname("debug.x1e_cdsp_stats", buf, &sz, nullptr, 0) == 0) {
+    if (sysctlbyname("debug.x1_cdsp_stats", buf, &sz, nullptr, 0) == 0) {
         printf("%s stats: %s\n", tag, buf);
     }
     sz = sizeof(buf) - 1;
     memset(buf, 0, sizeof(buf));
-    if (sysctlbyname("hw.x1e_tsens", buf, &sz, nullptr, 0) == 0) {
+    if (sysctlbyname("hw.x1_tsens", buf, &sz, nullptr, 0) == 0) {
         printf("%s tsens: %s\n", tag, buf);
     }
 }
@@ -353,7 +353,7 @@ int main(int argc, char **argv) {
             return run_aneclient_worker([NSString stringWithUTF8String:argv[2]], atoi(argv[3]));
         }
         bool bench_mode = false;
-        NSString *dir = @"/tmp/x1e_coreml_models";
+        NSString *dir = @"/tmp/x1_coreml_models";
         for (int i = 1; i < argc; ++i) {
             if (strcmp(argv[i], "--bench") == 0) {
                 bench_mode = true;

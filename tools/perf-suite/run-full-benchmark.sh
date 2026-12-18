@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# End-to-end reproducible performance & smoothness benchmark suite for X1E macOS
+# End-to-end reproducible performance & smoothness benchmark suite for X1 macOS
 # Covers:
 #   1. System / GPU / Display / DCVS / LLCC / Watchdog telemetry snapshot
 #   2. Custom Metal & OpenCL microbenchmark (BW, ALU, Dispatch, Submit, SGEMM, 3K 6-pass Blur)
 #   3. HiDPI display modes enumeration (including refresh rates & active backing resolution)
-#   4. Safari Start Page translucent backdrop 15s window drag smoothness + X1EFrameTrace + WindowServer sample
+#   4. Safari Start Page translucent backdrop 15s window drag smoothness + X1FrameTrace + WindowServer sample
 #   5. Optional Geekbench 7 Metal & OpenCL full runs (--with-gb7)
 #
 # Usage:
@@ -23,7 +23,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-KEY="${X1E_LAB_KEY:-$HOME/.ssh/id_ed25519}"
+KEY="${X1_LAB_KEY:-$HOME/.ssh/id_ed25519}"
 SSH=(ssh -i "$KEY" -o IdentitiesOnly=yes -o ConnectTimeout=5)
 mkdir -p "$OUT"
 
@@ -33,35 +33,35 @@ echo "==> [1/4] Collecting system, GPU, LLCC, and display telemetry -> $OUT/sysi
   uname -a
   sysctl -n kern.bootargs
   echo "=== Sysctl Knobs ==="
-  for k in debug.x1e_boot_wdog debug.x1e_gpu_opp_lock debug.x1e_gpu_dcvs_swap_opp \
-           debug.x1e_gpu_2m_pages debug.x1e_gpu_llcc debug.x1e_ddr_bw_floor debug.x1e_gpu_slumber; do
+  for k in debug.x1_boot_wdog debug.x1_gpu_opp_lock debug.x1_gpu_dcvs_swap_opp \
+           debug.x1_gpu_2m_pages debug.x1_gpu_llcc debug.x1_ddr_bw_floor debug.x1_gpu_slumber; do
     printf "  %-30s = %s\n" "$k" "$(sysctl -n "$k" 2>/dev/null || echo N/A)"
   done
   echo "=== NativeAdrenoGpuPublished ==="
-  ioreg -lw0 -r -c NativeAdrenoGpuPublished 2>/dev/null | grep -E "X1EGpu|X1EScanout" | sed "s/^/  /" || true
+  ioreg -lw0 -r -c NativeAdrenoGpuPublished 2>/dev/null | grep -E "X1Gpu|X1Scanout" | sed "s/^/  /" || true
   echo "=== XnuDisplay ==="
-  ioreg -lw0 -r -c XnuDisplay 2>/dev/null | grep -E "X1EDpu|IOMFBScaling|DisplayAttributes" | head -n 40 | sed "s/^/  /" || true
+  ioreg -lw0 -r -c XnuDisplay 2>/dev/null | grep -E "X1Dpu|IOMFBScaling|DisplayAttributes" | head -n 40 | sed "s/^/  /" || true
   echo "=== HiDPI Modes (/tmp/list_modes) ==="
   if [ -x /tmp/list_modes ]; then /tmp/list_modes; fi
 ' > "$OUT/sysinfo.txt" 2>&1
 
 echo "==> [2/4] Running GPU microbenchmark (DCVS + OPP=11 locked)..."
 "${SSH[@]}" "$TARGET" '/tmp/gpu_microbench' > "$OUT/microbench-dcvs.txt" 2>&1
-"${SSH[@]}" "$TARGET" 'sudo -n sysctl -w debug.x1e_gpu_opp_lock=11 >/dev/null 2>&1; /tmp/gpu_microbench; sudo -n sysctl -w debug.x1e_gpu_opp_lock=0 >/dev/null 2>&1' > "$OUT/microbench-opp11.txt" 2>&1
+"${SSH[@]}" "$TARGET" 'sudo -n sysctl -w debug.x1_gpu_opp_lock=11 >/dev/null 2>&1; /tmp/gpu_microbench; sudo -n sysctl -w debug.x1_gpu_opp_lock=0 >/dev/null 2>&1' > "$OUT/microbench-opp11.txt" 2>&1
 grep -E "METAL_DEVICE|OPENCL_GPU|BENCH_" "$OUT/microbench-opp11.txt"
 
 echo "==> [3/4] Running 15s Safari Start Page backdrop window drag smoothness test..."
 "${SSH[@]}" "$TARGET" '
   open -a Safari >/dev/null 2>&1 || true
   sleep 2
-  sudo -n sysctl -w debug.x1e_ftrace_enable=1 >/dev/null 2>&1 || true
+  sudo -n sysctl -w debug.x1_ftrace_enable=1 >/dev/null 2>&1 || true
   if [ -x /tmp/auto_safari_drag ]; then
     /tmp/auto_safari_drag --seconds 15
   else
     echo "WARN: /tmp/auto_safari_drag not present"
   fi
-  sudo -n sysctl -w debug.x1e_ftrace_publish=2 >/dev/null 2>&1 || true
-  sudo -n sysctl -w debug.x1e_ftrace_enable=0 >/dev/null 2>&1 || true
+  sudo -n sysctl -w debug.x1_ftrace_publish=2 >/dev/null 2>&1 || true
+  sudo -n sysctl -w debug.x1_ftrace_enable=0 >/dev/null 2>&1 || true
 ' > "$OUT/safari-drag.txt" 2>&1
 tail -n 20 "$OUT/safari-drag.txt"
 

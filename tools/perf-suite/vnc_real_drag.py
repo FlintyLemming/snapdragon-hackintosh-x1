@@ -49,7 +49,7 @@ def main():
     ap.add_argument("--ssh-key", default=os.path.expanduser("~/.ssh/id_ed25519"))
     ap.add_argument("--vnc-port", type=int, default=15901)
     ap.add_argument("--vnc-user", default="xnu")
-    ap.add_argument("--vnc-pass", default=os.environ.get("X1E_VNC_PASS", ""))
+    ap.add_argument("--vnc-pass", default=os.environ.get("X1_VNC_PASS", ""))
     ap.add_argument("--duration", type=float, default=4.5)
     ap.add_argument("--hz", type=float, default=120.0)
     ap.add_argument("--radius", type=float, default=130.0)

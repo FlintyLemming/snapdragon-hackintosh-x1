@@ -56,7 +56,7 @@ def verify_loaded(kc, versions, path):
         if member not in kc.entries or loaded_uuid.lower() != member_uuid(kc, member):
             fail(f"{name}: loaded UUID {loaded_uuid} differs from KC")
     required = {"com.apple.kpi.bsd", "com.apple.kpi.mach", "com.apple.kpi.iokit",
-                "com.apple.filesystems.apfs", "com.apple.iokit.IOSurface", "com.x1e.driver.GopDisplay"}
+                "com.apple.filesystems.apfs", "com.apple.iokit.IOSurface", "com.x1.driver.GopDisplay"}
     if required - seen:
         fail(f"Missing loaded members: {sorted(required - seen)}")
     kpis = sum(name.startswith("com.apple.kpi.") for name in seen)
@@ -78,8 +78,8 @@ def verify_kernel(kc, control):
                     for name in ("_version_major", "_version_minor", "_version_revision"))
     if release != "27.3.0" or version != (27, 3, 0) or not banner.startswith("Darwin Kernel Version 27.3.0:"):
         fail(f"Darwin release mismatch: {release}, {version}, {banner}")
-    if "xnu-12377.121.6-X1E-compat-26C60/" not in banner:
-        fail("Missing X1E source version in kernel banner")
+    if "xnu-12377.121.6-X1-compat-26C60/" not in banner:
+        fail("Missing X1 source version in kernel banner")
     print(f"[OK] osrelease={release}, version={version}, {banner}")
     print(f"[OK] kern.uuid={member_uuid(kc, 'com.apple.kernel')}")
 
@@ -94,7 +94,7 @@ def verify_kernel(kc, control):
             fail(f"{name}: expected {expected}, got {versions.get(name)}")
     print(f"[OK] KPI={expected}, APFS={versions['com.apple.filesystems.apfs']}, IOSurface={versions['com.apple.iokit.IOSurface']}")
 
-    # DVM 布局预检只覆盖其通用保留清单。逐一复查最终 X1E 成员，排除共享的 LINKEDIT。
+    # DVM 布局预检只覆盖其通用保留清单。逐一复查最终 X1 成员，排除共享的 LINKEDIT。
     spans = sorted((s["va"], s["va"] + s["size"], name, s["name"])
                    for name in kc.entries for s in kc.macho(name)["segments"]
                    if s["size"] and s["name"] != "__LINKEDIT")

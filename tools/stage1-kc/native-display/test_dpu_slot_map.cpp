@@ -1,11 +1,11 @@
-#include "X1EDpuSlotMap.h"
+#include "X1DpuSlotMap.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
 
 int main()
 {
-    using x1e_display::buildSlotMap;
+    using x1_display::buildSlotMap;
     constexpr uint64_t page = 4096;
     constexpr uint64_t flags = 0x443;
     uint64_t staged[4] = {};

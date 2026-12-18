@@ -19,11 +19,11 @@
 // In Range for the range bit; BackBoard keeps the path index (the Contact Identifier) in a 30-bit mask.
 //
 // Header-only, integer only, no allocation: tests/test_touch_native.cpp runs it on the host.
-#ifndef X1E_TOUCH_NATIVE_H
-#define X1E_TOUCH_NATIVE_H
+#ifndef X1_TOUCH_NATIVE_H
+#define X1_TOUCH_NATIVE_H
 #include <stdint.h>
 
-namespace x1etouch {
+namespace x1touch {
 
 // --- The Goodix input report (report ID 1, 64 bytes; research/2026-12-08-touch-m5pro/goodix-27c6-0123-report-descriptor.hex).
 constexpr uint8_t kGoodixReportId = 1;
@@ -244,5 +244,5 @@ inline bool update(Router &router, const uint8_t *input, uint32_t length, Out &o
   return updateSlots(router, input + 1, kGoodixFingers, kGoodixAxes, output);
 }
 
-}  // namespace x1etouch
+}  // namespace x1touch
 #endif

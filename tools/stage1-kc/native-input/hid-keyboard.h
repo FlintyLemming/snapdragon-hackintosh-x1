@@ -21,7 +21,7 @@
 #include "hid-rdesc.h"
 
 #ifndef SNAP_I2C_HID_FNKEYS
-#ifdef X1E_BOARD_ASUS_X1407QA
+#ifdef X1_BOARD_ASUS_X1407QA
 #define SNAP_I2C_HID_FNKEYS 1
 #else
 #define SNAP_I2C_HID_FNKEYS 0

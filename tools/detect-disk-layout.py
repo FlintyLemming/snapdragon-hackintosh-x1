@@ -9,7 +9,7 @@ Read-only: opens the device with O_RDONLY and never writes.
 It finds the Apple APFS (7C3457EF-...) and iSC (69646961-...) partitions you created, the free "safe gap"
 that holds them (between the neighbouring non-Apple partitions), the kernel-log ring (last 1 MiB of iSC)
 and the APFS container UUID (nx_uuid of the container superblock).
-X1E_ROOT_UUID / X1E_BOOT_UUID are APFS *volume* UUIDs: read them with `diskutil apfs list`, see the guide.
+X1_ROOT_UUID / X1_BOOT_UUID are APFS *volume* UUIDs: read them with `diskutil apfs list`, see the guide.
 """
 import argparse
 import struct
@@ -75,10 +75,10 @@ def main() -> int:
         container = str(uuid.UUID(bytes=nx[72:88])).upper() if nx[32:36] == b"NXSB" else ""
 
     values = {
-        "X1E_NVME_SAFE_FIRST": str(safe_first),
-        "X1E_NVME_SAFE_LAST": str(safe_last),
-        "X1E_NVME_LOG_RING_LBA": str(log_lba),
-        "X1E_APFS_CONTAINER_UUID": container,
+        "X1_NVME_SAFE_FIRST": str(safe_first),
+        "X1_NVME_SAFE_LAST": str(safe_last),
+        "X1_NVME_LOG_RING_LBA": str(log_lba),
+        "X1_APFS_CONTAINER_UUID": container,
     }
     print()
     for k, v in values.items():

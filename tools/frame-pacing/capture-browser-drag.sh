@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# Capture a synchronized 90 Hz real-browser-window-drag profile from the X1E macOS target:
-#   - Pre/post gpu-counters.sh (X1EHidIrq, X1ESurfFence, X1EGpuPreempt, X1EDpuFlips, X1EScanoutSync)
-#   - Zero-interference X1EFrameTrace v2 (collect-macos.sh, interval=0) + report.py --hz 90
+# Capture a synchronized 90 Hz real-browser-window-drag profile from the X1 macOS target:
+#   - Pre/post gpu-counters.sh (X1HidIrq, X1SurfFence, X1GpuPreempt, X1DpuFlips, X1ScanoutSync)
+#   - Zero-interference X1FrameTrace v2 (collect-macos.sh, interval=0) + report.py --hz 90
 #   - 5-second WindowServer `sample` (1 ms) + top CPU processes (WindowServer / Safari / Chrome)
 #   - Automatic ws_main_thread breakdown + vsync_callback mutex-wait + top-15 pure CPU leaves
 #
@@ -96,15 +96,15 @@ DUR="${2:-15}"
 HZ="${3:-90}"
 MAC_HOST="${MAC_HOST:-user@yoga.local}"
 SSH_KEY="${SSH_KEY:-$HOME/.ssh/id_ed25519}"
-OUT_DIR="${X1E_DRAG_OUT_DIR:-$ROOT/build/frame-pacing/$RUN_NAME}"
+OUT_DIR="${X1_DRAG_OUT_DIR:-$ROOT/build/frame-pacing/$RUN_NAME}"
 mkdir -p "$OUT_DIR"
 
 SSH_OPTS=(-n -i "$SSH_KEY" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=5)
 
 echo "==> [1/5] Pre-drag counters snapshot -> $OUT_DIR/counters-before.txt"
-X1E_MACOS_HOST="$MAC_HOST" bash "$ROOT/tools/lab/gpu-counters.sh" "$OUT_DIR/counters-before.txt"
+X1_MACOS_HOST="$MAC_HOST" bash "$ROOT/tools/lab/gpu-counters.sh" "$OUT_DIR/counters-before.txt"
 
-echo "==> [2/5] Capturing ${DUR}s zero-interference X1EFrameTrace + 5s WindowServer sample..."
+echo "==> [2/5] Capturing ${DUR}s zero-interference X1FrameTrace + 5s WindowServer sample..."
 echo "    >>> START DRAGGING THE BROWSER WINDOW CONTINUOUSLY NOW! <<<"
 
 (
@@ -126,17 +126,17 @@ SAMPLE_PID=$!
 PS_PID=$!
 
 FTRACE_OK=1
-if ! X1E_MACOS_HOST="$MAC_HOST" X1E_COLLECT_INTERVAL="${X1E_COLLECT_INTERVAL:-3}" \
+if ! X1_MACOS_HOST="$MAC_HOST" X1_COLLECT_INTERVAL="${X1_COLLECT_INTERVAL:-3}" \
   bash "$ROOT/tools/frame-pacing/collect-macos.sh" "$DUR" "$OUT_DIR/ktrace.plists"; then
   FTRACE_OK=0
-  echo "[capture-browser-drag] NOTE: X1EFrameTrace unavailable (x1e-ftrace=0); skipping ktrace report." >&2
+  echo "[capture-browser-drag] NOTE: X1FrameTrace unavailable (x1-ftrace=0); skipping ktrace report." >&2
 fi
 
 wait "$SAMPLE_PID" || true
 wait "$PS_PID" || true
 
 echo "==> [3/5] Post-drag counters snapshot -> $OUT_DIR/counters-after.txt"
-X1E_MACOS_HOST="$MAC_HOST" bash "$ROOT/tools/lab/gpu-counters.sh" "$OUT_DIR/counters-after.txt"
+X1_MACOS_HOST="$MAC_HOST" bash "$ROOT/tools/lab/gpu-counters.sh" "$OUT_DIR/counters-after.txt"
 
 if [ "$FTRACE_OK" = "1" ] && [ -s "$OUT_DIR/ktrace.plists" ]; then
   echo "==> [4/5] Generating frame-pacing report (--hz $HZ)..."
