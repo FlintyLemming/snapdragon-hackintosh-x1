@@ -144,6 +144,19 @@ constexpr uint32_t kChanDfs      = 0x0100u;
 constexpr uint32_t kChanWidth80  = 0x0400u;
 constexpr uint32_t kChanWidth160 = 0x0800u;
 constexpr uint32_t kChanBand6Ghz = 0x2000u;
+// CHANNELS_INFO (get 207): IO80211's 0x2720-byte record on macOS 27.3. The parser reads the u16 count at 0x0c and then
+// indexes the per-channel byte arrays at unit stride (CHANNELS_INFO was a 10016-byte out-of-line request; airportd asks
+// for "current ChannelInfoList" after every scan, and without an answer it logs -3903 each time). Layout as reverse
+// engineered in refs/lenzhang_UniXNU-xiaomipad8pro/package/PianoWifi/WifiApple80211.h (fillChannelsInfo).
+constexpr uint32_t kChannelsInfoBytes      = 0x2720u;
+constexpr uint32_t kChannelsInfoCountAt    = 0x0cu;
+constexpr uint32_t kChannelsInfoChannelAt  = 0x32eu;
+constexpr uint32_t kChannelsInfoIndoorAt   = 0x4beu;
+constexpr uint32_t kChannelsInfoDfsAt      = 0x64eu;
+constexpr uint32_t kChannelsInfoPassiveAt  = 0x7deu;
+constexpr uint32_t kChannelsInfo40At       = 0x96eu;
+constexpr uint32_t kChannelsInfo80At       = 0xafeu;
+constexpr uint32_t kChannelsInfoBitmapAt   = 0x12d0u;
 bool gAssocModern;
 bool gJoinPending;
 bool gDriverAvailablePosted;
@@ -568,6 +581,44 @@ void build_channel_list(channels_list &out, const nw_wifi_channel *src, int coun
     out.count = n;
 }
 
+// The 27.3 CHANNELS_INFO reply: u16 count at 0x0c, then the per-channel arrays (all unit stride). Reserved bytes stay
+// zero: the parser reads only the prefix the count selects. Same channel set/flags as the supported-channel list.
+void build_channels_info(uint8_t *out, const nw_wifi_channel *src, int count)
+{
+    memset(out, 0, kChannelsInfoBytes);
+    unsigned n = 0;
+    if (src && count > 0) {
+        for (int i = 0; i < count && n < 400; ++i) {
+            const nw_wifi_channel &ch = src[i];
+            if (!ch.freq_mhz || (ch.flags & (NW_CHAN_DISABLED | NW_CHAN_NO_20MHZ)))
+                continue;
+            const bool dfs = (ch.flags & NW_CHAN_RADAR) != 0;
+            const bool passive = (ch.flags & NW_CHAN_NO_IR) != 0;
+            channel c{};
+            uint32_t extra = 0;
+            if (dfs)
+                extra |= kChanDfs;
+            else if (!passive)
+                extra |= kChanActive;
+            fill_channel(c, ch.freq_mhz, kChanWidth20, extra);
+            out[kChannelsInfoChannelAt + n] = static_cast<uint8_t>(c.channel);
+            out[kChannelsInfoIndoorAt + n] = (ch.flags & NW_CHAN_INDOOR) ? 1 : 0;
+            out[kChannelsInfoDfsAt + n] = dfs ? 1 : 0;
+            out[kChannelsInfoPassiveAt + n] = passive ? 1 : 0;
+            const bool bw40 = !((ch.flags & NW_CHAN_NO_HT40P) && (ch.flags & NW_CHAN_NO_HT40M));
+            const bool bw80 = bw40 && !(ch.flags & NW_CHAN_NO_80MHZ);
+            out[kChannelsInfo40At + n] = bw40 ? 1 : 0;
+            out[kChannelsInfo80At + n] = bw80 ? 1 : 0;
+            const uint32_t bitmap = c.flags;
+            for (unsigned b = 0; b < 4; ++b)
+                out[kChannelsInfoBitmapAt + n * 4u + b] = static_cast<uint8_t>(bitmap >> (8u * b));
+            ++n;
+        }
+    }
+    out[kChannelsInfoCountAt] = static_cast<uint8_t>(n & 0xffu);
+    out[kChannelsInfoCountAt + 1] = static_cast<uint8_t>((n >> 8) & 0xffu);
+}
+
 void fill_result(scan_result &r, const nw_bss_info &b, uint32_t requestBytes,
                  const nw_wifi_channel *chans = nullptr, int chan_count = 0)
 {
@@ -896,7 +947,7 @@ int apple80211(bool set, apple80211req &rq)
     visible_status(st);
     const int type = rq.req_type;
     struct OutBuf {
-        union { uint8_t raw[5120]; channels_list chans; scan_result res; };   // the largest answer is 4824 bytes
+        union { uint8_t raw[kChannelsInfoBytes]; channels_list chans; scan_result res; };   // the largest answer is CHANNELS_INFO (10016 B)
         nw_wifi_channel hw_chans[NW_WIFI_CHANNELS_MAX];
     };
     OutBuf *outp = static_cast<OutBuf *>(IOMallocData(sizeof(OutBuf)));
@@ -1071,6 +1122,17 @@ int apple80211(bool set, apple80211req &rq)
                 hw_all ? "hw" : "reg", cc[0] ? cc : "00", out.chans.count, n2g, n5g, ndfs, n6g);
         }
         return copy_out(rq, &out.chans, sizeof out.chans);
+    }
+    case kChannelsInfo: {
+        char cc[3] = {};
+        const int cnt = nw_wifi_channels_get(out.hw_chans, NW_WIFI_CHANNELS_MAX, cc);
+        build_channels_info(out.raw, out.hw_chans, cnt);
+        static unsigned said;
+        if (said++ < 4) {
+            const unsigned n = out.raw[kChannelsInfoCountAt] | (out.raw[kChannelsInfoCountAt + 1] << 8);
+            log("a80211: channels info (cc=%s): %u channels\n", cc[0] ? cc : "00", n);
+        }
+        return copy_out(rq, out.raw, kChannelsInfoBytes);
     }
     case kScanResult: {
         nw_bss_info b;
