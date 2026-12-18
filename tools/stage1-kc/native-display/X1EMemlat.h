@@ -55,7 +55,17 @@ static constexpr uint32_t kHwLlcc                   = 1u;
 static constexpr uint32_t kHwDdrQosCompute          = 2u;
 static constexpr uint32_t kHwInvalid                = 0xffu;
 
-static constexpr uint32_t kAllCpuMask               = 0xfffu; // 12 Oryon cores
+#ifdef X1E_BOARD_ASUS_X1407QA
+static constexpr uint32_t kAllCpuMask               = 0x0ffu; // 8 Oryon cores (Purwa 2-cluster)
+static constexpr uint32_t kDdrMonCount              = 3u;
+static constexpr uint32_t kLlccMonCount             = 2u;
+static constexpr uint32_t kDdrQosMonCount           = 2u;
+#else
+static constexpr uint32_t kAllCpuMask               = 0xfffu; // 12 Oryon cores (Hamoa 3-cluster)
+static constexpr uint32_t kDdrMonCount              = 4u;
+static constexpr uint32_t kLlccMonCount             = 3u;
+static constexpr uint32_t kDdrQosMonCount           = 3u;
+#endif
 static constexpr uint32_t kMaxMapRows               = 10u;
 static constexpr uint32_t kSampleMsDefault          = 4u;
 static constexpr uint32_t kLegacyFreqMethodHamoa    = 1u;
@@ -86,29 +96,49 @@ struct GroupSpec {
 
 static constexpr uint32_t kHamoaCommonEv[5] = { 0x2u, 0x0u, 0x1u, 0xffu, 0x3u };
 
-static constexpr MonitorSpec kHamoaDdrMonitors[4] = {
+#ifdef X1E_BOARD_ASUS_X1407QA
+// ASUS Vivobook 14 X1407QA (qcom,x1p42100 Purwa): 8 Oryon cores across 2 clusters
+// (0x00f = CPUs 0..3, 0x0f0 = CPUs 4..7), max measured CPU OPP 2956.8 MHz (2957 MHz).
+static constexpr MonitorSpec kHamoaDdrMonitors[kDdrMonCount] = {
+    { "mon_0", 0x00fu, 20000000u, 1u, 6u, { {999, 547}, {1440, 768}, {1671, 1555}, {2189, 2092}, {2611, 3187}, {2957, 4224} } },
+    { "mon_1", 0x0f0u, 20000000u, 1u, 6u, { {999, 547}, {1440, 768}, {1671, 1555}, {2189, 2092}, {2611, 3187}, {2957, 4224} } },
+    { "mon_2", 0x0ffu, 0u,        0u, 4u, { {1440, 547}, {2189, 768}, {2611, 1555}, {2957, 2092} } },
+};
+
+static constexpr MonitorSpec kHamoaLlccMonitors[kLlccMonCount] = {
+    { "mon_0", 0x00fu, 20000000u, 1u, 6u, { {999, 300}, {1440, 466}, {1671, 600}, {2189, 806}, {2611, 933}, {2957, 1066} } },
+    { "mon_1", 0x0f0u, 20000000u, 1u, 6u, { {999, 300}, {1440, 466}, {1671, 600}, {2189, 806}, {2611, 933}, {2957, 1066} } },
+};
+
+static constexpr MonitorSpec kHamoaDdrQosMonitors[kDdrQosMonCount] = {
+    { "mon_0", 0x00fu, 20000000u, 1u, 2u, { {2189, 0}, {2957, 1} } },
+    { "mon_1", 0x0f0u, 20000000u, 1u, 2u, { {2189, 0}, {2957, 1} } },
+};
+#else
+static constexpr MonitorSpec kHamoaDdrMonitors[kDdrMonCount] = {
     { "mon_0", 0x00fu, 20000000u, 1u, 6u, { {999, 547}, {1440, 768}, {1671, 1555}, {2189, 2092}, {2516, 3187}, {3860, 4224} } },
     { "mon_1", 0x0f0u, 20000000u, 1u, 6u, { {999, 547}, {1440, 768}, {1671, 1555}, {2189, 2092}, {2516, 3187}, {3860, 4224} } },
     { "mon_2", 0xf00u, 20000000u, 1u, 6u, { {999, 547}, {1440, 768}, {1671, 1555}, {2189, 2092}, {2516, 3187}, {3860, 4224} } },
     { "mon_3", 0xfffu, 0u,        0u, 4u, { {1440, 547}, {2189, 768}, {2516, 1555}, {3860, 2092} } },
 };
 
-static constexpr MonitorSpec kHamoaLlccMonitors[3] = {
+static constexpr MonitorSpec kHamoaLlccMonitors[kLlccMonCount] = {
     { "mon_0", 0x00fu, 20000000u, 1u, 6u, { {999, 300}, {1440, 466}, {1671, 600}, {2189, 806}, {2516, 933}, {3860, 1066} } },
     { "mon_1", 0x0f0u, 20000000u, 1u, 6u, { {999, 300}, {1440, 466}, {1671, 600}, {2189, 806}, {2516, 933}, {3860, 1066} } },
     { "mon_2", 0xf00u, 20000000u, 1u, 6u, { {999, 300}, {1440, 466}, {1671, 600}, {2189, 806}, {2516, 933}, {3860, 1066} } },
 };
 
-static constexpr MonitorSpec kHamoaDdrQosMonitors[3] = {
+static constexpr MonitorSpec kHamoaDdrQosMonitors[kDdrQosMonCount] = {
     { "mon_0", 0x00fu, 20000000u, 1u, 2u, { {2189, 0}, {3860, 1} } },
     { "mon_1", 0x0f0u, 20000000u, 1u, 2u, { {2189, 0}, {3860, 1} } },
     { "mon_2", 0xf00u, 20000000u, 1u, 2u, { {2189, 0}, {3860, 1} } },
 };
+#endif
 
 static constexpr GroupSpec kHamoaGroups[3] = {
-    { "ddr",     kHwDdr,           200000u, 4224000u, { 0x5u, 0xffu, 0xffu }, 4u, kHamoaDdrMonitors    },
-    { "llcc",    kHwLlcc,          300000u, 1066000u, { 0x5u, 0xffu, 0xffu }, 3u, kHamoaLlccMonitors   },
-    { "ddr-qos", kHwDdrQosCompute, 0u,      1u,       { 0x5u, 0xffu, 0xffu }, 3u, kHamoaDdrQosMonitors },
+    { "ddr",     kHwDdr,           200000u, 4224000u, { 0x5u, 0xffu, 0xffu }, kDdrMonCount,    kHamoaDdrMonitors    },
+    { "llcc",    kHwLlcc,          300000u, 1066000u, { 0x5u, 0xffu, 0xffu }, kLlccMonCount,   kHamoaLlccMonitors   },
+    { "ddr-qos", kHwDdrQosCompute, 0u,      1u,       { 0x5u, 0xffu, 0xffu }, kDdrQosMonCount, kHamoaDdrQosMonitors },
 };
 
 struct State {
@@ -234,18 +264,21 @@ static inline int queryAllCurFreqs(
     State &st)
 {
     int firstErr = 0;
-    for (uint32_t m = 0; m < 4u; ++m) {
+    for (uint32_t m = 0; m < kDdrMonCount; ++m) {
         int rc = queryCurFreq(txBase, shmemBase, kHwDdr, m, st.ddrKhz[m], token, delayUs);
         if (rc != 0 && firstErr == 0) firstErr = rc;
     }
-    for (uint32_t m = 0; m < 3u; ++m) {
+    for (uint32_t m = kDdrMonCount; m < 4u; ++m) st.ddrKhz[m] = 0u;
+    for (uint32_t m = 0; m < kLlccMonCount; ++m) {
         int rc = queryCurFreq(txBase, shmemBase, kHwLlcc, m, st.llccKhz[m], token, delayUs);
         if (rc != 0 && firstErr == 0) firstErr = rc;
     }
-    for (uint32_t m = 0; m < 3u; ++m) {
+    for (uint32_t m = kLlccMonCount; m < 3u; ++m) st.llccKhz[m] = 0u;
+    for (uint32_t m = 0; m < kDdrQosMonCount; ++m) {
         int rc = queryCurFreq(txBase, shmemBase, kHwDdrQosCompute, m, st.qosVal[m], token, delayUs);
         if (rc != 0 && firstErr == 0) firstErr = rc;
     }
+    for (uint32_t m = kDdrQosMonCount; m < 3u; ++m) st.qosVal[m] = 0u;
     st.queryRc = firstErr;
     return firstErr;
 }

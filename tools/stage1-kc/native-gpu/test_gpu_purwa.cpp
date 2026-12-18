@@ -210,6 +210,59 @@ static void testPreemptTimeoutRecoveryInvariant()
     assert(!sched.chooseTargetRing(false, true, 9000000ULL, &target));
 }
 
+static void testCb0FsrFaultMask()
+{
+    static_assert(x1e_gpu::kSmmuCbFsrFaultMask == 0xC00001FEu, "ARM SMMUv2 CBn_FSR fault mask");
+    // Benign values (zero, AArch64 Stage-1 FORMAT[10:9]=0b10 -> 0x400, reserved bit 0) are NOT faults
+    assert(!x1e_gpu::isSmmuCbFault(0x00000000u));
+    assert(!x1e_gpu::isSmmuCbFault(0x00000400u));
+    assert(!x1e_gpu::isSmmuCbFault(0x00000600u));
+    assert(!x1e_gpu::isSmmuCbFault(0x00000001u));
+    assert(!x1e_gpu::isSmmuCbFault(0x3FFFFE01u));
+
+    // Real SMMU fault bits (with or without FORMAT=0x400) MUST be detected
+    assert(x1e_gpu::isSmmuCbFault(0x00000402u)); // TLBMCF/TLBLKF
+    assert(x1e_gpu::isSmmuCbFault(0x00000404u)); // TF (Translation fault)
+    assert(x1e_gpu::isSmmuCbFault(0x00000410u)); // AFF (Access flag fault)
+    assert(x1e_gpu::isSmmuCbFault(0x00000420u)); // PF (Permission fault)
+    assert(x1e_gpu::isSmmuCbFault(0x00000440u)); // EF (External fault)
+    assert(x1e_gpu::isSmmuCbFault(0x00000500u)); // UUT
+    assert(x1e_gpu::isSmmuCbFault(0x40000400u)); // SS (Stalled)
+    assert(x1e_gpu::isSmmuCbFault(0x80000400u)); // MULTI
+}
+
+static void testPreemptBoundedReprime()
+{
+    static_assert(x1e_gpu::kPreemptMaxReprimes == 2u, "Bounded preemption re-prime cap");
+    x1e_gpu::PreemptScheduler sched{};
+    sched.reset(0u, false);
+    assert(sched.canReprime() && sched.reprimeCount == 0u);
+
+    // Timeout #1 -> re-prime allowed (1/2)
+    sched.beginSwitch(1u, 1000ULL);
+    assert(sched.checkInFlight(1000ULL + x1e_gpu::kPreemptSwitchTimeoutUs, false, false) ==
+           x1e_gpu::PreemptAction::TimeoutDead);
+    assert(sched.dead && sched.canReprime());
+    assert(sched.tryReprime(0u));
+    assert(!sched.dead && !sched.armed && sched.loadedRing == 0u && sched.reprimeCount == 1u);
+
+    // Timeout #2 -> re-prime allowed (2/2)
+    sched.beginSwitch(1u, 2000000ULL);
+    assert(sched.checkInFlight(2000000ULL + x1e_gpu::kPreemptSwitchTimeoutUs, false, false) ==
+           x1e_gpu::PreemptAction::TimeoutDead);
+    assert(sched.dead && sched.canReprime());
+    assert(sched.tryReprime(0u));
+    assert(!sched.dead && !sched.armed && sched.loadedRing == 0u && sched.reprimeCount == 2u);
+
+    // Timeout #3 -> cap exhausted, stays permanently dead
+    sched.beginSwitch(1u, 4000000ULL);
+    assert(sched.checkInFlight(4000000ULL + x1e_gpu::kPreemptSwitchTimeoutUs, false, false) ==
+           x1e_gpu::PreemptAction::TimeoutDead);
+    assert(sched.dead && !sched.canReprime());
+    assert(!sched.tryReprime(0u));
+    assert(sched.dead && !sched.armed && sched.loadedRing == 0u && sched.reprimeCount == 2u);
+}
+
 static void testTlbBatchSanity()
 {
     struct StubMd { int tag; };
@@ -230,6 +283,8 @@ int main()
     testSpeedBinDecode();
     testDcvsPolicyBounds();
     testPreemptTimeoutRecoveryInvariant();
+    testCb0FsrFaultMask();
+    testPreemptBoundedReprime();
     testTlbBatchSanity();
 #ifdef X1E_BOARD_ASUS_X1407QA
     std::printf("PASS: test_gpu_purwa (X1E_BOARD_ASUS_X1407QA=1)\n");

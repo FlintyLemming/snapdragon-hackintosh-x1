@@ -1302,9 +1302,16 @@ SYSCTL_OID_MANUAL(_debug, OID_AUTO, x1e_hw_wdog, CTLTYPE_INT | CTLFLAG_RW | CTLF
 
 static int gX1EEdpAuxState = 0;
 static IOLock *gX1EEdpAuxLock = nullptr;
+#ifdef X1E_BOARD_ASUS_X1407QA
+#include "X1ESpmiPwmBacklight.h"
+static uint16_t gX1EBrightnessMaxRaw = x1e_spmi_bl::kDefaultMaxRaw;
+static uint16_t gX1EBrightnessRaw = x1e_spmi_bl::kDefaultWakeRaw;
+static uint16_t gX1EBrightnessSavedRaw = x1e_spmi_bl::kDefaultWakeRaw;
+#else
 static uint16_t gX1EBrightnessMaxRaw = 2047u;
 static uint16_t gX1EBrightnessRaw = 1024u;
 static uint16_t gX1EBrightnessSavedRaw = 1024u;
+#endif
 static int gX1EBrightnessPct = 50;
 static bool gX1EBrightnessInited = false;
 
@@ -1315,6 +1322,160 @@ static constexpr uint16_t kX1EOledStepTable[16] = {
 
 static void x1eAuxDelayUs(uint32_t us) { IODelay(us); }
 
+#ifdef X1E_BOARD_ASUS_X1407QA
+static x1e_spmi_bl::State gX1ESpmiBlState = {};
+static IOMemoryMap *gX1ESpmiObsrvrMap = nullptr;
+static volatile uint32_t *gX1ESpmiObsrvr = nullptr;
+static IOMemoryMap *gX1ESpmiPwmChnlMap = nullptr;
+static volatile uint32_t *gX1ESpmiPwmChnl = nullptr;
+static IOMemoryMap *gX1ESpmiBlEnChnlMap = nullptr;
+static volatile uint32_t *gX1ESpmiBlEnChnl = nullptr;
+
+static volatile uint32_t *x1eSpmiMapRange(uint64_t phys, uint64_t size, IOMemoryMap **outMap)
+{
+    if (outMap) *outMap = nullptr;
+    IODeviceMemory *mem = IODeviceMemory::withRange(phys, size);
+    if (!mem) return nullptr;
+    IOMemoryMap *m = mem->map(kIOMapAnywhere | kIOMapInhibitCache);
+    mem->release();
+    if (!m) return nullptr;
+    if (outMap) *outMap = m;
+    return reinterpret_cast<volatile uint32_t *>(m->getVirtualAddress());
+}
+
+static void x1eSpmiBlInitLocked()
+{
+    if (gX1ESpmiBlState.probed)
+        return;
+
+    IOMemoryMap *coreMap = nullptr;
+    IOMemoryMap *cnfgMap = nullptr;
+    IOMemoryMap *obsMap = nullptr;
+    volatile uint32_t *core = x1eSpmiMapRange(x1e_spmi_bl::kSpmiCorePhys, x1e_spmi_bl::kSpmiCoreSize, &coreMap);
+    volatile uint32_t *cnfg = x1eSpmiMapRange(x1e_spmi_bl::kSpmiCnfgPhys, x1e_spmi_bl::kSpmiCnfgSize, &cnfgMap);
+    volatile uint32_t *obs  = x1eSpmiMapRange(x1e_spmi_bl::kSpmiObsrvrPhys, x1e_spmi_bl::kSpmiObsrvrSize, &obsMap);
+
+    const bool ok = x1e_spmi_bl::probe(gX1ESpmiBlState, core, cnfg, obs, x1eAuxDelayUs);
+    OSSafeReleaseNULL(coreMap);
+    OSSafeReleaseNULL(cnfgMap);
+
+    if (!ok) {
+        OSSafeReleaseNULL(obsMap);
+        char buf[224];
+        snprintf(buf, sizeof(buf),
+                 "fail=%d ver=0x%x cnt=%u ppid=0x%03x apid=%d owner=EE%u sub=0x%02x clk=0x%02x st=0x%x",
+                 gX1ESpmiBlState.failCode, gX1ESpmiBlState.arbVer, gX1ESpmiBlState.apidCount,
+                 x1e_spmi_bl::kPwmPpid, gX1ESpmiBlState.pwmApid, gX1ESpmiBlState.pwmOwner,
+                 (unsigned)gX1ESpmiBlState.pwmSubtype, (unsigned)gX1ESpmiBlState.pwmSizeClk,
+                 gX1ESpmiBlState.lastStatus);
+        if (gX1EDisplay) gX1EDisplay->setProperty("X1ESpmiBacklight", buf);
+        IOLog("XnuDisplay: SPMI PWM backlight probe FAILED closed (%s)\n", buf);
+        return;
+    }
+
+    const uint64_t pwmChnlPhys = x1e_spmi_bl::kSpmiChnlsPhys +
+                                 x1e_spmi_bl::chnlOffset(static_cast<uint32_t>(gX1ESpmiBlState.pwmApid));
+    volatile uint32_t *pwmChnl = x1eSpmiMapRange(pwmChnlPhys, x1e_spmi_bl::kSpmiChnlPageSize, &gX1ESpmiPwmChnlMap);
+    if (!pwmChnl) {
+        OSSafeReleaseNULL(obsMap);
+        gX1ESpmiBlState.ready = false;
+        gX1ESpmiBlState.failCode = -6;
+        IOLog("XnuDisplay: SPMI PWM backlight channel map FAILED closed (apid=%d phys=0x%llx)\n",
+              gX1ESpmiBlState.pwmApid, (unsigned long long)pwmChnlPhys);
+        return;
+    }
+
+    gX1ESpmiObsrvrMap = obsMap;
+    gX1ESpmiObsrvr = obs;
+    gX1ESpmiPwmChnl = pwmChnl;
+
+    if (gX1ESpmiBlState.blEnReady && gX1ESpmiBlState.blEnApid >= 0) {
+        const uint64_t blEnPhys = x1e_spmi_bl::kSpmiChnlsPhys +
+                                  x1e_spmi_bl::chnlOffset(static_cast<uint32_t>(gX1ESpmiBlState.blEnApid));
+        gX1ESpmiBlEnChnl = x1eSpmiMapRange(blEnPhys, x1e_spmi_bl::kSpmiChnlPageSize, &gX1ESpmiBlEnChnlMap);
+        if (!gX1ESpmiBlEnChnl)
+            gX1ESpmiBlState.blEnReady = false;
+    }
+
+    gX1EBrightnessMaxRaw = gX1ESpmiBlState.maxRaw;
+    gX1EBrightnessRaw = gX1ESpmiBlState.curRaw;
+    gX1EBrightnessSavedRaw = gX1ESpmiBlState.wakeRaw;
+    gX1EBrightnessPct = (int)(((uint32_t)gX1EBrightnessRaw * 100u + (gX1EBrightnessMaxRaw / 2u)) / gX1EBrightnessMaxRaw);
+    gX1EBrightnessInited = true;
+
+    char buf[224];
+    snprintf(buf, sizeof(buf),
+             "ready ppid=0x%03x apid=%d owner=EE%u sub=0x%02x clk=0x%02x en=0x%02x raw=%u/%u blEn=%d(apid=%d)",
+             x1e_spmi_bl::kPwmPpid, gX1ESpmiBlState.pwmApid, gX1ESpmiBlState.pwmOwner,
+             (unsigned)gX1ESpmiBlState.pwmSubtype, (unsigned)gX1ESpmiBlState.pwmSizeClk,
+             (unsigned)(gX1ESpmiBlState.enableCtrlBase | (gX1ESpmiBlState.pwmOutputOn ? x1e_spmi_bl::kEnableCtrlOutBit : 0u)),
+             (unsigned)gX1EBrightnessRaw, (unsigned)gX1EBrightnessMaxRaw,
+             gX1ESpmiBlState.blEnReady ? 1 : 0, gX1ESpmiBlState.blEnApid);
+    if (gX1EDisplay) gX1EDisplay->setProperty("X1ESpmiBacklight", buf);
+    IOLog("XnuDisplay: SPMI PWM backlight %s\n", buf);
+}
+
+void x1eEdpEnsureInited(uint16_t *outRaw, uint16_t *outMaxRaw)
+{
+    if (!gX1ESpmiBlState.probed) {
+        if (!gX1EEdpAuxLock)
+            gX1EEdpAuxLock = IOLockAlloc();
+        if (gX1EEdpAuxLock)
+            IOLockLock(gX1EEdpAuxLock);
+        x1eSpmiBlInitLocked();
+        if (gX1EEdpAuxLock)
+            IOLockUnlock(gX1EEdpAuxLock);
+    }
+    if (outRaw) *outRaw = gX1EBrightnessRaw;
+    if (outMaxRaw) *outMaxRaw = gX1EBrightnessMaxRaw;
+}
+
+int x1eEdpSetRaw(uint16_t raw, bool saveForWake)
+{
+    auto *display = gX1EDisplay;
+    if (!display)
+        return ENODEV;
+    if (!display->backlightEnabled())
+        return ENOTSUP;
+    if (!gX1EEdpAuxLock)
+        gX1EEdpAuxLock = IOLockAlloc();
+    if (gX1EEdpAuxLock)
+        IOLockLock(gX1EEdpAuxLock);
+
+    x1eSpmiBlInitLocked();
+    if (!gX1ESpmiBlState.ready || !gX1ESpmiPwmChnl) {
+        if (gX1EEdpAuxLock)
+            IOLockUnlock(gX1EEdpAuxLock);
+        return ENODEV;
+    }
+
+    if (raw > gX1EBrightnessMaxRaw)
+        raw = gX1EBrightnessMaxRaw;
+
+    uint16_t readback = 0u;
+    int rc = x1e_spmi_bl::setBrightness(gX1ESpmiBlState, gX1ESpmiPwmChnl, gX1ESpmiObsrvr,
+                                        gX1ESpmiBlEnChnl, raw, saveForWake, &readback, x1eAuxDelayUs);
+    const int pct = (int)(((uint32_t)raw * 100u + (gX1EBrightnessMaxRaw / 2u)) / gX1EBrightnessMaxRaw);
+    const uint32_t spmiSt = gX1ESpmiBlState.lastStatus;
+    const bool outOn = gX1ESpmiBlState.pwmOutputOn;
+    if (rc == 0) {
+        gX1EBrightnessRaw = raw;
+        gX1EBrightnessPct = pct;
+        if (saveForWake && raw > 0u)
+            gX1EBrightnessSavedRaw = raw;
+    }
+    if (gX1EEdpAuxLock)
+        IOLockUnlock(gX1EEdpAuxLock);
+
+    char buf[160];
+    snprintf(buf, sizeof(buf), "pct=%d raw=%u/%u readback=%u en=%d rc=%d st=0x%x",
+             pct, (unsigned)raw, (unsigned)gX1EBrightnessMaxRaw, (unsigned)readback,
+             outOn ? 1 : 0, rc, spmiSt);
+    display->setProperty("X1ESpmiBacklight", buf);
+    IOLog("XnuDisplay: SPMI PWM backlight %s\n", buf);
+    return rc == 0 ? 0 : EIO;
+}
+#else
 static void x1eEdpInitLocked(volatile uint8_t *base)
 {
     if (gX1EBrightnessInited)
@@ -1424,6 +1585,7 @@ int x1eEdpSetRaw(uint16_t raw, bool saveForWake)
     IOLog("XnuDisplay: G6-2 OLED brightness %s\n", buf);
     return wr.rc == 0 ? 0 : EIO;
 }
+#endif
 
 #include "X1EBacklight.h"
 
@@ -1434,7 +1596,11 @@ static int x1eEdpSetPercent(int pct)
     uint16_t raw = 0;
     if (pct > 0) {
         raw = (uint16_t)(((uint32_t)pct * gX1EBrightnessMaxRaw + 50u) / 100u);
-        if (raw < 20u) raw = 20u;
+        uint16_t floorRaw = (gX1EBrightnessMaxRaw == 2047u)
+            ? 20u
+            : (uint16_t)((20u * (uint32_t)gX1EBrightnessMaxRaw + 1023u) / 2047u);
+        if (floorRaw < 1u) floorRaw = 1u;
+        if (raw < floorRaw) raw = floorRaw;
     }
     return x1eEdpSetRaw(raw, true);
 }
@@ -1445,7 +1611,10 @@ static int x1eEdpStep(int delta)
     int best = 0;
     int bestDiff = 0x7fffffff;
     for (int i = 0; i < 16; ++i) {
-        int d = (int)kX1EOledStepTable[i] - (int)cur;
+        uint16_t stepRaw = kX1EOledStepTable[i];
+        if (gX1EBrightnessMaxRaw != 2047u)
+            stepRaw = (uint16_t)(((uint32_t)stepRaw * gX1EBrightnessMaxRaw) / 2047u);
+        int d = (int)stepRaw - (int)cur;
         if (d < 0) d = -d;
         if (d < bestDiff) {
             bestDiff = d;
@@ -1479,7 +1648,7 @@ static int x1eBrightnessSysctl(struct sysctl_oid *oidp, void *arg1, int arg2, st
 }
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, x1e_brightness, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED,
             nullptr, 0, x1eBrightnessSysctl, "I",
-            "X1E G6-2 OLED brightness percent (0..100; -1 step down, -2 step up)");
+            "X1E G6-2 display brightness percent (0..100; -1 step down, -2 step up)");
 
 static int x1eEdpAuxSysctl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req)
 {
@@ -1493,6 +1662,11 @@ static int x1eEdpAuxSysctl(struct sysctl_oid *oidp, void *arg1, int arg2, struct
     if (!display)
         return ENODEV;
     if (value == 1) {
+#ifdef X1E_BOARD_ASUS_X1407QA
+        x1eEdpEnsureInited(nullptr, nullptr);
+        __atomic_store_n(&gX1EEdpAuxState, gX1ESpmiBlState.ready ? 1 : -1, __ATOMIC_RELEASE);
+        return gX1ESpmiBlState.ready ? 0 : ENODEV;
+#else
         IODeviceMemory *edpMem = IODeviceMemory::withRange(x1e_dpu::kEdpPhysBase, x1e_dpu::kEdpPhysSize);
         if (!edpMem) return ENOMEM;
         IOMemoryMap *edpMap = edpMem->map(kIOMapAnywhere | kIOMapInhibitCache);
@@ -1526,6 +1700,7 @@ static int x1eEdpAuxSysctl(struct sysctl_oid *oidp, void *arg1, int arg2, struct
         IOLog("XnuDisplay: G6-2 eDP AUX probe: %s\n", buf);
         __atomic_store_n(&gX1EEdpAuxState, (r700.rc == 0 && r720.rc == 0) ? 1 : -1, __ATOMIC_RELEASE);
         return 0;
+#endif
     }
     if (value >= 0 && value <= 100) {
         int rc = x1eEdpSetPercent(value);
@@ -2366,10 +2541,11 @@ static int x1eMemlatControlSysctl(struct sysctl_oid *oidp, void *arg1, int arg2,
     if (!x1eCpuFreqEnsureMappedLocked()) {
         rc = ENOMEM;
     } else if (val == 2) {
-        (void)x1e_memlat::probeVersion(gX1ECpucpTxBase, gX1EScmiShmemBase,
-                                       gX1EScmiToken, x1eAuxDelayUs, gX1EMemlatState);
-        (void)x1e_memlat::queryAllCurFreqs(gX1ECpucpTxBase, gX1EScmiShmemBase,
-                                           gX1EScmiToken, x1eAuxDelayUs, gX1EMemlatState);
+        if (x1e_memlat::probeVersion(gX1ECpucpTxBase, gX1EScmiShmemBase,
+                                     gX1EScmiToken, x1eAuxDelayUs, gX1EMemlatState) == 0) {
+            (void)x1e_memlat::queryAllCurFreqs(gX1ECpucpTxBase, gX1EScmiShmemBase,
+                                               gX1EScmiToken, x1eAuxDelayUs, gX1EMemlatState);
+        }
     } else if (val == 1) {
         int mrc = x1e_memlat::startHamoa(gX1ECpucpTxBase, gX1EScmiShmemBase,
                                          gX1EScmiToken, x1eAuxDelayUs, gX1EMemlatState);
@@ -2405,8 +2581,10 @@ static int x1eMemlatStatusSysctl(struct sysctl_oid *, void *, int, struct sysctl
             (void)x1e_memlat::probeVersion(gX1ECpucpTxBase, gX1EScmiShmemBase,
                                            gX1EScmiToken, x1eAuxDelayUs, gX1EMemlatState);
         }
-        (void)x1e_memlat::queryAllCurFreqs(gX1ECpucpTxBase, gX1EScmiShmemBase,
-                                           gX1EScmiToken, x1eAuxDelayUs, gX1EMemlatState);
+        if (gX1EMemlatState.protoVer != 0u) {
+            (void)x1e_memlat::queryAllCurFreqs(gX1ECpucpTxBase, gX1EScmiShmemBase,
+                                               gX1EScmiToken, x1eAuxDelayUs, gX1EMemlatState);
+        }
     }
     char buf[384] = {};
     x1eMemlatFormatStatusLocked(buf, sizeof(buf));
@@ -2432,7 +2610,7 @@ static int x1eMemlatDdrMinSysctl(struct sysctl_oid *oidp, void *arg1, int arg2, 
         rc = ENODEV;
     } else {
         int mrc = x1e_memlat::setGroupMinFreqKhz(gX1ECpucpTxBase, gX1EScmiShmemBase,
-                                                 x1e_memlat::kHwDdr, 4u, static_cast<uint32_t>(val),
+                                                 x1e_memlat::kHwDdr, x1e_memlat::kDdrMonCount, static_cast<uint32_t>(val),
                                                  gX1EScmiToken, x1eAuxDelayUs, gX1EMemlatState);
         if (mrc == 0) gX1EMemlatDdrMinKhz = static_cast<uint32_t>(val);
         else rc = EIO;
@@ -5295,8 +5473,19 @@ bool XnuDisplay::start_hardware()
     // a virtual one as the main display ("get_hotplug_state - not active").
     hotPlug_notify(fPanel ? 0 : 1);
     if (fBacklightEnabled && !fBacklight) {
+#ifdef X1E_BOARD_ASUS_X1407QA
+        x1eEdpEnsureInited(nullptr, nullptr);
+        if (gX1ESpmiBlState.ready) {
+            X1EBacklight *bl = X1EBacklight::create(this);
+            __atomic_store_n(&fBacklight, bl, __ATOMIC_RELEASE);
+        } else {
+            IOLog("XnuDisplay: skipping X1EBacklight publish (SPMI PWM backlight failed closed, fail=%d)\n",
+                  gX1ESpmiBlState.failCode);
+        }
+#else
         X1EBacklight *bl = X1EBacklight::create(this);
         __atomic_store_n(&fBacklight, bl, __ATOMIC_RELEASE);
+#endif
     }
     IOLog("XnuDisplay: hardware started\n");
     return true;
@@ -6111,7 +6300,14 @@ IOReturn XnuDisplay::do_power_state_change_gated()
         }
         scheduleNextVBL();
         if (fBacklightEnabled) {
-            const uint16_t wakeRaw = gX1EBrightnessSavedRaw > 0u ? gX1EBrightnessSavedRaw : 1024u;
+#ifdef X1E_BOARD_ASUS_X1407QA
+            const uint16_t defaultWake = (gX1EBrightnessMaxRaw >= 2u)
+                ? static_cast<uint16_t>((static_cast<uint32_t>(gX1EBrightnessMaxRaw) + 1u) / 2u)
+                : x1e_spmi_bl::kDefaultWakeRaw;
+#else
+            const uint16_t defaultWake = 1024u;
+#endif
+            const uint16_t wakeRaw = gX1EBrightnessSavedRaw > 0u ? gX1EBrightnessSavedRaw : defaultWake;
             (void)x1eEdpSetRaw(wakeRaw, true);
             if (X1EBacklight *bl = __atomic_load_n(&fBacklight, __ATOMIC_ACQUIRE))
                 bl->setDisplayPower(true, wakeRaw);

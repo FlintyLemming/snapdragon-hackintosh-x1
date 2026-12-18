@@ -22,6 +22,16 @@ static constexpr uint32_t kPreemptAgingSliceUs    = 600u;      // 0.6 ms (5.26: 
 static constexpr uint32_t kPreemptNudge1Us        = 10000u;    // 10 ms
 static constexpr uint32_t kPreemptNudge2Us        = 50000u;    // 50 ms
 static constexpr uint32_t kPreemptSwitchTimeoutUs = 1000000u;  // 1 s
+static constexpr uint32_t kPreemptMaxReprimes     = 2u;
+
+// ARM SMMUv2 CBn_FSR fault bits: MULTI(31), SS(30), UUT(8)..TLBLKF/TLBMCF(1).
+// Excludes FORMAT[10:9] (0x400 = AArch64 Stage-1 indicator), which is not a fault.
+static constexpr uint32_t kSmmuCbFsrFaultMask     = 0xC00001FEu;
+
+static inline bool isSmmuCbFault(uint32_t fsr)
+{
+    return (fsr & kSmmuCbFsrFaultMask) != 0u;
+}
 
 // XNU bsd/sys/resource_private.h PRIO_DARWIN_GPU_* values
 static constexpr int32_t kGpuRoleDeny       = 2;
@@ -322,6 +332,7 @@ public:
     uint64_t nudges = 0ULL;
     uint64_t timeouts = 0ULL;
     uint32_t lastSwitchUs = 0u;
+    uint32_t reprimeCount = 0u;
 
     void reset(uint32_t loaded = 0u, bool keepDead = false)
     {
@@ -334,6 +345,22 @@ public:
         nudgeCount = 0u;
         ring1WaitSinceUs = 0ULL;
         lowSliceUntilUs = 0ULL;
+    }
+
+    bool canReprime() const
+    {
+        return reprimeCount < kPreemptMaxReprimes;
+    }
+
+    bool tryReprime(uint32_t loaded = 0u)
+    {
+        if (!canReprime()) {
+            reset(loaded, true);
+            return false;
+        }
+        reprimeCount++;
+        reset(loaded, false);
+        return true;
     }
 
     bool chooseTargetRing(bool r0Pending, bool r1Pending, uint64_t nowUs, uint32_t *outTarget)

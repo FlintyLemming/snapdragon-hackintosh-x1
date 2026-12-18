@@ -217,6 +217,9 @@ private:
     };
     WriteRange write_ranges_[2] = {};
     unsigned write_range_count_ = 0;
+#ifndef X1E_NVME_READONLY
+    uint64_t apfs_part_bytes_ = 0;
+#endif
     bool write_enabled_ = false;
     bool write_warned_ = false;
     char vendor_[16] = "WD";
@@ -656,6 +659,7 @@ X1ENVMeBlock::discover_apfs_write_whitelist()
 
     const uint8_t *pe = static_cast<const uint8_t *>(bounce_.va);
     write_range_count_ = 0;
+    apfs_part_bytes_ = 0;
     for (uint32_t i = 0; i < scan_entries; i++) {
         const uint8_t *e = pe + i * 128;
         const bool is_apfs = (memcmp(e, kAppleApfsGuid, 16) == 0);
@@ -669,9 +673,13 @@ X1ENVMeBlock::discover_apfs_write_whitelist()
             write_ranges_[write_range_count_].first_lba = first;
             write_ranges_[write_range_count_].last_lba = last;
             write_range_count_++;
+            const uint64_t part_bytes = (last - first + 1ULL) * block_size_;
+            if (is_apfs && part_bytes > apfs_part_bytes_) {
+                apfs_part_bytes_ = part_bytes;
+            }
             IOLog("[x1e-nvme] write whitelist[%u] (%s): LBA %llu..%llu (%llu MiB)\n",
                 write_range_count_ - 1, is_apfs ? "APFS" : "iSC",
-                first, last, ((last - first + 1) * block_size_) >> 20);
+                first, last, part_bytes >> 20);
         }
     }
 
@@ -821,6 +829,9 @@ X1ENVMeBlock::publishAfterBSD(void *arg, wait_result_t)
     OSSafeReleaseNULL(bsd);
     self->registerService();
     IOLog("[x1e-nvme] X1ENVMeBlock published to IOStorageFamily after IOBSD\n");
+#ifndef X1E_NVME_READONLY
+    const uint64_t gpt_apfs_bytes = self->apfs_part_bytes_;
+#endif
     self->release();
 
 #ifndef X1E_NVME_READONLY
@@ -853,8 +864,29 @@ X1ENVMeBlock::publishAfterBSD(void *arg, wait_result_t)
         } else {
             OSNumber *cur_num = OSDynamicCast(OSNumber, target->getProperty("Size"));
             uint64_t cur_sz = cur_num ? cur_num->unsigned64BitValue() : 0;
-            if (cur_sz >= 800000000000ULL) {
-                IOLog("[x1e-nvme] apfs-grow: container already %llu B, skipping\n", cur_sz);
+            uint64_t part_bytes = 0;
+            int depth = 0;
+            for (IOService *p = target->getProvider(); p && depth < 8; p = p->getProvider(), depth++) {
+                if (p->metaCast("IOMedia")) {
+                    OSBoolean *whole = OSDynamicCast(OSBoolean, p->getProperty("Whole"));
+                    if (!whole || whole->isFalse()) {
+                        if (OSNumber *psz = OSDynamicCast(OSNumber, p->getProperty("Size"))) {
+                            part_bytes = psz->unsigned64BitValue();
+                        }
+                        break;
+                    }
+                }
+            }
+            if (part_bytes == 0) {
+                part_bytes = gpt_apfs_bytes;
+            }
+            constexpr uint64_t kGrowSlackBytes = 16ULL * 1024ULL * 1024ULL;
+            if (part_bytes <= kGrowSlackBytes) {
+                IOLog("[x1e-nvme] apfs-grow: partition size unavailable (%llu B, cur=%llu B), skipping\n",
+                      part_bytes, cur_sz);
+            } else if (cur_sz >= part_bytes - kGrowSlackBytes) {
+                IOLog("[x1e-nvme] apfs-grow: container already %llu B (part %llu B), skipping\n",
+                      cur_sz, part_bytes);
             } else {
                 IOUserClient *uc = nullptr;
                 IOReturn kr = target->newUserClient(kernel_task, (void *)kernel_task, 0, nullptr, &uc);
