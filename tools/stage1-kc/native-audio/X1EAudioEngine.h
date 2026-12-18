@@ -66,8 +66,10 @@ static constexpr uint32_t kLpiTlmmSize    = 0x00020000u;
 static constexpr uint64_t kLpassCcPhys    = 0x06B6C000ULL;
 static constexpr uint64_t kWsa0MacroPhys  = 0x06B00000ULL;
 static constexpr uint64_t kWsa0SwrPhys    = 0x06B10000ULL;
+#ifndef X1E_BOARD_ASUS_X1407QA
 static constexpr uint64_t kWsa2MacroPhys  = 0x06AA0000ULL;
 static constexpr uint64_t kWsa2SwrPhys    = 0x06AB0000ULL;
+#endif
 static constexpr uint64_t kTxMacroPhys    = 0x06AE0000ULL;
 static constexpr uint64_t kVaMacroPhys    = 0x06D44000ULL;
 
@@ -77,8 +79,16 @@ static constexpr uint32_t kOutCh          = X1E_AUDIO_OUT_CHANNELS;
 static constexpr uint32_t kInCh           = X1E_AUDIO_IN_CHANNELS;
 static constexpr uint32_t kPeriodFrames   = X1E_AUDIO_PERIOD_FRAMES;   // 480 (10 ms)
 static constexpr uint32_t kOutPeriodBytes = kPeriodFrames * kOutCh * 2u; // 1920 bytes (HAL stereo)
+#ifdef X1E_BOARD_ASUS_X1407QA
+static constexpr uint32_t kSwrMasterCount = 1u;                          // WSA0 only (2x WSA884x); WSA2 disabled in DT
+static constexpr uint32_t kDspOutCh       = 2u;                          // 2-ch WSA_CODEC_DMA_RX_0 (WSA0 L, R)
+static constexpr uint32_t kDspSpkChanMask = 0x3u;
+#else
+static constexpr uint32_t kSwrMasterCount = 2u;                          // WSA0 + WSA2 (4x WSA884x)
 static constexpr uint32_t kDspOutCh       = 4u;                          // 4-ch WSA_CODEC_DMA_RX_0 (WSA0 L/L + WSA2 R/R)
-static constexpr uint32_t kDspOutPeriodBytes = kPeriodFrames * kDspOutCh * 2u; // 3840 bytes (8 slots = 30720 B < 64 KiB)
+static constexpr uint32_t kDspSpkChanMask = 0xFu;
+#endif
+static constexpr uint32_t kDspOutPeriodBytes = kPeriodFrames * kDspOutCh * 2u; // 1920 B (2-ch) or 3840 B (4-ch) < 64 KiB
 static constexpr uint32_t kInPeriodBytes  = kPeriodFrames * kInCh * 2u;  // 1920 bytes
 static constexpr uint32_t kRingFrames     = X1E_AUDIO_RING_FRAMES;     // 65536
 static constexpr uint32_t kSlots          = 8u;
@@ -398,10 +408,22 @@ static inline uint64_t framesNow()
 
 static bool programDout(bool restore)
 {
+#ifdef X1E_BOARD_ASUS_X1407QA
+    if (!gEng.swr0.mmio.va)
+        return false;
+    auto read = [&](uint32_t offset) { return rd32(gEng.swr0.mmio.va, offset); };
+    auto write = [&](uint32_t offset, uint32_t value) { wr32(gEng.swr0.mmio.va, offset, value); };
+    if (!restore) {
+        gEng.dout.failure = {};
+        gEng.dout.ports[0].snapshot(read);
+    }
+    return gEng.dout.ports[0].program(restore, read, write, gEng.dout.failure, 0u);
+#else
     const uintptr_t bases[] = {gEng.swr0.mmio.va, gEng.swr2.mmio.va};
     return gEng.dout.program(restore,
         [&](uint32_t master, uint32_t offset) { return rd32(bases[master], offset); },
         [&](uint32_t master, uint32_t offset, uint32_t value) { wr32(bases[master], offset, value); });
+#endif
 }
 
 static void restoreDout(thread_call_param_t, thread_call_param_t)
@@ -430,8 +452,12 @@ static void cancelDout()
 
 static void sampleAmplifiers()
 {
-    for (unsigned master = 0; master < 2; ++master) {
+    for (unsigned master = 0; master < kSwrMasterCount; ++master) {
+#ifdef X1E_BOARD_ASUS_X1407QA
+        SwrMaster &bus = gEng.swr0;
+#else
         SwrMaster &bus = master ? gEng.swr2 : gEng.swr0;
+#endif
         if (!bus.mmio.va) continue;
         const uint16_t bank = (rd32(bus.mmio.va, 0x104cu) & 1u) ? 0x10u : 0u;
         for (uint8_t dev = 1; dev <= 2; ++dev) {
@@ -464,14 +490,23 @@ static void startDoutTrial()
         return;
     if (!gEng.doutWatchdog)
         gEng.doutWatchdog = thread_call_allocate(restoreDout, nullptr);
+#ifdef X1E_BOARD_ASUS_X1407QA
+    if (!gEng.doutWatchdog || gEng.stage != 70 || !gEng.spkGraphOk || !x1eAudioGlinkIsUp() ||
+        !gEng.swr0.mmio.va) {
+#else
     if (!gEng.doutWatchdog || gEng.stage != 70 || !gEng.spkGraphOk || !x1eAudioGlinkIsUp() ||
         !gEng.swr0.mmio.va || !gEng.swr2.mmio.va) {
+#endif
         __atomic_store_n(&gEng.doutState, -1, __ATOMIC_RELEASE);
         return;
     }
     thread_call_cancel_wait(gEng.doutWatchdog);
-    for (unsigned master = 0; master < 2; ++master) {
+    for (unsigned master = 0; master < kSwrMasterCount; ++master) {
+#ifdef X1E_BOARD_ASUS_X1407QA
+        const uintptr_t base = gEng.swr0.mmio.va;
+#else
         const uintptr_t base = master ? gEng.swr2.mmio.va : gEng.swr0.mmio.va;
+#endif
         if (!(rd32(base, 0x5064u) & 1u) || (rd32(base, 0x1090u) & 0x3cu) != 0x14u) {
             __atomic_store_n(&gEng.doutState, -1, __ATOMIC_RELEASE);
             return;
@@ -602,6 +637,18 @@ static bool bringUpPrm()
         okMask |= 1u << 1;
     gEng.prmStatus |= (st & 0xFFu) << 8;
 
+#ifdef X1E_BOARD_ASUS_X1407QA
+    // WSA2 is disabled on X1407QA; skip WSA2_CORE_MCLK/2X/TX/TX_2X (0x310/0x311/0x316/0x317)
+    static const struct { uint32_t id; uint32_t bit; } kClks[7] = {
+        { 0x30Cu,  2u }, // TX_CORE_MCLK (DT 57)
+        { 0x305u,  3u }, // WSA_CORE_MCLK
+        { 0x306u,  4u }, // WSA_CORE_NPL_MCLK
+        { 0x307u,  7u }, // VA_CORE_MCLK
+        { 0x308u,  8u }, // VA_CORE_2X_MCLK
+        { 0x314u,  9u }, // WSA_CORE_TX_MCLK (WSA0 MCLK)
+        { 0x315u, 10u }, // WSA_CORE_TX_2X_MCLK (WSA0 2X / SoundWire)
+    };
+#else
     static const struct { uint32_t id; uint32_t bit; } kClks[11] = {
         { 0x30Cu,  2u }, // TX_CORE_MCLK (DT 57)
         { 0x305u,  3u }, // WSA_CORE_MCLK
@@ -615,7 +662,8 @@ static bool bringUpPrm()
         { 0x316u, 11u }, // WSA2_CORE_TX_MCLK (DT 68 - Yoga Slim 7x WSA2 MCLK!)
         { 0x317u, 12u }, // WSA2_CORE_TX_2X_MCLK (WSA2 2X / SoundWire!)
     };
-    for (unsigned c = 0; c < 11u; ++c) {
+#endif
+    for (unsigned c = 0; c < sizeof(kClks) / sizeof(kClks[0]); ++c) {
         static const struct { uint32_t hz, attr; } tries[3] = {
             { 19200000u, 1u }, { 9600000u, 1u }, { 19200000u, 0u }
         };
@@ -848,40 +896,59 @@ static void initLpiPins()
         uint32_t v = (pull & 3u) | ((func & 0xFu) << 2) | ((drv & 7u) << 6) | (oe ? (1u << 9) : 0u);
         wr32(lpi, pin * 0x1000u, v);
     };
-    // Verified from mainline pinctrl-sm8550-lpass-lpi.c + Yoga Slim 7x DT:
-    //   gpio6..9  : func 1 = dmic1_clk, dmic1_data, dmic2_clk, dmic2_data (8mA -> drv=3)
+    // Verified from mainline pinctrl-sm8550-lpass-lpi.c + board DT:
+    //   gpio6,7   : func 1 = dmic1_clk, dmic1_data (8mA -> drv=3)
+    //   gpio8,9   : func 1 = dmic2_clk, dmic2_data (8mA -> drv=3; Yoga Slim 7x only)
     //   gpio10,11 : func 2 = wsa_swr_clk, wsa_swr_data (2mA -> drv=0, slew=1 at bits 16,18)
-    //   gpio15,16 : func 2 = wsa2_swr_clk, wsa2_swr_data (2mA -> drv=0, slew=1 at bits 20,22)
+    //   gpio15,16 : func 2 = wsa2_swr_clk, wsa2_swr_data (2mA -> drv=0, slew=1 at bits 20,22; Yoga Slim 7x only)
     cfgLpi(6u, 1u, 3u, 0u, true);
     cfgLpi(7u, 1u, 3u, 0u, false);
+#ifndef X1E_BOARD_ASUS_X1407QA
     cfgLpi(8u, 1u, 3u, 0u, true);
     cfgLpi(9u, 1u, 3u, 0u, false);
+#endif
 
     cfgLpi(10u, 2u, 0u, 0u, false);
     cfgLpi(11u, 2u, 0u, 2u, false);
+#ifndef X1E_BOARD_ASUS_X1407QA
     cfgLpi(15u, 2u, 0u, 0u, false);
     cfgLpi(16u, 2u, 0u, 2u, false);
+#endif
 
-    // Program LPI slew-rate control register (0x07250000 + 0xa000): slew-rate=1 for gpio10/11/15/16
+    // Program LPI slew-rate control register (0x07250000 + 0xa000): slew-rate=1
     MmioMap slewMap;
     if (slewMap.open(0x07250000ULL, 0x10000u)) {
         uint32_t sr = rd32(slewMap.va, 0xA000u);
+#ifdef X1E_BOARD_ASUS_X1407QA
+        sr = (sr & ~(0x0Fu << 16)) | (1u << 16) | (1u << 18); // gpio10/11 only; leave gpio15/16 untouched
+#else
         sr = (sr & ~(0xFFu << 16)) | (1u << 16) | (1u << 18) | (1u << 20) | (1u << 22);
+#endif
         wr32(slewMap.va, 0xA000u, sr);
         slewMap.close();
     }
 
-    // Pulse speaker shutdown pins (active-low sd-n: low -> 10ms -> high to release WSA884x reset)
+    // Pulse speaker shutdown pin(s) (active-low sd-n: low -> 10ms -> high to release WSA884x reset)
     cfgLpi(12u, 0u, 7u, 0u, true);
+#ifndef X1E_BOARD_ASUS_X1407QA
     cfgLpi(13u, 0u, 7u, 0u, true);
+#endif
     wr32(lpi, 12u * 0x1000u + 4u, 0u);
+#ifndef X1E_BOARD_ASUS_X1407QA
     wr32(lpi, 13u * 0x1000u + 4u, 0u);
+#endif
     IOSleep(10);
     wr32(lpi, 12u * 0x1000u + 4u, 2u);
+#ifndef X1E_BOARD_ASUS_X1407QA
     wr32(lpi, 13u * 0x1000u + 4u, 2u);
+#endif
     IOSleep(15);
     gEng.stage = 42;
+#ifdef X1E_BOARD_ASUS_X1407QA
+    IOLog("X1EAudio: LPI pins configured (DMIC0/1 gpio6/7 func=1, WSA0 SWR gpio10/11 func=2 + slew=1, sd-n gpio12 high)\n");
+#else
     IOLog("X1EAudio: LPI pins configured (DMIC func=1, WSA0/2 SWR func=2 + slew=1, sd-n high)\n");
+#endif
 }
 
 static void initVaMacro()
@@ -1027,12 +1094,18 @@ static void enableSpeakersHardware()
     if (gEng.speakersActive) return;
     // 1. Activate Master + Slave SoundWire ports atomically via Broadcast Bank Switch (PDM stream now live)
     setSwrPortsForPlayback(gEng.swr0, true);
+#ifndef X1E_BOARD_ASUS_X1407QA
     setSwrPortsForPlayback(gEng.swr2, true);
+#endif
     IOSleep(5); // let 2.4 MHz PDM stream settle before enabling PDM watchdog & PA FSM
 
     // 2. WSA884x post_pmu -> PDM_WD_EN -> conservative static PA gain -> PA_FSM_EN
-    for (unsigned master = 0; master < 2; ++master) {
+    for (unsigned master = 0; master < kSwrMasterCount; ++master) {
+#ifdef X1E_BOARD_ASUS_X1407QA
+        SwrMaster &swr = gEng.swr0;
+#else
         SwrMaster &swr = master ? gEng.swr2 : gEng.swr0;
+#endif
         if (!swr.mmio.va) continue;
         for (uint8_t dev = 1; dev <= 2; ++dev) {
             if (((swr.devStatus >> (dev * 2u)) & 3u) != 1u) continue;
@@ -1055,8 +1128,12 @@ static void disableSpeakersHardware()
 {
     if (!gEng.speakersActive) return;
     // Strict reverse order: mute -> PA_FSM_EN=0 -> PDM_WD_EN=0 -> disable SoundWire ports via Bank Switch
-    for (unsigned master = 0; master < 2; ++master) {
+    for (unsigned master = 0; master < kSwrMasterCount; ++master) {
+#ifdef X1E_BOARD_ASUS_X1407QA
+        SwrMaster &swr = gEng.swr0;
+#else
         SwrMaster &swr = master ? gEng.swr2 : gEng.swr0;
+#endif
         if (!swr.mmio.va) continue;
         for (uint8_t dev = 1; dev <= 2; ++dev) {
             if (((swr.devStatus >> (dev * 2u)) & 3u) != 1u) continue;
@@ -1067,7 +1144,9 @@ static void disableSpeakersHardware()
     }
     IOSleep(2);
     setSwrPortsForPlayback(gEng.swr0, false);
+#ifndef X1E_BOARD_ASUS_X1407QA
     setSwrPortsForPlayback(gEng.swr2, false);
+#endif
     gEng.speakersActive = false;
     sampleAmplifiers();
 }
@@ -1108,11 +1187,13 @@ static void initWsaAndSwr()
         wr32(w, 0x544u, (rd32(w, 0x544u) & ~0x7Cu) | 0x44u);            // BOOST1_BOOST_CTL MODE_1
     };
     initWsaMacro(gEng.wsa0Map, kWsa0MacroPhys);
+#ifndef X1E_BOARD_ASUS_X1407QA
     initWsaMacro(gEng.wsa2Map, kWsa2MacroPhys);
+#endif
     IOSleep(5);
 
     // Pulse lpassaudiocc (0x06B6C000) swr_audio_cgcr resets per mainline lpasscc-sc8280xp.c:
-    //   WSA0 = offset 0xB0 bit 1, WSA2 = offset 0xD8 bit 1
+    //   WSA0 = offset 0xB0 bit 1, WSA2 = offset 0xD8 bit 1 (Yoga Slim 7x only)
     MmioMap ccMap;
     if (ccMap.open(kLpassCcPhys, 0x1000u)) {
         auto pulseCgcr = [&](uint32_t off) {
@@ -1123,7 +1204,9 @@ static void initWsaAndSwr()
             (void)rd32(ccMap.va, off);
         };
         pulseCgcr(0xB0u);
+#ifndef X1E_BOARD_ASUS_X1407QA
         pulseCgcr(0xD8u);
+#endif
         ccMap.close();
         IOSleep(5);
     }
@@ -1137,7 +1220,9 @@ static void initWsaAndSwr()
         // Leave SoundWire data ports & PA FSM OFF until startOutputPath() begins valid PDM stream
     };
     initWsaSwr(gEng.swr0, kWsa0SwrPhys, 0u);
+#ifndef X1E_BOARD_ASUS_X1407QA
     initWsaSwr(gEng.swr2, kWsa2SwrPhys, 2u);
+#endif
     sampleAmplifiers();
     gEng.stage = 50;
     IOLog("X1EAudio: SWR0 ver=0x%x lnk=0x%x devs=0x%x n=%u | SWR2 ver=0x%x lnk=0x%x devs=0x%x n=%u otp=%x/%x/%x/%x\n",
@@ -1173,11 +1258,11 @@ static bool openAudioReachGraphs()
     gEng.memHandle = handle;
     gs |= (1u << 0);
 
-    // 1. Speaker graphs (4-ch WSA_CODEC_DMA_RX_0 channel_mask=0xF + MultiMedia2)
+    // 1. Speaker graphs (WSA_CODEC_DMA_RX_0 channel_mask=0x3 on X1407QA 2-ch, 0xF on 83ED 4-ch + MultiMedia2)
     bool spkOk = false;
     if (sendCmdWait(pkt, x1e_ar_open_speaker_device(pkt, sizeof(pkt), kGprPort, ++gEng.token), X1E_AR_OP_GRAPH_OPEN)) {
         gs |= (1u << 1);
-        if (sendCmdWait(pkt, x1e_ar_config_speaker_device(pkt, sizeof(pkt), kGprPort, ++gEng.token, &fmtOut, 0xFu), X1E_AR_OP_SET_CFG)) {
+        if (sendCmdWait(pkt, x1e_ar_config_speaker_device(pkt, sizeof(pkt), kGprPort, ++gEng.token, &fmtOut, kDspSpkChanMask), X1E_AR_OP_SET_CFG)) {
             gs |= (1u << 2);
             if (sendCmdWait(pkt, x1e_ar_open_playback_stream(pkt, sizeof(pkt), kGprPort, ++gEng.token), X1E_AR_OP_GRAPH_OPEN)) {
                 gs |= (1u << 3);
@@ -1243,12 +1328,23 @@ static bool submitPlayPeriod(uint64_t n)
     if (gEng.toneMode) {
         for (uint32_t i = 0; i < kPeriodFrames; ++i) {
             const int16_t s = kSafeSine64[(gEng.tonePhase++) & 63u];
+#ifdef X1E_BOARD_ASUS_X1407QA
+            dst[2u * i + 0u] = s; // WSA0 Ch1: SpkrLeft
+            dst[2u * i + 1u] = s; // WSA0 Ch2: SpkrRight
+#else
             dst[4u * i + 0u] = s; // WSA0 Ch1: Left Woofer
             dst[4u * i + 1u] = s; // WSA0 Ch2: Left Tweeter
             dst[4u * i + 2u] = s; // WSA2 Ch1: Right Woofer
             dst[4u * i + 3u] = s; // WSA2 Ch2: Right Tweeter
+#endif
         }
     } else if (gEng.outRing) {
+#ifdef X1E_BOARD_ASUS_X1407QA
+        // Direct 2-ch stereo copy [L, R] -> WSA0 SpkrLeft/SpkrRight (zero HAL ABI change)
+        memcpy(dst, gEng.outRing + at * kOutCh, head * kOutCh * 2u);
+        if (head < kPeriodFrames)
+            memcpy(dst + head * kOutCh, gEng.outRing, (kPeriodFrames - head) * kOutCh * 2u);
+#else
         // Upmix stereo HAL ring [L, R] -> 4-ch speaker DMA [L, L, R, R] (zero HAL ABI change)
         for (uint32_t i = 0; i < kPeriodFrames; ++i) {
             const uint32_t ridx = (at + i) % kRingFrames;
@@ -1259,6 +1355,7 @@ static bool submitPlayPeriod(uint64_t n)
             dst[4u * i + 2u] = r;
             dst[4u * i + 3u] = r;
         }
+#endif
     } else {
         memset(dst, 0, kDspOutPeriodBytes);
     }

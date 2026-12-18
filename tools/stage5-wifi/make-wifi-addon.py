@@ -15,40 +15,96 @@
 #   --join FILE   (default build/stage5-wifi/join.txt): network name on line 1, WPA2 passphrase on line 2, written by the
 #                 user. X1EWifi joins that network once the supplicant is on the control socket; never logged, never
 #                 exposed through sysctl. The lab ESP then holds the key in plain text: delete the file when done.
+from __future__ import annotations
+
 import argparse
+import lzma
 import struct
+import subprocess
 from pathlib import Path
 
 FILES = ("amss.bin", "m3.bin", "board-2.bin")
 BT_FILES = ("hmtbtfw20.tlv", "hmtnv20.b112", "hmtnv20.bin")
+BOARD_BT_FILES = {
+    "lenovo-83ed": BT_FILES,
+    "asus-x1407qa": ("wcnhpbtfw21.tlv", "wcnhpnv21g.b10c"),
+}
 BUNDLE = ("x1e-wpa_supplicant", "org.x1e.wifi.supplicant.plist", "x1e-wifi-install.sh")
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def _decompress_zst(path: Path) -> bytes:
+    try:
+        from compression import zstd  # Python 3.14+ stdlib
+
+        return zstd.decompress(path.read_bytes())
+    except ImportError:
+        pass
+    try:
+        import zstandard  # optional third-party module
+
+        return zstandard.ZstdDecompressor().decompress(path.read_bytes())
+    except ImportError:
+        pass
+    res = subprocess.run(["zstd", "-dc", str(path)], check=True, capture_output=True)
+    return res.stdout
+
+
+def read_fw_blob(directory: Path, name: str) -> bytes | None:
+    raw = directory / name
+    if raw.is_file():
+        return raw.read_bytes()
+    xz = directory / f"{name}.xz"
+    if xz.is_file():
+        return lzma.decompress(xz.read_bytes())
+    zst = directory / f"{name}.zst"
+    if zst.is_file():
+        return _decompress_zst(zst)
+    return None
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--board", choices=sorted(BOARD_BT_FILES), default="lenovo-83ed")
+    ap.add_argument("--bt-only", action="store_true",
+                    help="pack only Bluetooth firmware blobs (skip Wi-Fi firmware, supplicant bundle, and join.txt)")
     ap.add_argument("--fw-dir", type=Path, default=Path("/lib/firmware/ath12k/WCN7850/hw2.0"))
     ap.add_argument("--bt-fw-dir", type=Path, default=Path("/lib/firmware/qca"))
     ap.add_argument("--bundle", type=Path, default=ROOT / "build/stage5-wifi/bundle")
     ap.add_argument("--join", type=Path, default=ROOT / "build/stage5-wifi/join.txt")
     ap.add_argument("output", type=Path)
     a = ap.parse_args()
-    blobs = [(n, (a.fw_dir / n).read_bytes()) for n in FILES]
-    for n in BT_FILES:
-        p = a.bt_fw_dir / n
-        if p.is_file():
-            blobs.append((n, p.read_bytes()))
+
+    bt_only = a.bt_only or (a.board == "asus-x1407qa")
+    bt_files = BOARD_BT_FILES[a.board]
+    blobs = []
+
+    if not bt_only:
+        for n in FILES:
+            data = read_fw_blob(a.fw_dir, n)
+            if data is None:
+                raise FileNotFoundError(a.fw_dir / n)
+            blobs.append((n, data))
+
+    for n in bt_files:
+        data = read_fw_blob(a.bt_fw_dir, n)
+        if data is not None:
+            blobs.append((n, data))
+        elif bt_only:
+            raise FileNotFoundError(f"required BT firmware missing: {a.bt_fw_dir / n} (.xz/.zst also checked)")
         else:
-            print(f"note: optional BT firmware missing: {p}")
-    if all((a.bundle / n).is_file() for n in BUNDLE):
-        blobs += [(n, (a.bundle / n).read_bytes()) for n in BUNDLE]
-    else:
-        print(f"note: no supplicant bundle in {a.bundle} (run tools/stage5-wifi/build-supplicant-macos.sh)")
-    if a.join.is_file():
-        lines = a.join.read_bytes().splitlines()
-        assert len(lines) >= 1 and 1 <= len(lines[0]) <= 32, "join.txt: line 1 must be the network name (1-32 bytes)"
-        assert len(lines) < 2 or len(lines[1]) == 0 or 8 <= len(lines[1]) <= 63, "join.txt: passphrase must be 8-63 chars"
-        blobs.append(("join.txt", a.join.read_bytes()))
+            print(f"note: optional BT firmware missing: {a.bt_fw_dir / n}")
+
+    if not bt_only:
+        if all((a.bundle / n).is_file() for n in BUNDLE):
+            blobs += [(n, (a.bundle / n).read_bytes()) for n in BUNDLE]
+        else:
+            print(f"note: no supplicant bundle in {a.bundle} (run tools/stage5-wifi/build-supplicant-macos.sh)")
+        if a.join.is_file():
+            lines = a.join.read_bytes().splitlines()
+            assert len(lines) >= 1 and 1 <= len(lines[0]) <= 32, "join.txt: line 1 must be the network name (1-32 bytes)"
+            assert len(lines) < 2 or len(lines[1]) == 0 or 8 <= len(lines[1]) <= 63, "join.txt: passphrase must be 8-63 chars"
+            blobs.append(("join.txt", a.join.read_bytes()))
     header = 24 + 64 * len(blobs)
     at = (header + 4095) & ~4095
     entries, body = [], bytearray()

@@ -29,12 +29,15 @@
 //     endpoint PM / MSI / MSI-X capabilities and the DWC internal-MSI registers (read-only), and
 //     restores the endpoint COMMAND register.
 
+#include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOService.h>
+#include <libkern/c++/OSData.h>
 #include <libkern/libkern.h>
 #include <mach/kmod.h>
 #include <pexpert/pexpert.h>
+#include <string.h>
 
 namespace {
 
@@ -200,9 +203,55 @@ static uint32_t findCap(volatile uint32_t *cfg, uint8_t id)
 
 static constexpr IOPhysicalAddress kMemWinBase  = 0x7C300000ULL; // DT ranges: MEM 0x7c300000 + 0x1d00000
 static constexpr IOPhysicalAddress kMemWinLimit = 0x7DFFFFFFULL;
+static constexpr uint32_t kPciIdWcn7850 = 0x110717cbu;
+static constexpr uint32_t kPciIdWcn6855 = 0x110317cbu;
+
+// Strictly read-only inspection of free UEFI DRAM ranges outside the XNU window (<4 GiB DMA budget).
+static void probeLowDmaRam()
+{
+    IORegistryEntry *ch = IORegistryEntry::fromPath("/chosen", gIODTPlane);
+    OSData *d = ch ? OSDynamicCast(OSData, ch->getProperty("darwinboot-memory-outside")) : nullptr;
+    const unsigned n = d ? static_cast<unsigned>(d->getLength() / 16u) : 0u;
+    uint64_t totalLow = 0, bestBase = 0, bestLen = 0;
+    unsigned lowRanges = 0;
+    for (unsigned i = 0; i < n; ++i) {
+        uint64_t r[2];
+        memcpy(r, static_cast<const uint8_t *>(d->getBytesNoCopy()) + 16u * i, 16u);
+        if (!r[1])
+            continue;
+        const uint64_t end = r[0] + r[1];
+        const bool below4g = (r[0] < 0x100000000ULL);
+        IOLog("[x1e-wifi] outside RAM[%u]: %#llx-%#llx (%llu MiB)%s\n",
+              i, static_cast<unsigned long long>(r[0]), static_cast<unsigned long long>(end),
+              static_cast<unsigned long long>(r[1] >> 20), below4g ? " <4G" : "");
+        if (!below4g)
+            continue;
+        const uint64_t capEnd = (end > 0x100000000ULL) ? 0x100000000ULL : end;
+        totalLow += (capEnd - r[0]);
+        lowRanges++;
+        for (uint32_t m = 128u; m >= 8u; m /= 2u) {
+            const uint64_t len = static_cast<uint64_t>(m) << 20;
+            if (capEnd < len)
+                continue;
+            const uint64_t base = (capEnd - len) & ~(len - 1u);
+            if (base >= r[0]) {
+                if (len > bestLen || (len == bestLen && base > bestBase)) {
+                    bestBase = base;
+                    bestLen = len;
+                }
+                break;
+            }
+        }
+    }
+    if (ch)
+        ch->release();
+    IOLog("[x1e-wifi] <4G outside RAM: ranges=%u/%u total=%llu MiB best_aligned=%llu MiB @ %#llx\n",
+          lowRanges, n, static_cast<unsigned long long>(totalLow >> 20),
+          static_cast<unsigned long long>(bestLen >> 20), static_cast<unsigned long long>(bestBase));
+}
 
 // W3: endpoint capabilities, BAR0 MHI/BHI, SoC version, DWC iMSI. Called only when the endpoint answered.
-static void probeEndpointW3(volatile uint32_t *dbi)
+static void probeEndpointW3(volatile uint32_t *dbi, uint32_t eid)
 {
     MmioMap ep, atu;
     if (!ep.open(kCfgPhys, 0x1000, true) || !atu.open(kAtuPhys, 0x1000, true)) {
@@ -290,14 +339,16 @@ static void probeEndpointW3(volatile uint32_t *dbi)
             IOLog("[x1e-wifi] W3 BHI EXECENV=%#x(%s) STATUS=%#x ERRCODE=%#x SERIAL=%#x\n",
                   ee, ee < 8 ? eeName[ee] : "?", rd32(bar.va, bhi + 0x2C), rd32(bar.va, bhi + 0x30), rd32(bar.va, bhi + 0x40));
         }
-        // c) SoC version through the register window, then restore it
-        uint32_t winOrig = rd32(bar.va, 0x310C);
-        wr32(bar.va, 0x310C, 0x40000000u | ((0x1B00000u >> 19) & 0x3fu));
-        (void)rd32(bar.va, 0x310C);
-        uint32_t soc = rd32(bar.va, 0x80000u + (0x1B00000u & 0x7ffffu));
-        wr32(bar.va, 0x310C, winOrig);
-        IOLog("[x1e-wifi] W3 TCSR_SOC_HW_VERSION=%#x (hw%u.%u) window was %#x\n",
-              soc, (soc >> 8) & 0xfu, (soc >> 4) & 0xfu, winOrig);
+        // c) SoC version through the WCN7850 register window, then restore it
+        if (eid == kPciIdWcn7850) {
+            uint32_t winOrig = rd32(bar.va, 0x310C);
+            wr32(bar.va, 0x310C, 0x40000000u | ((0x1B00000u >> 19) & 0x3fu));
+            (void)rd32(bar.va, 0x310C);
+            uint32_t soc = rd32(bar.va, 0x80000u + (0x1B00000u & 0x7ffffu));
+            wr32(bar.va, 0x310C, winOrig);
+            IOLog("[x1e-wifi] W3 TCSR_SOC_HW_VERSION=%#x (hw%u.%u) window was %#x\n",
+                  soc, (soc >> 8) & 0xfu, (soc >> 4) & 0xfu, winOrig);
+        }
     } else {
         IOLog("[x1e-wifi] W3 BAR0 map failed\n");
     }
@@ -368,11 +419,29 @@ static void probePcie(const GccState &g, uint32_t mode)
     if (!ep.open(kCfgPhys, 0x1000))
         return;
     uint32_t eid = rd32(ep.va, 0x0);
-    IOLog("[x1e-wifi] EP 01:00.0 id=%#x cmd/sts=%#x class=%#x BAR0=%#x BAR1=%#x (WCN7850 expects 0x110717cb)\n",
-          eid, rd32(ep.va, 0x4), rd32(ep.va, 0x8), rd32(ep.va, 0x10), rd32(ep.va, 0x14));
+    const char *chip = (eid == kPciIdWcn7850) ? "WCN7850"
+                     : (eid == kPciIdWcn6855) ? "WCN6855"
+                                              : "unknown";
+    IOLog("[x1e-wifi] EP 01:00.0 id=%#x(%s) cmd/sts=%#x class=%#x BAR0=%#x BAR1=%#x (expected 0x110717cb WCN7850 or 0x110317cb WCN6855)\n",
+          eid, chip, rd32(ep.va, 0x4), rd32(ep.va, 0x8), rd32(ep.va, 0x10), rd32(ep.va, 0x14));
+    // Read-only PM / MSI / MSI-X / PCIe capabilities (safe in mode=1 W0 read-only probe)
+    uint32_t pm = findCap(ep.va, 0x01), msi = findCap(ep.va, 0x05), msix = findCap(ep.va, 0x11), pcie = findCap(ep.va, 0x10);
+    uint32_t pmcsr = pm ? rd32(ep.va, pm + 4) : ~0u;
+    IOLog("[x1e-wifi] W0 EP caps: pm=%#x(PMCSR=%#x D%u) msi=%#x msix=%#x pcie=%#x\n",
+          pm, pmcsr, pmcsr & 3u, msi, msix, pcie);
+    if (msi) {
+        uint32_t ctl = rd32(ep.va, msi) >> 16;
+        bool is64 = ctl & 0x80u;
+        IOLog("[x1e-wifi] W0 EP MSI ctl=%#x(en=%u mmc=%u vectors mme=%u 64bit=%u maskable=%u) addr=%#x:%#x data=%#x\n",
+              ctl, ctl & 1u, 1u << ((ctl >> 1) & 7u), 1u << ((ctl >> 4) & 7u), is64 ? 1u : 0u, (ctl >> 8) & 1u,
+              is64 ? rd32(ep.va, msi + 8) : 0u, rd32(ep.va, msi + 4), rd32(ep.va, msi + (is64 ? 0xC : 0x8)) & 0xffffu);
+    }
+    if (pcie)
+        IOLog("[x1e-wifi] W0 EP DEVCAP=%#x DEVCTL/STA=%#x LNKCTL/STA=%#x DEVCAP2=%#x\n",
+              rd32(ep.va, pcie + 4), rd32(ep.va, pcie + 8), rd32(ep.va, pcie + 0x10), rd32(ep.va, pcie + 0x24));
     ep.close();
-    if (mode >= 3 && eid == 0x110717cbu)
-        probeEndpointW3(dbi.va);
+    if (mode >= 3 && (eid == kPciIdWcn7850 || eid == kPciIdWcn6855))
+        probeEndpointW3(dbi.va, eid);
 }
 
 } // namespace
@@ -388,10 +457,15 @@ bool X1EWifiProbe::start(IOService *provider)
 {
     if (!IOService::start(provider))
         return false;
+#ifdef X1E_BOARD_ASUS_X1407QA
+    uint32_t enable = 0;
+#else
     uint32_t enable = 3;
+#endif
     PE_parse_boot_argn("x1e-wifi-probe", &enable, sizeof(enable));
     IOLog("[x1e-wifi] X1EWifiProbe starting, mode=%u (1=W0 read-only, 3=W3)\n", enable);
     if (enable) {
+        probeLowDmaRam();
         probeTlmm();
         GccState g;
         probeGcc(g);

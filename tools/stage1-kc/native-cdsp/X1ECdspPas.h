@@ -86,7 +86,11 @@ static constexpr uint32_t kBitReady     = 1u << 1;
 static constexpr uint32_t kBitHandover  = 1u << 2;
 
 static constexpr const char *kFwGenericDir = "/private/var/firmware/qcom/x1e80100/generic";
-static constexpr const char *kFw83edDir    = "/private/var/firmware/qcom/x1e80100/LENOVO/83ED";
+#ifdef X1E_BOARD_ASUS_X1407QA
+static constexpr const char *kFwOemDir     = "/private/var/firmware/qcom/x126100/ASUSTeK/vivobook-16";
+#else
+static constexpr const char *kFwOemDir     = "/private/var/firmware/qcom/x1e80100/LENOVO/83ED";
+#endif
 
 enum Stage : int32_t {
     StIdle     = 0,
@@ -338,8 +342,8 @@ static void getFwPaths(char *dtbPath, size_t dtbCap, char *mainPath, size_t main
 {
     const int mode = __atomic_load_n(&gPas.fwMode, __ATOMIC_ACQUIRE);
     if (mode == 1) {
-        snprintf(dtbPath, dtbCap, "%s/cdsp_dtbs.elf", kFw83edDir);
-        snprintf(mainPath, mainCap, "%s/qccdsp8380.mbn", kFw83edDir);
+        snprintf(dtbPath, dtbCap, "%s/cdsp_dtbs.elf", kFwOemDir);
+        snprintf(mainPath, mainCap, "%s/qccdsp8380.mbn", kFwOemDir);
     } else {
         snprintf(dtbPath, dtbCap, "%s/cdsp_dtb.mbn", kFwGenericDir);
         snprintf(mainPath, mainCap, "%s/cdsp.mbn", kFwGenericDir);

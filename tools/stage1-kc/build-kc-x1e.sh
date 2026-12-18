@@ -27,13 +27,23 @@ export X1E_WINDOW_GIB X1E_NO_I2C_HID X1E_NVME_READONLY
 if [ "$X1E_BOARD" = "asus-x1407qa" ]; then
   # WCN6855 cannot use the Ath12kWifi WCN7850 addon; default WIFI_ADDON=0 unless explicitly overridden.
   WIFI_ADDON="${WIFI_ADDON:-0}"
+  # Default BT_ADDON=1 on asus-x1407qa when WCN6855 BT firmware exists locally (or explicitly overridden).
+  BT_FW_DIR="${BT_FW_DIR:-/lib/firmware/qca}"
+  if [ -z "${BT_ADDON+x}" ]; then
+    if [ -f "$BT_FW_DIR/wcnhpbtfw21.tlv" ] || [ -f "$BT_FW_DIR/wcnhpbtfw21.tlv.xz" ] || [ -f "$BT_FW_DIR/wcnhpbtfw21.tlv.zst" ]; then
+      BT_ADDON=1
+    else
+      BT_ADDON=0
+    fi
+  fi
   # BOE 0x0929 SDR LCD panel (and 26C62 WindowServer) uses sRGB gamut unless explicitly overridden.
   X1E_DISPLAY_GAMUT="${X1E_DISPLAY_GAMUT:-sRGB}"
 else
   WIFI_ADDON="${WIFI_ADDON:-1}"
+  BT_ADDON="${BT_ADDON:-0}"
   X1E_DISPLAY_GAMUT="${X1E_DISPLAY_GAMUT:-}"
 fi
-export WIFI_ADDON X1E_DISPLAY_GAMUT
+export WIFI_ADDON BT_ADDON X1E_DISPLAY_GAMUT
 
 # 每台机器自己的序列号、MAC 前缀与磁盘布局（tools/gen-identity.py + tools/detect-disk-layout.py 生成）
 MACHINE_ENV="${X1E_MACHINE_ENV:-$ROOT/config/machine.env}"
@@ -1045,6 +1055,9 @@ EXTRA_DI=(
 
 KC_OUT="$OUT_EFI/kc-x1e${KCONF_SUFFIX}.macho"
 EXTRA_NATIVE=()
+if [ "$X1E_BOARD" = "asus-x1407qa" ]; then
+  EXTRA_NATIVE+=("$WIFI_PROBE_OUT/X1EWifiProbe.json")
+fi
 if [[ "$DARWIN_VERSION" == 27.3.0 ]]; then
   EXTRA_NATIVE+=("$CDSP_OUT/X1ECdspNpu.json")
 fi
@@ -1083,6 +1096,10 @@ if [ "$WIFI_ADDON" = "1" ]; then
   # W5: wpa_supplicant + launchd job + install script ride in the addon (served by X1EWifi as sysctl debug.x1e_wifi_*)
   bash "$ROOT/tools/stage5-wifi/build-supplicant-macos.sh" > "$WORK/supplicant-build.log" 2>&1 || { cat "$WORK/supplicant-build.log"; exit 1; }
   python3 -I "$ROOT/tools/stage5-wifi/make-wifi-addon.py" "$OUT_EFI/kc-x1e${KCONF_SUFFIX}.macho.gpuaddon"
+  ADT_EXTRA+=(--addon)
+elif [ "$BT_ADDON" = "1" ]; then
+  # Stage 5 BT-only addon (e.g. WCN6855 wcnhpbtfw21.tlv + wcnhpnv21g.b10c on asus-x1407qa without WCN7850 Wi-Fi blobs)
+  python3 -I "$ROOT/tools/stage5-wifi/make-wifi-addon.py" --board "$X1E_BOARD" --bt-only --bt-fw-dir "${BT_FW_DIR:-/lib/firmware/qca}" "$OUT_EFI/kc-x1e${KCONF_SUFFIX}.macho.gpuaddon"
   ADT_EXTRA+=(--addon)
 fi
 python3 "$ROOT/tools/stage1-kernel/build_x1e_adt.py" --for-kc --no-ramdisk --window-gib "$X1E_WINDOW_GIB" --lp-sip0 0x802 --identity "${X1E_ADT_IDENTITY:-Mac17,11}" "${ADT_EXTRA[@]}" --output "$OUT_EFI/kc-x1e${KCONF_SUFFIX}.macho.adt"
