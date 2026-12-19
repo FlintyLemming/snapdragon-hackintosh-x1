@@ -88,7 +88,11 @@ bool XnuCpuMetalAccelerator::start(IOService *provider)
 		setProperty("MetalPluginClassName", "XnuCpuMetalDevice");
 	}
 
+#ifdef X1_BOARD_ASUS_X1407QA
+	const char *modelStr = "Apple M5 Pro GPU (Adreno X1-45)";
+#else
 	const char *modelStr = "Apple M5 Pro GPU (Adreno X1-85)";
+#endif
 	char modelBuf[96] = {};
 	uint32_t gpuCores = 12;
 	if (IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane)) {

@@ -35,44 +35,43 @@
 原廠 Insyde UEFI → UniXNU 開機選單 → DarwinBoot → XNU（EL1，Gunyah 位於 EL2）+ 原生驅動程式
 ```
 
-核心以 Apple 開源的 XNU 12377.121.6 為基礎。預設 `legacy` 使用 27.2（26B123）vma2 驅動程式搭配 27.3 系統碟。實驗設定 `26C60` 使用同版 27.3 驅動程式，`26C60-control` 用 27.2 驅動程式作對照。 [12 月 16 日實機進度](docs/zh-TW/benchmarks.md#dec16)
+核心以 Apple 開源的 XNU 12377.121.6 為基礎。預設 `legacy` 使用 27.2（26B123）vma2 驅動程式搭配 27.3（26C62）系統碟。實驗設定 `26C60` 使用同版 27.3 驅動程式，`26C60-control` 用 27.2 驅動程式作對照（[12 月 16 日上游實機進度](docs/zh-TW/benchmarks.md#dec16)）。
 
-## 跑分（Geekbench 7 歷史最高，同一台 Yoga Slim 7x 32 GB）
+## 硬體支援（ASUS Vivobook 14 X1407QA · `asus-x1407qa`，預設）
 
-| 項目 | macOS 27.3（本專案） | Windows 11（同機） | 對比 |
+以下為 **ASUS Vivobook 14 X1407QA**（`X1-26-100` · `Adreno X1-45`，16 GB，macOS 27.3 `26C62`）的目前狀態；`lenovo-83ed`（Yoga Slim 7x）支援完整保留，其歷史狀態與跑分見[跑分與最佳化](docs/zh-TW/benchmarks.md)。
+
+| 功能 | 狀態 | 說明 |
+| --- | :---: | --- |
+| Oryon CPU（`X1-26-100`，8 核） | ✅ | `[實測]` SMP 全核執行，調頻最高 `2956.8 MHz`，TSENS `31–37°C`，EC 風扇遙測（`2580 RPM`） |
+| GPU（`Adreno X1-45`） | ✅ | `[實測]` 原生 Metal 桌面合成，DCVS（`1107 MHz`）；顯示為 `Apple M5 Pro GPU (Adreno X1-45)`（為維持 `Mac17,11` 相容性，`product-soc-name` 保留 `Apple M5 Pro`） |
+| 內建顯示器（1920×1200） | ✅ | `[實測]` 無瀏海／無 OLED 屬性，原生 `1920×1200` / `960×600 (HiDPI)`；支援闔蓋息屏與背光（`x1-lid=1`、`x1-backlight=1`） |
+| NVMe SSD / APFS | ✅ | `[實測]` 從內建 SSD 開機，APFS 讀寫，附 LBA 寫入保護白名單 |
+| 鍵盤 / 觸控板 | ✅ | `[實測]` `hid_irq=2`，按壓式觸控板（clickpad）可用 |
+| USB（xHCI，3 控制器） | ✅ | `[實測]` `X1UsbXhci` 在 `ioreg -p IOUSB` 下運作正常（外觀小問題：`SPUSBDataType` 為空） |
+| Wi-Fi（WCN6855，GPL 隔離 `ath11k`） | ✅ | `[實測]` WPA3-SAE / WPA2，`cc=CN`，`5180 MHz`，`0.84 s` 連線，持續速率 `2161.3 Mbps`（峰值 `2401.9 Mbps`），`0%` 封包遺失（平均 `5.111 ms`），`x1-wifi-irq=0` 輪詢、`x1-wifi-debug=0`；已修復單執行緒 `flush_work(&ar->wmi_mgmt_tx_work)`（`2× 5 s` → `85 ms`）、`ath11k/reg.c:815` `ATH11K_11D_RUNNING`（消除 `20 s` 死結）及 `__ath11k_dbg` 遮罩檢查 |
+| 藍牙（WCN6855 UART14 / QUP1 SE6） | ✅ | `[實測]` `3 Mbaud`，HCI-IBS 傳送喚醒閘控（`ret=0 tmo=0`），`le_adv` 接收零遺失，macOS 可正常探索附近裝置（註：`HCI_Write_LE_Host_Support` `0x0c6d` 回傳 `st=0x11`，目前無害） |
+| 揚聲器 / 內建麥克風（`ASUS Vivobook 14 Audio`） | ✅ | `[實測]` AudioReach/ADSP（`st=70 err=0 hal=1`），揚聲器可發聲；內建 DMIC（`gpio6/7`，`mux=1,2`）由 **`WCD9385` `MICB3`（`0x3025=0x50`）** 供電，時脈 **`2.4 MHz`（`DIV_4`，`0x084=0x05`）**，搭配 `bobb1`（`3032 mV`）、`gpio191` 重設與 TX SWR `0x06D30000`（修復上游 Linux `7.3.6-47-omarchy` DT 誤用 `MIC BIAS1` 導致錄音全零 `0/61440` 的問題）。語音備忘錄在 `Transport: Built-in` 下可用，前提是將使用者自有同版 `27.3` IPSW 中的 `SILManagerAssets.framework` + `SILManagerComponent.framework/secureindicatorassets/` 還原至 `/System/Volumes/Preboot/Cryptexes/ExclaveOS/`（本儲存庫不散布 Apple 檔案） |
+| 電池 | ✅ | `[實測]` `pmset` 正常讀取 `100%` / AC 電源狀態 |
+| 平台背景程式（`x1-absentd`） | 🔧 | `[實測]` `/usr/local/libexec/x1-absentd` 正常接管 `dasd`、`ospredictiond`、`mobileactivationd`；`endpointsecurityd` 因早期開機 `pid 20` 在 `amfid` 之前觸發 AMFI panic 已移出 `k27-deny-exec`，目前為無害的 30 s 重試 |
+| 前置相機 | ⏳ | `[實測]` 暫不支援——X1407QA 的 Linux `7.3.6-47-omarchy` DT 中亦未列舉該感測器（`cci@ac15000`/`ac16000` 已停用，無 USB/UVC、無 `camss`/`csiphy`/感測器節點；需先在 Windows 下確認 ACPI/感測器 ID） |
+| 睡眠 / 外接 USB-C DP / VPU / NPU（FastRPC）/ 硬體 ALS / GPU Slumber | ⏳ | `[實測]` 待啟用與驗證（`x1_sleep_enable=0`、`dp0 unprobed`、`typec en=0`、`vpu idle`、`fastrpc_start=0`、`sns_probe=0`、`gpu_slumber=0`） |
+
+✅ 已在實機驗證 · 🔧 除錯中 · ⏳ 待驗證。詳細資訊與移植紀錄見 **[X1407QA 移植指南](docs/zh-TW/porting-x1407qa.md)**。
+
+## 歷史跑分（僅限上游 `lenovo-83ed` Yoga Slim 7x 32 GB，非 X1407QA）
+
+> [!NOTE]
+> 以下為上游 **`lenovo-83ed`（Yoga Slim 7x，X1E-78-100 / Adreno X1-85，32 GB）** 的歷史 Geekbench 7 與影格率資料，**並非 X1407QA 成績**。X1407QA 的系統級 Geekbench 7 跑分尚未收錄。
+
+| 項目 | macOS 27.3（`lenovo-83ed`） | Windows 11（同機） | 對比 |
 | --- | ---: | ---: | ---: |
 | CPU 單核 | **2,219** | 2,119 | +4.7% |
 | CPU 多核 | **16,025** | 14,967 | +7.1% |
 | GPU Metal | **20,999** | — | 約為同機 Win11 GPU 分數的 1.3 倍 |
 | GPU OpenCL | **15,984** | 15,910 | 100.5% |
 
-流暢度：在 Safari 起始頁拖曳帶毛玻璃效果的視窗，平均 **90.02 FPS**，1% low 87.58 FPS，0% 的影格超過 16 ms。同時啟動地圖與照片時拖曳視窗平均 **86.35 FPS**。GPU 顯示記憶體頻寬 **97 GB/s**，CPU 記憶體頻寬 **115 GB/s**（與 Win11 持平）。測試方法與逐版最佳化見[跑分與最佳化](docs/zh-TW/benchmarks.md)。
-
-## 硬體支援
-
-| 功能 | 狀態 | 說明 |
-| --- | :---: | --- |
-| Oryon CPU（3 叢集 12 核） | ✅ | 全核 SMP，依叢集調頻，TSENS 溫控 |
-| Adreno X1-85 GPU | ✅ | 原生 Metal 桌面合成，OpenCL 運算 |
-| 內建 OLED 2944×1840 | ✅ | 60 / 90 Hz，9 段 HiDPI，自動亮度，原彩顯示 |
-| NVMe SSD / APFS | ✅ | 從內建 SSD 開機，APFS 讀寫，附 LBA 寫入保護白名單 |
-| 鍵盤 / 觸控板 / 觸控螢幕 | ✅ | 原生多指手勢，觸控螢幕綁定內建顯示器 |
-| USB（xHCI） | ✅ | USB 2/3 周邊 |
-| Wi-Fi（WCN7850） | ✅ | WPA2 / WPA3，選單列選擇網路，開機自動連線 |
-| 藍牙 | ✅ | 耳機、滑鼠等周邊 |
-| AirDrop | ✅ | 與 Mac 雙向高速傳輸 |
-| 揚聲器 / 麥克風 | ✅ | 四揚聲器外放，內建麥克風錄音 |
-| 電池 | ✅ | 電量、循環、健康度、最大容量與 PowerLog 紀錄。冷開機後恢復 80% 充電上限 |
-| OV02C10 前置相機 | ✅ | 選配驅動程式和 CMIO 延伸功能，Photo Booth 與 FaceTime 可接收影像，實體開關控制感測器供電 |
-| Hexagon NPU | 🔧 | 原況文字偵測及部分中文辨識，混合執行，仍有錯字 |
-| 4K 影片硬體加速 | ✅ | H.264 / HEVC 硬體編解碼，VP9 / AV1 硬體解碼 |
-| 外接顯示器（USB-C DP） | ✅ | 3 個 USB-C 埠都能輸出，最高 2560×1600 144 Hz；鏡像或延伸桌面，60 / 120 / 144 Hz 切換，10 檔 HiDPI |
-| 一線通觸控顯示器 | ✅ | 一條 USB-C 線同時傳輸畫面、觸控與 USB，觸控綁定外接螢幕，最多 10 指（實測 CYS 2560×1600 觸控螢幕） |
-| Thunderbolt / USB4 通道 | 🔧 | 除錯中 |
-| 睡眠與喚醒 | ⏳ | 待驗證 |
-| iPhone 鏡像輸出 / 並行 / 接力 | ⏳ | 待驗證 |
-
-✅ 已在實機驗證 · 🔧 除錯中 · ⏳ 待驗證。上表為上游 Yoga Slim 7x（`lenovo-83ed`，32 GB）實測狀態；ASUS Vivobook 14 X1407QA（`asus-x1407qa`，16 GB，X1-26-100 / Adreno X1-45）的實測與移植進度見 **[X1407QA 移植指南](docs/zh-TW/porting-x1407qa.md)**。
+`lenovo-83ed` 歷史流暢度：Safari 起始頁拖曳毛玻璃視窗平均 **90.02 FPS**（1% low 87.58 FPS，0% 影格超過 16 ms）；同時啟動地圖與照片時拖曳視窗平均 **86.35 FPS**；GPU 顯示記憶體頻寬 **97 GB/s**，CPU 記憶體頻寬 **115 GB/s**（與 Win11 持平）。測試方法與逐版最佳化見[跑分與最佳化](docs/zh-TW/benchmarks.md)。
 
 ## 快速開始
 

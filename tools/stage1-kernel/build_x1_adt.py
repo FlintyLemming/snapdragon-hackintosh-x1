@@ -304,7 +304,7 @@ def build_adt(window_gib: int = 4, for_kc: bool = False, lp_sip0: int = 0, inclu
         ("effective-production-status-ap", u32(0)),
         ("certificate-security-mode", u32(0)),
         ("effective-security-mode-ap", u32(0)),
-        ("gpu-model", cstr(ident["gpu"])),
+        ("gpu-model", cstr(ident["gpu"].replace("Adreno X1-85", "Adreno X1-45") if board == "asus-x1407qa" else ident["gpu"])),
         ("gpu-core-count", u32(12)),
     ]
     memmap_props = []

@@ -196,7 +196,7 @@ index 0000000..4cd2b50
 +void ath11k_info(struct ath11k_base *ab, const char *fmt, ...) { (void)ab; va_list ap; va_start(ap, fmt); emit(6, fmt, ap); va_end(ap); }
 +void ath11k_err(struct ath11k_base *ab, const char *fmt, ...) { (void)ab; va_list ap; va_start(ap, fmt); emit(3, fmt, ap); va_end(ap); }
 +void ath11k_warn(struct ath11k_base *ab, const char *fmt, ...) { (void)ab; va_list ap; va_start(ap, fmt); emit(4, fmt, ap); va_end(ap); }
-+void __ath11k_dbg(struct ath11k_base *ab, enum ath11k_debug_mask mask, const char *fmt, ...) { (void)ab; (void)mask; va_list ap; va_start(ap, fmt); emit(7, fmt, ap); va_end(ap); }
++void __ath11k_dbg(struct ath11k_base *ab, enum ath11k_debug_mask mask, const char *fmt, ...) { (void)ab; if (!(ath11k_debug_mask & mask)) return; va_list ap; va_start(ap, fmt); emit(7, fmt, ap); va_end(ap); }
 +void ath11k_dbg_dump(struct ath11k_base *ab, enum ath11k_debug_mask mask, const char *msg, const char *prefix, const void *buf, size_t len) {
 +  (void)ab; (void)prefix; if (!(ath11k_debug_mask & mask)) return; if (msg) lx_plat->log(7, msg);
 +  const u8 *p = buf; char l[100];
@@ -574,7 +574,7 @@ new file mode 100755
 index 0000000..8b27585
 --- /dev/null
 +++ b/tools/prepare-ath11k.sh
-@@ -0,0 +1,124 @@
+@@ -0,0 +1,145 @@
 +#!/bin/bash
 +set -euo pipefail
 +# Stage out/ath11k-src from the locked Linux v7.0.14 tree with four surgical patches:
@@ -693,6 +693,27 @@ index 0000000..8b27585
 +    + "\t\t}\n",
 +    1,
 +)
++flush_mark = "\tif (drop)\n\t\treturn;\n\n\tath11k_mac_flush_tx_complete(ar);\n"
++assert s.count(flush_mark) == 1, "mac.c op_flush mark missing"
++s = s.replace(
++    flush_mark,
++    "\tif (drop)\n\t\treturn;\n\n\tflush_work(&ar->wmi_mgmt_tx_work);\n\tath11k_mac_flush_tx_complete(ar);\n",
++    1,
++)
++if os.path.lexists(dst):
++    os.remove(dst)
++open(dst, "w").write(s)
++PY
++
++# 4c. reg.c: do not block the single-threaded executor for ATH11K_SCAN_TIMEOUT_HZ (20 s)
++# waiting on completed_11d_scan while state_11d is still ATH11K_11D_PREPARING (no FW scan started).
++python3 - "$A/reg.c" "$O/reg.c" <<'PY'
++import os, sys
++src, dst = sys.argv[1], sys.argv[2]
++s = open(src).read()
++old = "\t\tif (ar->state_11d != ATH11K_11D_IDLE) {\n"
++assert s.count(old) == 1, "reg.c state_11d mark missing"
++s = s.replace(old, "\t\tif (ar->state_11d == ATH11K_11D_RUNNING) {\n", 1)
 +if os.path.lexists(dst):
 +    os.remove(dst)
 +open(dst, "w").write(s)

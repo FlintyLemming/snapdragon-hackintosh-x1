@@ -72,6 +72,10 @@ static constexpr uint64_t kWsa2SwrPhys    = 0x06AB0000ULL;
 #endif
 static constexpr uint64_t kTxMacroPhys    = 0x06AE0000ULL;
 static constexpr uint64_t kVaMacroPhys    = 0x06D44000ULL;
+#ifdef X1_BOARD_ASUS_X1407QA
+static constexpr uint64_t kTxSwrPhys       = 0x06D30000ULL;
+static constexpr uint64_t kTlmmGpio191Phys = 0x0F100000ULL + 191u * 0x1000u;
+#endif
 
 static constexpr uint32_t kGprPort        = 0x2001u;
 static constexpr uint32_t kRate           = X1_AUDIO_RATE;
@@ -167,6 +171,7 @@ struct SwrMaster {
     uint32_t devStatus = 0;
     uint32_t slaveCount = 0;
     uint64_t devId[4] = {};
+    uint8_t  devNum[4] = {};
     uint32_t rdTimeouts = 0;
 
     static uint32_t packCmd(uint8_t data, uint8_t dev, uint8_t id, uint16_t reg) {
@@ -246,6 +251,7 @@ struct SwrMaster {
             if (((devStatus >> (d * 2u)) & 3u) == 1u) {
                 uint32_t lo = rd32(m, 0x530u + d * 8u);
                 uint32_t hi = rd32(m, 0x534u + d * 8u);
+                devNum[slaveCount] = (uint8_t)d;
                 devId[slaveCount++] = (uint64_t)lo | ((uint64_t)hi << 32);
             }
         }
@@ -354,6 +360,15 @@ struct EngineState {
     MmioMap wsa2Map;
     SwrMaster swr0;
     SwrMaster swr2;
+#ifdef X1_BOARD_ASUS_X1407QA
+    SwrMaster txSwr;
+    uint8_t  wcdDev = 0;
+    uint8_t  wcdBiasReg = 0;
+    uint8_t  wcdMicb3Reg = 0;
+    uint8_t  wcdOk = 0;
+    uint8_t  wcdFailStep = 0;
+    char     bobRailName[8] = {};
+#endif
     SoundWireTrial dout;
     uint32_t doutFailurePort = 0;
     uint32_t doutExpected = 0;
@@ -715,6 +730,25 @@ static void voteWsaRails()
                 gEng.railMask |= (1u << rails[r].bit);
             }
         }
+#ifdef X1_BOARD_ASUS_X1407QA
+        static const char *const bobNames[2] = { "bobb1", "bob1" };
+        for (unsigned b = 0; b < 2u; ++b) {
+            QcomRpmhResource res;
+            if (qcom_cmd_db_find(db, kCmdDbSize, bobNames[b], &res) == 0) {
+                sendRpmh(res.address + 8u, 7u);    // PMIC5_BOB_MODE_PWM
+                sendRpmh(res.address + 0u, 3032u); // vreg_bob1 mV (WCD9385 vdd-mic-bias-supply)
+                sendRpmh(res.address + 4u, 1u);    // enable
+                gEng.railMask |= (1u << 3u);
+                snprintf(gEng.bobRailName, sizeof(gEng.bobRailName), "%s", bobNames[b]);
+                IOLog("X1Audio: BOB rail %s=3032mV voted\n", gEng.bobRailName);
+                break;
+            }
+        }
+        if (!(gEng.railMask & (1u << 3u))) {
+            snprintf(gEng.bobRailName, sizeof(gEng.bobRailName), "none");
+            IOLog("X1Audio: BOB rail bobb1/bob1 not found in cmd-db\n");
+        }
+#endif
     }
     rscMap.close();
     dbMap.close();
@@ -901,6 +935,13 @@ static void initLpiPins()
     //   gpio8,9   : func 1 = dmic2_clk, dmic2_data (8mA -> drv=3; Yoga Slim 7x only)
     //   gpio10,11 : func 2 = wsa_swr_clk, wsa_swr_data (2mA -> drv=0, slew=1 at bits 16,18)
     //   gpio15,16 : func 2 = wsa2_swr_clk, wsa2_swr_data (2mA -> drv=0, slew=1 at bits 20,22; Yoga Slim 7x only)
+#ifdef X1_BOARD_ASUS_X1407QA
+    //   gpio0     : func 1 = swr_tx_clk  (2mA -> drv=0, bias-disable, slew=1 at bit 0)
+    //   gpio1,2   : func 1 = swr_tx_data (2mA -> drv=0, bus-hold=2, slew=1 at bits 2,4)
+    cfgLpi(0u, 1u, 0u, 0u, false);
+    cfgLpi(1u, 1u, 0u, 2u, false);
+    cfgLpi(2u, 1u, 0u, 2u, false);
+#endif
     cfgLpi(6u, 1u, 3u, 0u, true);
     cfgLpi(7u, 1u, 3u, 0u, false);
 #ifndef X1_BOARD_ASUS_X1407QA
@@ -920,7 +961,8 @@ static void initLpiPins()
     if (slewMap.open(0x07250000ULL, 0x10000u)) {
         uint32_t sr = rd32(slewMap.va, 0xA000u);
 #ifdef X1_BOARD_ASUS_X1407QA
-        sr = (sr & ~(0x0Fu << 16)) | (1u << 16) | (1u << 18); // gpio10/11 only; leave gpio15/16 untouched
+        sr = (sr & ~((0x3Fu << 0) | (0x0Fu << 16))) |
+             (1u << 0) | (1u << 2) | (1u << 4) | (1u << 16) | (1u << 18); // gpio0/1/2 + gpio10/11; leave gpio15/16 untouched
 #else
         sr = (sr & ~(0xFFu << 16)) | (1u << 16) | (1u << 18) | (1u << 20) | (1u << 22);
 #endif
@@ -945,7 +987,7 @@ static void initLpiPins()
     IOSleep(15);
     gEng.stage = 42;
 #ifdef X1_BOARD_ASUS_X1407QA
-    IOLog("X1Audio: LPI pins configured (DMIC0/1 gpio6/7 func=1, WSA0 SWR gpio10/11 func=2 + slew=1, sd-n gpio12 high)\n");
+    IOLog("X1Audio: LPI pins configured (TX SWR gpio0/1/2 func=1, DMIC0/1 gpio6/7 func=1, WSA0 SWR gpio10/11 func=2 + slew=1, sd-n gpio12 high)\n");
 #else
     IOLog("X1Audio: LPI pins configured (DMIC func=1, WSA0/2 SWR func=2 + slew=1, sd-n high)\n");
 #endif
@@ -961,17 +1003,28 @@ static void initVaMacro()
     wr32(va, 0x080u, rd32(va, 0x080u) | 2u);               // CDC_VA_TOP_CSR_TOP_CFG0: FS_BROADCAST_EN (feeds WSA0/WSA2!)
     wr32(va, 0x008u, rd32(va, 0x008u) | 1u);               // CDC_VA_CLK_RST_CTRL_SWR_CONTROL
     wr32(va, 0x094u, 0x00u);                               // CDC_VA_TOP_CSR_DMIC_CFG: clear RESET_ALL_DMICS (bit7)
-    // DMIC0/DMIC1 clock control (0x0084/0x0088): VA_MACRO_CLK_DIV_2=0 (9.6MHz/2=4.8MHz) | DMIC_EN(bit0)=1 -> 0x01
+    // DMIC0/DMIC1 clock control (0x0084/0x0088):
+    //   X1407QA uses gpio6/7 only at VA_MACRO_CLK_DIV_4=2 (9.6MHz/4=2.4MHz) | DMIC_EN(bit0)=1 -> 0x05.
+    //   Yoga Slim 7x uses DIV_2 (4.8MHz) on both DMIC0/1 and DMIC2/3 -> 0x01.
+#ifdef X1_BOARD_ASUS_X1407QA
+    wr32(va, 0x084u, (rd32(va, 0x084u) & ~0x0Fu) | 0x05u);
+    wr32(va, 0x088u, 0x00u);
+#else
     wr32(va, 0x084u, (rd32(va, 0x084u) & ~0x0Fu) | 0x01u);
     wr32(va, 0x088u, (rd32(va, 0x088u) & ~0x0Fu) | 0x01u);
+#endif
     // VA_INP_MUX_ADC_MUX0/1_CFG0 (0x0100/0x0108): DMIC select is in bits[7:4] (shift=4)! DMIC0=1<<4, DMIC1=2<<4
     wr32(va, 0x100u, (rd32(va, 0x100u) & ~0xF0u) | 0x10u);
     wr32(va, 0x108u, (rd32(va, 0x108u) & ~0xF0u) | 0x20u);
     // DEC0 (0x400) & DEC1 (0x480): full mainline va_macro_enable_dec sequence
     for (uint32_t dec = 0; dec < 2u; ++dec) {
         const uint32_t off = 0x400u + dec * 0x80u;
-        // TX_PATH_CFG0 (+0x04): BIT(7)=ADC_DMIC_SEL_DMIC | HPF 150Hz (2<<5)
+        // TX_PATH_CFG0 (+0x04): BIT(7)=ADC_DMIC_SEL_DMIC | HPF 150Hz (2<<5); preserve reset bit4 (0x10 -> 0xd0)
+#ifdef X1_BOARD_ASUS_X1407QA
+        wr32(va, off + 0x04u, (rd32(va, off + 0x04u) & ~(3u << 5)) | 0x80u | (2u << 5) | 0x10u);
+#else
         wr32(va, off + 0x04u, (rd32(va, off + 0x04u) & ~(3u << 5)) | 0x80u | (2u << 5));
+#endif
         // TX_PATH_CTL (+0x00): CLK_EN (0x20) + 48kHz (0x04), PGA_MUTE (0x10) cleared
         wr32(va, off + 0x00u, (rd32(va, off + 0x00u) & ~0x3Fu) | 0x24u);
         // TX_PATH_SEC2 (+0x18): HPF zero gate -> cutoff freq change pulse -> ungate
@@ -1231,6 +1284,111 @@ static void initWsaAndSwr()
           gEng.ampOtpId[0], gEng.ampOtpId[1], gEng.ampOtpId[2], gEng.ampOtpId[3]);
 }
 
+#ifdef X1_BOARD_ASUS_X1407QA
+// ASUS Vivobook 14 X1407QA internal DMICs (gpio6/7, VA DMIC0/1) are powered by WCD9385 MICB3
+// (WCD938X_ANA_MICB3 = 0x3025), NOT MICB1 (0x3022) as listed in the upstream Vivobook-16 DT.
+static void initWcd9385MicBias3()
+{
+    // Pulse WCD9385 reset-gpios (TLMM gpio191, active-low, 16 mA, no pull)
+    MmioMap tlmm;
+    if (tlmm.open(kTlmmGpio191Phys, 0x1000u)) {
+        wr32(tlmm.va, 0x0u, (7u << 6) | (1u << 9)); // func=0, drv=16mA, no pull, oe=1
+        wr32(tlmm.va, 0x4u, 0u);
+        IOSleep(1);
+        wr32(tlmm.va, 0x4u, 2u);
+        IOSleep(5);
+        tlmm.close();
+    } else {
+        gEng.wcdFailStep = 1u;
+        IOLog("X1Audio: WCD9385 gpio191 map failed\n");
+        return;
+    }
+
+    // Bring up TX_MACRO (0x06AE0000) clock + SWR reset/enable
+    if (!gEng.txMap.open(kTxMacroPhys, 0x1000u)) {
+        gEng.wcdFailStep = 2u;
+        IOLog("X1Audio: WCD9385 TX_MACRO map failed\n");
+        return;
+    }
+    const uintptr_t tx = gEng.txMap.va;
+    wr32(tx, 0x090u, rd32(tx, 0x090u) | 1u); // CDC_TX_TOP_CSR_FREQ_MCLK: 9.6 MHz
+    wr32(tx, 0x000u, rd32(tx, 0x000u) | 1u); // MCLK_CTL EN
+    wr32(tx, 0x004u, rd32(tx, 0x004u) | 1u); // FS_CNT_CTL EN
+    wr32(tx, 0x008u, rd32(tx, 0x008u) | 2u); // SWR_CTL reset
+    IODelay(20);
+    wr32(tx, 0x008u, rd32(tx, 0x008u) | 1u); // SWR_CTL clk en
+    IODelay(20);
+    wr32(tx, 0x008u, rd32(tx, 0x008u) & ~2u); // clear reset
+    IOSleep(5);
+
+    if (!gEng.txSwr.bringUp(kTxSwrPhys)) {
+        gEng.wcdFailStep = 3u;
+        IOLog("X1Audio: WCD9385 TX SWR bringUp failed ver=0x%x lnk=0x%x devs=0x%x n=%u\n",
+              gEng.txSwr.version, gEng.txSwr.linkStatus, gEng.txSwr.devStatus, gEng.txSwr.slaveCount);
+        return;
+    }
+
+    // Match WCD9385 (mfr=0x0217, part=0x010d, preferring instance 3).
+    uint8_t dev = 0;
+    for (uint32_t i = 0; i < gEng.txSwr.slaveCount; ++i) {
+        const uint64_t id = gEng.txSwr.devId[i];
+        const bool isWcd =
+            (((id >> 8) & 0xFFFFu) == 0x0217u && ((id >> 24) & 0xFFFFu) == 0x010du) ||
+            (((id >> 32) & 0xFFFFu) == 0x0217u && ((id >> 16) & 0xFFFFu) == 0x010du) ||
+            (((id >> 24) & 0xFFFFu) == 0x0217u && ((id >> 8) & 0xFFFFu) == 0x010du);
+        if (isWcd) {
+            dev = gEng.txSwr.devNum[i];
+            if ((id & 0x0Fu) == 3u || ((id >> 44) & 0x0Fu) == 3u)
+                break;
+        }
+    }
+    if (!dev && gEng.txSwr.slaveCount > 0u)
+        dev = gEng.txSwr.devNum[0];
+    gEng.wcdDev = dev;
+    if (!dev) {
+        gEng.wcdFailStep = 4u;
+        IOLog("X1Audio: WCD9385 not enumerated on TX SWR ver=0x%x lnk=0x%x devs=0x%x n=%u\n",
+              gEng.txSwr.version, gEng.txSwr.linkStatus, gEng.txSwr.devStatus, gEng.txSwr.slaveCount);
+        return;
+    }
+
+    auto step = [&](uint8_t idx, uint16_t reg, uint8_t mask, uint8_t val) -> bool {
+        if (!gEng.txSwr.updateReg(dev, reg, mask, val)) {
+            if (!gEng.wcdFailStep) gEng.wcdFailStep = idx;
+            return false;
+        }
+        return true;
+    };
+
+    bool ok = true;
+    ok = ok && step(5u,  0x3103u, 0x0Eu, 0x0Eu); // SLEEP_CTL
+    ok = ok && step(6u,  0x3103u, 0x80u, 0x80u);
+    IOSleep(1);
+    ok = ok && step(7u,  0x3103u, 0x40u, 0x40u);
+    IOSleep(1);
+    ok = ok && step(8u,  0x312Au, 0x10u, 0x00u); // LDORXTX_CONFIG
+    ok = ok && step(9u,  0x3029u, 0xF0u, 0x80u); // BIAS_VBG_FINE_ADJ
+    ok = ok && step(10u, 0x3001u, 0x80u, 0x80u); // ANA_BIAS
+    ok = ok && step(11u, 0x3001u, 0x40u, 0x40u);
+    IOSleep(10);
+    ok = ok && step(12u, 0x3001u, 0x40u, 0x00u);
+    ok = ok && step(13u, 0x3409u, 0xF0u, 0xF0u); // DIGITAL_CDC_DIG_CLK_CTL
+    ok = ok && step(14u, 0x3408u, 0x10u, 0x10u); // DIGITAL_CDC_ANA_CLK_CTL
+    ok = ok && step(15u, 0x3417u, 0x01u, 0x01u); // DIGITAL_CDC_ANA_TX_CLK_CTL
+    ok = ok && step(16u, 0x3025u, 0xFFu, 0x50u); // WCD938X_ANA_MICB3: EN(0x40) | 1.8V(0x10)
+    IOSleep(1);
+
+    (void)gEng.txSwr.readReg(dev, 0x3001u, &gEng.wcdBiasReg);
+    (void)gEng.txSwr.readReg(dev, 0x3025u, &gEng.wcdMicb3Reg);
+    gEng.wcdOk = (ok && gEng.wcdMicb3Reg == 0x50u) ? 1u : 0u;
+    IOLog("X1Audio: WCD9385 MICB3 TX SWR ver=0x%x lnk=0x%x devs=0x%x n=%u dev=%u id0=0x%llx bob=%s bias=0x%02x mb3=0x%02x ok=%u fail=%u rdTmo=%u\n",
+          gEng.txSwr.version, gEng.txSwr.linkStatus, gEng.txSwr.devStatus, gEng.txSwr.slaveCount,
+          gEng.wcdDev, (unsigned long long)gEng.txSwr.devId[0],
+          gEng.bobRailName[0] ? gEng.bobRailName : "?",
+          gEng.wcdBiasReg, gEng.wcdMicb3Reg, gEng.wcdOk, gEng.wcdFailStep, gEng.txSwr.rdTimeouts);
+}
+#endif
+
 static void bringUpLpassHardware()
 {
     gEng.stage = 41;
@@ -1238,6 +1396,9 @@ static void bringUpLpassHardware()
     initLpiPins();
     initVaMacro();
     initWsaAndSwr();
+#ifdef X1_BOARD_ASUS_X1407QA
+    initWcd9385MicBias3();
+#endif
 }
 
 // ---- Step 60: AudioReach graph open/config & memory map ----
@@ -1740,7 +1901,11 @@ static inline void formatStatus(char *buf, size_t cap)
         "swr2(v=0x%x,l=0x%x,d=0x%x,n=%u,id0=0x%llx,id1=0x%llx) "
         "mh=0x%x gs=0x%x spk(ok=%u,run=%u,wr=%u/%u) mic(ok=%u,run=%u,rd=%u/%u,pk=%d,mn=%d,nz=%u) "
         "gpr(rx=%u,op=0x%x,st=0x%x) hal=%u dout=%d periodErr=%u pcmNZ=%u doutFail=%u/0x%x/0x%x/0x%x "
-        "rdTimeouts=%u/%u bsw=%u/%u spkHw=%u amp=%x/%x/%x/%x diag=%x/%x/%x/%x",
+        "rdTimeouts=%u/%u bsw=%u/%u spkHw=%u amp=%x/%x/%x/%x diag=%x/%x/%x/%x"
+#ifdef X1_BOARD_ASUS_X1407QA
+        " wcd(ok=%u,f=%u,dev=%u,v=0x%x,l=0x%x,d=0x%x,n=%u,id0=0x%llx,bob=%s,bias=0x%02x,mb3=0x%02x,tmo=%u)"
+#endif
+        ,
         gEng.bootMode, gEng.stage, gEng.lastErr, gEng.smmuMask, gEng.smmuBank,
         (unsigned long long)gEng.dmaPa, gEng.prmMask, gEng.prmStatus, gEng.railMask,
         gEng.swr0.version, gEng.swr0.linkStatus, gEng.swr0.devStatus, gEng.swr0.slaveCount,
@@ -1760,7 +1925,13 @@ static inline void formatStatus(char *buf, size_t cap)
         __atomic_load_n(&gEng.ampState[0], __ATOMIC_ACQUIRE), __atomic_load_n(&gEng.ampState[1], __ATOMIC_ACQUIRE),
         __atomic_load_n(&gEng.ampState[2], __ATOMIC_ACQUIRE), __atomic_load_n(&gEng.ampState[3], __ATOMIC_ACQUIRE),
         __atomic_load_n(&gEng.ampDiag[0], __ATOMIC_ACQUIRE), __atomic_load_n(&gEng.ampDiag[1], __ATOMIC_ACQUIRE),
-        __atomic_load_n(&gEng.ampDiag[2], __ATOMIC_ACQUIRE), __atomic_load_n(&gEng.ampDiag[3], __ATOMIC_ACQUIRE));
+        __atomic_load_n(&gEng.ampDiag[2], __ATOMIC_ACQUIRE), __atomic_load_n(&gEng.ampDiag[3], __ATOMIC_ACQUIRE)
+#ifdef X1_BOARD_ASUS_X1407QA
+        , gEng.wcdOk, gEng.wcdFailStep, gEng.wcdDev, gEng.txSwr.version, gEng.txSwr.linkStatus,
+        gEng.txSwr.devStatus, gEng.txSwr.slaveCount, (unsigned long long)gEng.txSwr.devId[0],
+        gEng.bobRailName[0] ? gEng.bobRailName : "?", gEng.wcdBiasReg, gEng.wcdMicb3Reg, gEng.txSwr.rdTimeouts
+#endif
+        );
 }
 
 static inline void startIfEnabled()

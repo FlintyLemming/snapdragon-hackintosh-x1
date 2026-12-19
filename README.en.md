@@ -35,44 +35,43 @@
 Stock Insyde UEFI → UniXNU boot menu → DarwinBoot → XNU (EL1, Gunyah at EL2) + native drivers
 ```
 
-The kernel is based on Apple's open-source XNU 12377.121.6. The default `legacy` build pairs 27.2 (26B123) vma2 drivers with the 27.3 system disk. The experimental `26C60` profile uses matching 27.3 drivers. `26C60-control` uses the 27.2 drivers for comparison. [Hardware results from December 16](docs/en/benchmarks.md#dec16)
+The kernel is based on Apple's open-source XNU 12377.121.6. The default `legacy` build pairs 27.2 (26B123) vma2 drivers with the 27.3 (26C62) system disk. The experimental `26C60` profile uses matching 27.3 drivers. `26C60-control` uses the 27.2 drivers for comparison ([upstream hardware results from December 16](docs/en/benchmarks.md#dec16)).
 
-## Benchmarks (Geekbench 7 best results, same Yoga Slim 7x 32 GB)
+## Hardware support (ASUS Vivobook 14 X1407QA · `asus-x1407qa`, default)
 
-| Test | macOS 27.3 (this project) | Windows 11 (same machine) | Ratio |
+The table below reflects the current state on **ASUS Vivobook 14 X1407QA** (`X1-26-100` · `Adreno X1-45`, 16 GB, macOS 27.3 `26C62`). Support for `lenovo-83ed` (Yoga Slim 7x) remains intact; see [Benchmarks](docs/en/benchmarks.md) for its historical results.
+
+| Feature | Status | Notes |
+| --- | :---: | --- |
+| Oryon CPU (`X1-26-100`, 8 cores) | ✅ | `[measured]` All-core SMP, scaling up to `2956.8 MHz`, TSENS `31–37°C`, EC fan telemetry (`2580 RPM`) |
+| GPU (`Adreno X1-45`) | ✅ | `[measured]` Native Metal desktop compositing, DCVS (`1107 MHz`); reported as `Apple M5 Pro GPU (Adreno X1-45)` (`product-soc-name` stays `Apple M5 Pro` for `Mac17,11` compatibility) |
+| Internal display (1920×1200) | ✅ | `[measured]` Clean `1920×1200` / `960×600 (HiDPI)` without notch or OLED properties; lid blanking and backlight enabled (`x1-lid=1`, `x1-backlight=1`) |
+| NVMe SSD / APFS | ✅ | `[measured]` Boots from the internal SSD with an LBA write-protect allowlist |
+| Keyboard / trackpad | ✅ | `[measured]` `hid_irq=2`, clickpad working |
+| USB (xHCI, 3 controllers) | ✅ | `[measured]` `X1UsbXhci` working in `ioreg -p IOUSB` (cosmetic note: `SPUSBDataType` is empty) |
+| Wi-Fi (WCN6855, GPL-separated `ath11k`) | ✅ | `[measured]` WPA3-SAE / WPA2, `cc=CN`, `5180 MHz`, `0.84 s` join, `2161.3 Mbps` sustained (`2401.9 Mbps` max), `0%` ping loss (`5.111 ms` avg), `x1-wifi-irq=0` polling, `x1-wifi-debug=0`. Fixed single-threaded `flush_work(&ar->wmi_mgmt_tx_work)` (`2× 5 s` → `85 ms`), `ath11k/reg.c:815` `ATH11K_11D_RUNNING` (`20 s` deadlock removed), and `__ath11k_dbg` mask check |
+| Bluetooth (WCN6855 UART14 / QUP1 SE6) | ✅ | `[measured]` `3 Mbaud`, HCI-IBS TX wake gating (`ret=0 tmo=0`), `le_adv` RX (`0` drops), macOS device discovery verified (note: benign `0x0c6d` `st=0x11` on `HCI_Write_LE_Host_Support`) |
+| Speakers / internal mic (`ASUS Vivobook 14 Audio`) | ✅ | `[measured]` AudioReach/ADSP (`st=70 err=0 hal=1`), speakers audible; internal DMICs (`gpio6/7`, `mux=1,2`) powered by **`WCD9385` `MICB3` (`0x3025=0x50`)** at **`2.4 MHz` (`DIV_4`, `0x084=0x05`)** via `bobb1` (`3032 mV`) + `gpio191` reset + TX SWR `0x06D30000` (fixing the upstream Linux `7.3.6-47-omarchy` DT `MIC BIAS1` bug, which records `0/61440`). Voice Memos works under `Transport: Built-in` after restoring `SILManagerAssets.framework` + `SILManagerComponent.framework/secureindicatorassets/` from the user's own matching `27.3` IPSW into `/System/Volumes/Preboot/Cryptexes/ExclaveOS/` (never redistributed) |
+| Battery | ✅ | `[measured]` `100%` / AC readout via `pmset` |
+| Platform daemons (`x1-absentd`) | 🔧 | `[measured]` `/usr/local/libexec/x1-absentd` parks `dasd`, `ospredictiond`, and `mobileactivationd` cleanly; `endpointsecurityd` is excluded from `k27-deny-exec` (early-boot `pid 20` AMFI panic before `amfid`), currently a harmless 30 s retry |
+| Front camera | ⏳ | `[measured]` Not yet supported — not enumerated in X1407QA Linux `7.3.6-47-omarchy` DT either (`cci@ac15000`/`ac16000` disabled, no USB/UVC, no `camss`/`csiphy`/sensor nodes; requires Windows ACPI/sensor ID first) |
+| Sleep / external USB-C DP / VPU / NPU (FastRPC) / hardware ALS / GPU Slumber | ⏳ | `[measured]` Pending (`x1_sleep_enable=0`, `dp0 unprobed`, `typec en=0`, `vpu idle`, `fastrpc_start=0`, `sns_probe=0`, `gpu_slumber=0`) |
+
+✅ verified on real hardware · 🔧 in progress · ⏳ not yet verified. Full details and bring-up notes are in the **[X1407QA porting guide](docs/en/porting-x1407qa.md)**.
+
+## Historical benchmarks (`lenovo-83ed` Yoga Slim 7x 32 GB only, NOT X1407QA)
+
+> [!NOTE]
+> The Geekbench 7 and frame-pacing figures below are historical upstream results from **`lenovo-83ed` (Yoga Slim 7x, X1E-78-100 / Adreno X1-85, 32 GB)** — **not** X1407QA numbers. System-wide Geekbench 7 results for X1407QA have not been recorded yet.
+
+| Test | macOS 27.3 (`lenovo-83ed`) | Windows 11 (same machine) | Ratio |
 | --- | ---: | ---: | ---: |
 | CPU single-core | **2,219** | 2,119 | +4.7% |
 | CPU multi-core | **16,025** | 14,967 | +7.1% |
 | GPU Metal | **20,999** | — | ≈ 1.3× the Win11 GPU score |
 | GPU OpenCL | **15,984** | 15,910 | 100.5% |
 
-Smoothness: dragging a frosted-glass window over the Safari start page averages **90.02 FPS**, with a 1% low of 87.58 FPS and 0% of frames over 16 ms. With Maps and Photos launching at the same time, the drag still averages **86.35 FPS**. GPU memory bandwidth is **97 GB/s** and CPU memory bandwidth is **115 GB/s** (on par with Win11). See [Benchmarks](docs/en/benchmarks.md) for the method and the optimization history.
-
-## Hardware support
-
-| Feature | Status | Notes |
-| --- | :---: | --- |
-| Oryon CPU (3 clusters, 12 cores) | ✅ | All-core SMP, per-cluster DVFS, TSENS thermal control |
-| Adreno X1-85 GPU | ✅ | Native Metal desktop compositing, OpenCL compute |
-| Built-in 2944×1840 OLED | ✅ | 60 / 90 Hz, 9 HiDPI scales, auto-brightness, True Tone |
-| NVMe SSD / APFS | ✅ | Boots from the internal SSD, APFS read/write, LBA write whitelist |
-| Keyboard / trackpad / touchscreen | ✅ | Native multi-finger gestures; touchscreen mapped to the built-in display |
-| USB (xHCI) | ✅ | USB 2/3 peripherals |
-| Wi-Fi (WCN7850) | ✅ | WPA2 / WPA3, menu-bar network picker, auto-join at boot |
-| Bluetooth | ✅ | Headphones, mice and other peripherals |
-| AirDrop | ✅ | Fast two-way transfers with Macs |
-| Speakers / microphone | ✅ | Four speakers, built-in mic recording |
-| Battery | ✅ | Charge, cycles, health, maximum capacity and PowerLog records. The 80% charge limit returned after a cold boot |
-| OV02C10 front camera | ✅ | Optional driver and CMIO extension. Photo Booth and FaceTime received frames. The shutter controls sensor power |
-| Hexagon NPU | 🔧 | Live Text detection and some Chinese recognition. Mixed execution, with some characters still misread |
-| 4K video hardware acceleration | ✅ | H.264 / HEVC encode and decode, VP9 / AV1 decode |
-| External display (USB-C DP) | ✅ | All 3 USB-C ports, up to 2560×1600 144 Hz; mirror or extend, 60 / 120 / 144 Hz switching, 10 HiDPI scales |
-| Single-cable touch monitor | ✅ | One USB-C cable carries picture, touch and USB; touch mapped to the external display, up to 10 fingers (tested with a CYS 2560×1600 touch monitor) |
-| Thunderbolt / USB4 tunneling | 🔧 | In progress |
-| Sleep and wake | ⏳ | Not yet verified |
-| iPhone Mirroring / Sidecar / Handoff | ⏳ | Not yet verified |
-
-✅ verified on real hardware · 🔧 in progress · ⏳ not yet verified. The table above shows upstream results on the Yoga Slim 7x (`lenovo-83ed`, 32 GB); for ASUS Vivobook 14 X1407QA (`asus-x1407qa`, 16 GB, X1-26-100 / Adreno X1-45) status and measurements, see the **[X1407QA porting guide](docs/en/porting-x1407qa.md)**.
+Historical `lenovo-83ed` smoothness: dragging a frosted-glass window over the Safari start page averages **90.02 FPS** (1% low 87.58 FPS, 0% of frames over 16 ms); with Maps and Photos launching simultaneously, **86.35 FPS**. GPU memory bandwidth is **97 GB/s** and CPU memory bandwidth is **115 GB/s** (on par with Win11). See [Benchmarks](docs/en/benchmarks.md) for the method and optimization history.
 
 ## Quick start
 
