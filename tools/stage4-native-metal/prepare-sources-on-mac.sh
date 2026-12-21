@@ -1,27 +1,28 @@
 #!/usr/bin/env bash
-# Lay out ~/x1-native-metal on an Apple Silicon Mac so build-bundle-on-mac.sh can build
-# NativeAdrenoMetalV2.bundle (v59, Geekbench 7 Metal 20,619 / OpenCL 15,427 on the Yoga Slim 7x).
+# Lay out ~/x1-native-metal on a Mac (Apple Silicon or Intel x86_64) so build-bundle-on-mac.sh can build
+# NativeAdrenoMetalV2.bundle (v59 + compat + x145, universal Adreno X1-85 & X1-45).
 #
-#   src/                 UniXNU/NativeMetal f884d7e (MIT) + patches/NativeMetal-x1-v59.patch + NativeMetal-x1-x145.patch
-#   mesa/                Mesa 85fda3b36405 (MIT) + patches/mesa-85fda3b-x1-ir3.patch (ir3 offset / subgroup / preamble fixes)
+#   src/                 UniXNU/NativeMetal f884d7e (MIT) + v59 + compat + x145 (see LICENSE.NativeMetal)
+#   mesa/                Mesa 85fda3b36405 (MIT) + patches/mesa-85fda3b-x1-ir3.patch (ir3 offset / subgroup / preamble / atomic fixes)
 #   build-mesa-arm64e/   static arm64e Mesa compiler archives the bundle links against
 #   venv/                Python with meson's mako dependency
 #
-# The two patches are cumulative: they replace x1-native-metal-all.patch, x1-wave1-16-gpu-opt.patch,
+# The v59 and Mesa patches are cumulative: they replace x1e-native-metal-all.patch, x1e-wave1-16-gpu-opt.patch,
 # trackA-rt-pass-opt.patch, ui-smoothness-6layer-b1-b4.patch and air-absdiff-and-opencl.patch, which are kept
 # only as history in history/. NativeMetal-x1-x145.patch layers universal runtime Adreno X1-45 (0x43030c00)
-# support on top of v59 without altering Adreno 740/750/X1-85 paths.
+# support on top of v59 + compat without altering Adreno 740/750/X1-85 paths.
 #
-# Needs on the Mac: Xcode (macOS 27 SDK), Homebrew python (>= 3.10) meson ninja bison llvm@22, rustup nightly with rust-src.
+# Needs on the Mac: Xcode (macOS 27 SDK), Homebrew python (>= 3.10) meson ninja bison llvm@22 (or llvm), rustup nightly with rust-src.
 # Usage: MAC_HOST=<ssh alias of your Mac | local> tools/stage4-native-metal/prepare-sources-on-mac.sh [--force]
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 MAC_HOST="${MAC_HOST:-mac-builder}"
 FORCE="${1:-}"
 
-WORK_DIR="${X1_NM_WORK:-x1-native-metal}"   # relative to the Mac user's home; build-bundle-on-mac.sh expects the default
+WORK_DIR="${X1_NM_WORK:-${X1E_NM_WORK:-x1-native-metal}}"   # relative to the Mac user's home; build-bundle-on-mac.sh expects the default
 PATCH_FILES=(
   "$ROOT/tools/stage4-native-metal/patches/NativeMetal-x1-v59.patch"
+  "$ROOT/tools/stage4-native-metal/patches/NativeMetal-x1-compat.patch"
   "$ROOT/tools/stage4-native-metal/patches/mesa-85fda3b-x1-ir3.patch"
   "$ROOT/tools/stage4-native-metal/NativeMetal-x1-x145.patch"
 )
@@ -56,7 +57,33 @@ if [ ! -d src ]; then
   fi
   git -C src checkout -q f884d7ea60213e366d6b3da4d3427ac151b41ad2
   git -C src apply --whitespace=nowarn "$WORK/patches/NativeMetal-x1-v59.patch"
+  git -C src apply --whitespace=nowarn "$WORK/patches/NativeMetal-x1-compat.patch"
   git -C src apply --whitespace=nowarn "$WORK/patches/NativeMetal-x1-x145.patch"
+fi
+
+# Keep an old source directory intact if it lacks the paired compat + x145 stack.
+# Reverse-check the top-most x145 patch first, and also check compat via a temp index
+# or direct reverse-check so stacked patches touching the same files never false-fail.
+check_stack() {
+  git -C src apply -R --check "$WORK/patches/NativeMetal-x1-x145.patch" 2>/dev/null || return 1
+  if git -C src apply -R --check "$WORK/patches/NativeMetal-x1-compat.patch" 2>/dev/null; then
+    return 0
+  fi
+  # If x145 touched lines adjacent to compat, verify compat reverses cleanly once x145 is unapplied on a temp copy.
+  local tmp
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' RETURN
+  git clone -q --no-hardlinks src "$tmp/src"
+  git -C src diff > "$tmp/dirty.patch"
+  if [ -s "$tmp/dirty.patch" ]; then
+    git -C "$tmp/src" apply --whitespace=nowarn "$tmp/dirty.patch" 2>/dev/null || return 1
+  fi
+  git -C "$tmp/src" apply -R --whitespace=nowarn "$WORK/patches/NativeMetal-x1-x145.patch" 2>/dev/null || return 1
+  git -C "$tmp/src" apply -R --check "$WORK/patches/NativeMetal-x1-compat.patch" 2>/dev/null
+}
+if ! check_stack; then
+  echo "Source tree needs a refresh. Save any local changes before preparing again with --force." >&2
+  exit 1
 fi
 
 if [ ! -d mesa ]; then
@@ -65,28 +92,62 @@ if [ ! -d mesa ]; then
   git -C mesa apply --whitespace=nowarn "$WORK/patches/mesa-85fda3b-x1-ir3.patch"
 fi
 
+BREW_PREFIX="$(brew --prefix 2>/dev/null || ([ -x /opt/homebrew/bin/brew ] && echo /opt/homebrew || echo /usr/local))"
+
 if [ ! -x venv/bin/python3 ]; then
   # Mesa's meson.build needs Python >= 3.10; macOS's /usr/bin/python3 is 3.9, so use Homebrew's.
-  /opt/homebrew/bin/python3 -m venv venv
+  "$BREW_PREFIX/bin/python3" -m venv venv
   venv/bin/pip install -q mako pyyaml packaging
 fi
 
 if [ ! -f build-mesa-arm64e/src/freedreno/ir3/libfreedreno_ir3.a ]; then
-  export PATH="$WORK/venv/bin:/opt/homebrew/opt/bison/bin:/opt/homebrew/bin:$PATH"
+  export PATH="$WORK/venv/bin:$BREW_PREFIX/opt/bison/bin:$BREW_PREFIX/bin:$PATH"
   SDK=$(xcrun --sdk macosx --show-sdk-path)
-  printf "[binaries]\npython = '%s'\npython3 = '%s'\n" "$WORK/venv/bin/python3" "$WORK/venv/bin/python3" > "$WORK/mesa-native.ini"
-  CC="xcrun clang" CXX="xcrun clang++" \
-  CFLAGS="-target arm64e-apple-macos27.0 -isysroot $SDK" CXXFLAGS="-target arm64e-apple-macos27.0 -isysroot $SDK" \
-  LDFLAGS="-target arm64e-apple-macos27.0 -isysroot $SDK" \
-  meson setup build-mesa-arm64e mesa --native-file "$WORK/mesa-native.ini" \
-    -Dbuildtype=release -Dplatforms= -Dgallium-drivers=softpipe -Dvulkan-drivers= -Dglx=disabled -Degl=disabled \
-    -Dopengl=true -Dgles1=disabled -Dgles2=disabled -Dllvm=disabled -Dshared-llvm=disabled -Dfreedreno-kmds= \
+  MESON_ARGS=(
+    -Dbuildtype=release -Dplatforms= -Dgallium-drivers=softpipe -Dvulkan-drivers= -Dglx=disabled -Degl=disabled
+    -Dopengl=true -Dgles1=disabled -Dgles2=disabled -Dllvm=disabled -Dshared-llvm=disabled -Dfreedreno-kmds=
     -Dtools=freedreno -Dxmlconfig=disabled -Dzstd=disabled -Dexpat=disabled -Dlibunwind=disabled -Dvalgrind=disabled
+  )
+  if [ "$(uname -m)" = "x86_64" ]; then
+    cat > "$WORK/mesa-cross.ini" <<CROSS_EOF
+[binaries]
+c = ['xcrun', 'clang']
+cpp = ['xcrun', 'clang++']
+objc = ['xcrun', 'clang']
+objcpp = ['xcrun', 'clang++']
+ar = ['xcrun', 'ar']
+strip = ['xcrun', 'strip']
+python = '$WORK/venv/bin/python3'
+python3 = '$WORK/venv/bin/python3'
+
+[built-in options]
+c_args = ['-target', 'arm64e-apple-macos27.0', '-isysroot', '$SDK']
+cpp_args = ['-target', 'arm64e-apple-macos27.0', '-isysroot', '$SDK']
+objc_args = ['-target', 'arm64e-apple-macos27.0', '-isysroot', '$SDK']
+objcpp_args = ['-target', 'arm64e-apple-macos27.0', '-isysroot', '$SDK']
+c_link_args = ['-target', 'arm64e-apple-macos27.0', '-isysroot', '$SDK']
+cpp_link_args = ['-target', 'arm64e-apple-macos27.0', '-isysroot', '$SDK']
+
+[host_machine]
+system = 'darwin'
+cpu_family = 'aarch64'
+cpu = 'arm64e'
+endian = 'little'
+CROSS_EOF
+    CC="xcrun clang" CXX="xcrun clang++" \
+    meson setup build-mesa-arm64e mesa --cross-file "$WORK/mesa-cross.ini" "${MESON_ARGS[@]}"
+  else
+    printf "[binaries]\npython = '%s'\npython3 = '%s'\n" "$WORK/venv/bin/python3" "$WORK/venv/bin/python3" > "$WORK/mesa-native.ini"
+    CC="xcrun clang" CXX="xcrun clang++" \
+    CFLAGS="-target arm64e-apple-macos27.0 -isysroot $SDK" CXXFLAGS="-target arm64e-apple-macos27.0 -isysroot $SDK" \
+    LDFLAGS="-target arm64e-apple-macos27.0 -isysroot $SDK" \
+    meson setup build-mesa-arm64e mesa --native-file "$WORK/mesa-native.ini" "${MESON_ARGS[@]}"
+  fi
   ninja -C build-mesa-arm64e \
     src/c11/impl/libmesa_util_c11.a src/compiler/isaspec/libisaspec.a src/compiler/libcompiler.a \
     src/compiler/nir/libnir.a src/freedreno/common/libfreedreno_common.a src/freedreno/ir3/libfreedreno_ir3.a \
     src/freedreno/isa/libir3decode.a src/freedreno/isa/libir3encode.a src/util/blake3/libblake3.a \
     src/util/libmesa_util.a src/util/libmesa_util_simd.a
 fi
-echo "~/$WORK_DIR ready: NativeMetal f884d7e + v59 + x145, Mesa 85fda3b + ir3 fixes"
+echo "~/$WORK_DIR ready: NativeMetal f884d7e + v59 + compat + x145, Mesa 85fda3b + ir3 fixes"
 REMOTE_EOF

@@ -25,11 +25,55 @@ void     x1GpuUnmapClientPages(uint64_t iova, uint64_t bytes);
 void     x1GpuUnmapClientPagesDeferred(uint64_t iova, uint64_t bytes,
                                         IOMemoryDescriptor *md, bool readOnly);
 void     x1GpuFlushPendingTlb();
+namespace x1_raw { struct Batch; }
+bool x1GpuTracksRingDeps();
+void x1GpuCountIncompleteManifest();
+struct X1R1Pace {
+    uint32_t oldest, epoch, limit, ms;
+};
+struct X1R1Stats {
+    uint64_t depth, peak, samples, depthSum, waits, us, peakUs, pending, changed;
+};
+uint32_t x1GpuGetR1PaceMs();
+void x1GpuSetR1PaceMs(uint32_t ms);
+uint32_t x1GpuGetR1DepthLimit();
+void x1GpuSetR1DepthLimit(uint32_t limit);
+void x1GpuGetR1Stats(X1R1Stats *out);
+void x1GpuPaceR1(const X1R1Pace &pace);
+
+struct X1RawDiag {
+    uint64_t ledgerFull;
+    uint64_t compareLimit;
+    uint64_t compareFallback;
+    uint64_t compareFallbackTimeout;
+    uint64_t waitTimeout;
+    uint64_t waitOther;
+    uint64_t stateChanged;
+    uint64_t chase;
+    uint64_t chaseBudget;
+    uint64_t spinLimit;
+    uint64_t timeoutChased;
+    uint64_t timeoutProgress;
+    uint64_t timeoutLoaded;
+    uint64_t timeoutArmed;
+    uint64_t kicks;
+    uint64_t slices;
+    uint64_t extensions;
+    uint64_t extendedSuccess;
+    uint64_t waitPeakUs;
+};
+struct X1RawStats {
+    uint64_t batches, fromR0, fromR1, us, errors, incomplete;
+    X1RawDiag diag;
+};
+void x1GpuGetRawStats(X1RawStats *out);
 IOReturn x1GpuSubmitIbs(const uint64_t *iovas, const uint32_t *dwords,
                          uint32_t count, uint64_t *outFence,
                          uint64_t queueId = 0ULL, int32_t effPriority = -1,
                          uint32_t *outRing = nullptr, const uint64_t *writePages = nullptr,
-                         uint32_t writeCount = 0, bool writesComplete = false);
+                         uint32_t writeCount = 0, bool writesComplete = false,
+                         const x1_raw::Batch *batch = nullptr,
+                         X1R1Pace *pace = nullptr);
 IOReturn x1GpuWaitFence(uint64_t fence, uint64_t timeoutNs);
 uint64_t x1GpuLastSubmittedFence();
 uint64_t x1GpuReadTimestamp();

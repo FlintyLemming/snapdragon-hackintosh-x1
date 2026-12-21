@@ -1,15 +1,27 @@
 #!/usr/bin/env bash
 # Build arm64e NativeAdrenoMetalV2.bundle (zero Vulkan / zero metal2vulkan / zero libLLVM)
-# adapted for Qualcomm Adreno X1-85 (0x43050c01) & X1-45 (0x43030c00, a7xx_gen2) on an Apple Silicon Mac ($MAC_HOST).
-# Uses MIT-licensed UniXNU/NativeMetal (preserving SPDX headers) + pinned Mesa 85fda3b36405 static compiler archives.
+# adapted for Qualcomm Adreno X1-85 (0x43050c01) & X1-45 (0x43030c00, a7xx_gen2) on an Apple Silicon or Intel x86_64 Mac ($MAC_HOST).
+# Uses UniXNU/NativeMetal (MIT base, BSD-2-Clause-Patent backports) + pinned Mesa 85fda3b36405 static compiler archives.
 # Usage: MAC_HOST=<ssh alias of your Mac | local> tools/stage4-native-metal/build-bundle-on-mac.sh
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 OUT_LOCAL="${OUT_LOCAL:-$ROOT/build/stage4-native-metal}"
-MAC_HOST="${MAC_HOST:-mac-builder}"  # SSH alias of an Apple Silicon Mac (or 'local' to run directly on this Mac)
-WORK_DIR="${X1_NM_WORK:-x1-native-metal}"
+MAC_HOST="${MAC_HOST:-mac-builder}"  # SSH alias of a Mac (Apple Silicon or Intel x86_64; or 'local' to run directly on this Mac)
+WORK_DIR="${X1_NM_WORK:-${X1E_NM_WORK:-x1-native-metal}}"
+X1_PHOTOS_XR="${X1_PHOTOS_XR:-${X1E_PHOTOS_XR:-0}}"
+X1_PHOTOS_XR_TRACE="${X1_PHOTOS_XR_TRACE:-${X1E_PHOTOS_XR_TRACE:-0}}"
 mkdir -p "$OUT_LOCAL"
+
+case "$X1_PHOTOS_XR_TRACE" in
+  0|1) ;;
+  *) echo "X1_PHOTOS_XR_TRACE must be 0 or 1" >&2; exit 2 ;;
+esac
+# Optional Photos XR compatibility (83ED / 26C60), off for the normal build.
+case "$X1_PHOTOS_XR" in
+  0|1) ;;
+  *) echo "X1_PHOTOS_XR must be 0 or 1" >&2; exit 2 ;;
+esac
 
 HELPER_FILES=(
   "$ROOT/tools/stage4-native-metal/rust-pac-rewrite.py"
@@ -17,31 +29,62 @@ HELPER_FILES=(
   "$ROOT/tools/stage4-native-metal/prepare-pm4-sources.py"
   "$ROOT/tools/stage4-native-metal/prepare-frontend.py"
   "$ROOT/tools/stage4-native-metal/X1AirDigest.hpp"
+  "$ROOT/tools/stage4-native-metal/X1MetalPackCache.hpp"
+  "$ROOT/tools/stage4-native-metal/X1AirCompilerPool.hpp"
   "$ROOT/tools/stage4-native-metal/X1NpuOffload.hpp"
+  "$ROOT/tools/stage4-native-metal/X1MpsGraphNpuCompiler.hpp"
+  "$ROOT/tools/stage4-native-metal/X1MpsGraphNpuProfile.hpp"
+  "$ROOT/tools/stage4-native-metal/X1SurfaceFence.hpp"
+  "$ROOT/tools/stage4-native-metal/X1Threadgroup.hpp"
+  "$ROOT/tools/stage4-native-metal/LICENSE.NativeMetal"
+)
+PHOTOS_FILES=(
+  "$ROOT/tools/stage4-native-metal/photos/Gallery.hpp"
+  "$ROOT/tools/stage4-native-metal/photos/Target.hpp"
+  "$ROOT/tools/stage4-native-metal/photos/Policy.hpp"
+  "$ROOT/tools/stage4-native-metal/photos/Packing.hpp"
+  "$ROOT/tools/stage4-native-metal/photos/Ticket.hpp"
+  "$ROOT/tools/stage4-native-metal/photos/Receipt.hpp"
+  "$ROOT/tools/stage4-native-metal/photos/Trace.hpp"
+  "$ROOT/tools/stage4-native-metal/photos/frontend.patch"
 )
 
 run_build() {
   if [ "$MAC_HOST" = "local" ]; then
     mkdir -p "$HOME/$WORK_DIR"
     cp "${HELPER_FILES[@]}" "$HOME/$WORK_DIR/"
-    SKIP_RUST="${SKIP_RUST:-0}" RUST_OPT_LEVEL="${RUST_OPT_LEVEL:-3}" WORK_DIR="$WORK_DIR" bash -s
+    if [ "$X1_PHOTOS_XR" = 1 ]; then
+      mkdir -p "$HOME/$WORK_DIR/photos"
+      cp "${PHOTOS_FILES[@]}" "$HOME/$WORK_DIR/photos/"
+    fi
+    X1_PHOTOS_XR="$X1_PHOTOS_XR" X1_PHOTOS_XR_TRACE="$X1_PHOTOS_XR_TRACE" \
+      SKIP_RUST="${SKIP_RUST:-0}" RUST_OPT_LEVEL="${RUST_OPT_LEVEL:-3}" WORK_DIR="$WORK_DIR" bash -s
   else
     scp -q "${HELPER_FILES[@]}" "$MAC_HOST":"~/$WORK_DIR/"
-    ssh "$MAC_HOST" "SKIP_RUST=${SKIP_RUST:-0} RUST_OPT_LEVEL=${RUST_OPT_LEVEL:-3} WORK_DIR=$WORK_DIR bash -s"
+    if [ "$X1_PHOTOS_XR" = 1 ]; then
+      ssh "$MAC_HOST" "mkdir -p ~/$WORK_DIR/photos"
+      scp -q "${PHOTOS_FILES[@]}" "$MAC_HOST":"~/$WORK_DIR/photos/"
+    fi
+    ssh "$MAC_HOST" "X1_PHOTOS_XR=$X1_PHOTOS_XR X1_PHOTOS_XR_TRACE=$X1_PHOTOS_XR_TRACE SKIP_RUST=${SKIP_RUST:-0} RUST_OPT_LEVEL=${RUST_OPT_LEVEL:-3} WORK_DIR=$WORK_DIR bash -s"
   fi
 }
 
 run_build <<'REMOTE_EOF'
 set -eu
+BREW_PREFIX="$(brew --prefix 2>/dev/null || ([ -x /opt/homebrew/bin/brew ] && echo /opt/homebrew || echo /usr/local))"
 WORK="$HOME/${WORK_DIR:-x1-native-metal}"
-export PATH="$WORK/venv/bin:/opt/homebrew/opt/bison/bin:/opt/homebrew/bin:$HOME/.cargo/bin:$PATH"
+export PATH="$WORK/venv/bin:$BREW_PREFIX/opt/bison/bin:$BREW_PREFIX/bin:$HOME/.cargo/bin:$PATH"
 SRC="$WORK/src"
 MESA_SRC="$WORK/mesa"
 MESA_BLD="$WORK/build-mesa-arm64e"
 OBJ="$WORK/build-bundle/obj"
 BUNDLE="$WORK/build-bundle/NativeAdrenoMetalV2.bundle"
 SDK=$(xcrun --sdk macosx --show-sdk-path)
-OBJCOPY="/opt/homebrew/opt/llvm@22/bin/llvm-objcopy"
+if [ -x "$BREW_PREFIX/opt/llvm@22/bin/llvm-objcopy" ]; then
+  OBJCOPY="$BREW_PREFIX/opt/llvm@22/bin/llvm-objcopy"
+else
+  OBJCOPY="$BREW_PREFIX/opt/llvm/bin/llvm-objcopy"
+fi
 
 if [ "${SKIP_RUST:-0}" != "1" ]; then
   echo "==> [0/5] Compiling Rust arm64e libnative_metal_v2_ffi.a (opt-level=${RUST_OPT_LEVEL:-3})..."
@@ -61,13 +104,22 @@ echo "==> [1/5] Compiling air-to-nir (arm64e, NM_AIR_HAS_MESA=1, X1-85/X1-45 ena
 python3 "$WORK/prepare-air-sources.py" "$SRC/cpp/air-to-nir/src" "$OBJ/air"
 python3 "$WORK/prepare-frontend.py" "$SRC/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm" "$OBJ/NativeAdrenoMetalV2.mm"
 cp "$WORK/X1AirDigest.hpp" "$OBJ/air/"
-cp "$WORK/X1NpuOffload.hpp" "$OBJ/"
+cp "$WORK/"{X1MetalPackCache,X1AirCompilerPool,X1NpuOffload,X1MpsGraphNpuCompiler,X1MpsGraphNpuProfile,X1SurfaceFence,X1Threadgroup}.hpp "$OBJ/"
+PHOTOS_LDFLAGS=()
+if [ "${X1_PHOTOS_XR:-0}" = 1 ]; then
+  mkdir -p "$OBJ/photos"
+  cp "$WORK/photos/"{Gallery,Target,Policy,Packing,Ticket,Receipt,Trace}.hpp "$OBJ/photos/"
+  # Apply only to the generated translation unit, never to the pinned source tree.
+  (cd "$OBJ" && git apply --check "$WORK/photos/frontend.patch" && git apply "$WORK/photos/frontend.patch")
+  PHOTOS_LDFLAGS=(-framework CoreGraphics -framework CoreVideo)
+fi
 compile_pids=()
 AIR_FLAGS=(
   "${COMMON_FLAGS[@]}"
   -std=c++20 -DNM_AIR_HAS_MESA=1 -DNDEBUG -DHAVE_FUNC_ATTRIBUTE_PACKED=1
   -DUTIL_ARCH_LITTLE_ENDIAN=1 -DUTIL_ARCH_BIG_ENDIAN=0
   -DHAVE_PTHREAD=1 -DHAVE_TIMESPEC_GET=1 -DHAVE_STRUCT_TIMESPEC=1
+  -I"$OBJ/air"
   -I"$SRC/cpp/air-to-nir/include"
   -I"$SRC/cpp/air-to-nir/src"
   -isystem "$MESA_SRC/include"
@@ -114,7 +166,9 @@ done
 echo "==> [3/5] Compiling RustPacBoundary.c & NativeAdrenoMetalV2.mm (arm64e)..."
 xcrun clang "${COMMON_FLAGS[@]}" -std=c11 -c "$SRC/objc/NativeAdrenoMetalV2/RustPacBoundary.c" -o "$OBJ/RustPacBoundary.o" &
 compile_pids+=("$!")
-xcrun clang++ "${COMMON_FLAGS[@]}" -std=c++20 -fobjc-arc -Wno-deprecated-declarations \
+xcrun clang++ "${COMMON_FLAGS[@]}" -std=c++20 -DX1_PHOTOS_XR_TRACE="${X1_PHOTOS_XR_TRACE:-0}" -fobjc-arc -Wno-deprecated-declarations \
+  -I"$OBJ" \
+  -I"$OBJ/air" \
   -I"$SRC/objc/NativeAdrenoMetalV2" \
   -I"$SRC/schema/include" \
   -I"$SRC/cpp/pm4-a740/include" \
@@ -161,7 +215,7 @@ xcrun clang++ "${COMMON_FLAGS[@]}" -bundle \
   "$MESA_BLD/src/util/blake3/libblake3.a" \
   -Wl,-map,"$MAP" \
   -Wl,-dead_strip \
-  -lz -lobjc \
+  -lz -lobjc ${PHOTOS_LDFLAGS[@]+"${PHOTOS_LDFLAGS[@]}"} \
   -framework Foundation -framework Metal -framework IOSurface -framework IOKit \
   -F"$SDK/System/Library/PrivateFrameworks" -framework IOGPU \
   -o "$EXE"
@@ -185,6 +239,7 @@ cat > "$BUNDLE/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
+cp "$WORK/LICENSE.NativeMetal" "$BUNDLE/Contents/Resources/"
 codesign --force --sign - --pagesize 4096 --identifier org.x1.NativeAdrenoMetalV2 "$BUNDLE"
 codesign --verify --strict "$BUNDLE"
 echo "=== otool -L (verifying ZERO Vulkan/Turnip/LLVM deps) ==="

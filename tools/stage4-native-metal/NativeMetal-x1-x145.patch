@@ -1,5 +1,5 @@
 diff --git a/cpp/air-to-nir/include/air_to_nir/air_to_nir_cabi.h b/cpp/air-to-nir/include/air_to_nir/air_to_nir_cabi.h
-index e21d75d..227f4c6 100644
+index 52babd4..3d51f5d 100644
 --- a/cpp/air-to-nir/include/air_to_nir/air_to_nir_cabi.h
 +++ b/cpp/air-to-nir/include/air_to_nir/air_to_nir_cabi.h
 @@ -14,6 +14,8 @@ extern "C" {
@@ -12,7 +12,7 @@ index e21d75d..227f4c6 100644
  #define NM_AIR_MAX_SAMPLER_PREFETCH UINT32_C(4)
  #define NM_AIR_MAX_UBO_DIV_SPECS    UINT32_C(8)
 diff --git a/cpp/air-to-nir/src/air_to_nir_cabi.cpp b/cpp/air-to-nir/src/air_to_nir_cabi.cpp
-index c24fc26..6d1c01f 100644
+index c8f492d..228eee8 100644
 --- a/cpp/air-to-nir/src/air_to_nir_cabi.cpp
 +++ b/cpp/air-to-nir/src/air_to_nir_cabi.cpp
 @@ -195,7 +195,8 @@ extern "C" {
@@ -48,10 +48,10 @@ index 06c2526..90aa283 100644
  #define NM_A740_TILE_ALIGN_H            UINT32_C(32)
  #define NM_A740_TILE_MAX_W              UINT32_C(2016)
 diff --git a/cpp/pm4-a740/include/pm4_a740/ib_writer.hpp b/cpp/pm4-a740/include/pm4_a740/ib_writer.hpp
-index 0ce28f9..9344933 100644
+index 52dc6eb..d0cc1fb 100644
 --- a/cpp/pm4-a740/include/pm4_a740/ib_writer.hpp
 +++ b/cpp/pm4-a740/include/pm4_a740/ib_writer.hpp
-@@ -308,6 +308,7 @@ public:
+@@ -309,6 +309,7 @@ public:
      [[nodiscard]] bool hw_3d_init_emitted() const { return hw_3d_init_emitted_; }
      [[nodiscard]] uint32_t chip_id() const { return limits_.chip_id; }
      [[nodiscard]] bool is_a750() const { return limits_.chip_id == NM_ADRENO750_CHIP_ID; }
@@ -60,7 +60,7 @@ index 0ce28f9..9344933 100644
      // Adreno 750 (a7xx_gen3, has_gmem_vpc_attr_buf = true) VPC/PC attr-buf GMEM configuration
      // (Mesa 85fda3b36405 tu_cmd_buffer.cc:598-621, fd6_gmem_cache.h:97-105). No-op on A740.
 diff --git a/cpp/pm4-a740/src/gmem_a740.cpp b/cpp/pm4-a740/src/gmem_a740.cpp
-index 5f8f209..81db8e4 100644
+index d4d83e0..aa12a0e 100644
 --- a/cpp/pm4-a740/src/gmem_a740.cpp
 +++ b/cpp/pm4-a740/src/gmem_a740.cpp
 @@ -1474,7 +1474,10 @@ NmEmitStatus nm_a740_plan_gmem_tiles_mrt_for_chip(uint32_t chip_id,
@@ -101,10 +101,10 @@ index 5f8f209..81db8e4 100644
      const auto buf_sys = RB_BUFFER_CNTL(
          A7XX,
 diff --git a/cpp/pm4-a740/src/ib_writer.cpp b/cpp/pm4-a740/src/ib_writer.cpp
-index 8303a82..9e86106 100644
+index 3d4d4f3..9591810 100644
 --- a/cpp/pm4-a740/src/ib_writer.cpp
 +++ b/cpp/pm4-a740/src/ib_writer.cpp
-@@ -1158,20 +1158,22 @@ NmEmitStatus IbWriter::ensure_a740_3d_static_init() {
+@@ -1195,20 +1195,22 @@ NmEmitStatus IbWriter::ensure_a740_3d_static_init() {
      st = emit_pkt7(CP_WAIT_FOR_IDLE, nullptr, 0);
      if (st != NM_EMIT_OK) return st;
  
@@ -131,7 +131,7 @@ index 8303a82..9e86106 100644
          A6XX_SP_CHICKEN_BITS(.eolm_enable = true, .dword = a750 ? 0x10000400u : 0x10001400u),
          SP_CHICKEN_BITS_1(A7XX, .dword = a750 ? 0x00400000u : 0x00400400u),
          SP_CHICKEN_BITS_2(A7XX, .dword = a750 ? 0x00431800u : 0x00430800u),
-@@ -1180,7 +1182,7 @@ NmEmitStatus IbWriter::ensure_a740_3d_static_init() {
+@@ -1217,7 +1219,7 @@ NmEmitStatus IbWriter::ensure_a740_3d_static_init() {
          A6XX_SP_DBG_ECO_CNTL(.dword = 0x10000000u),
          PC_MODE_CNTL(A7XX, .dword = a750 ? 0x00003f1fu : 0x00001f1fu),
          PC_DBG_ECO_CNTL(A7XX, .dword = 0x00100000u),
@@ -140,7 +140,7 @@ index 8303a82..9e86106 100644
          VFD_DBG_ECO_CNTL(A7XX, .dword = 0x00008000u),
          SP_ISDB_CNTL(A7XX, .dword = 0u),
          SP_UNKNOWN_AE6A(A7XX, .dword = 0u),
-@@ -1189,7 +1191,7 @@ NmEmitStatus IbWriter::ensure_a740_3d_static_init() {
+@@ -1226,7 +1228,7 @@ NmEmitStatus IbWriter::ensure_a740_3d_static_init() {
          A6XX_SP_NC_MODE_CNTL_2(.dword = 0u),
          A6XX_SP_PERFCTR_SHADER_MASK(.dword = 0x3fu),
          GRAS_DBG_ECO_CNTL(A7XX, .dword = 0x00004800u),
@@ -150,7 +150,7 @@ index 8303a82..9e86106 100644
          RB_CCU_DBG_ECO_CNTL(A7XX, .dword = a750 ? 0x02082000u : 0x02080000u),
          RB_UNKNOWN_8E09(A7XX, .dword = 0x7u),
 diff --git a/cpp/pm4-a740/src/sysmem_3d.cpp b/cpp/pm4-a740/src/sysmem_3d.cpp
-index e6eb069..86ace08 100644
+index 84984d6..1954a16 100644
 --- a/cpp/pm4-a740/src/sysmem_3d.cpp
 +++ b/cpp/pm4-a740/src/sysmem_3d.cpp
 @@ -5,6 +5,7 @@
@@ -161,7 +161,7 @@ index e6eb069..86ace08 100644
  #include "pm4_a740/ib_writer.hpp"
  #include "pm4_a740/ubwc_a740.h"
  
-@@ -1221,8 +1222,8 @@ NmEmitStatus emit_sysmem_render_pass_begin_mrt(IbWriter &writer, const NmRenderP
+@@ -1225,8 +1226,8 @@ NmEmitStatus emit_sysmem_render_pass_begin_mrt(IbWriter &writer, const NmRenderP
          writer.set_sysmem_ccu_cntl_emitted(true);
      }
  
@@ -172,7 +172,7 @@ index e6eb069..86ace08 100644
      const auto ccu_cache = RB_CCU_CACHE_CNTL(
          A7XX,
          .depth_offset_hi = 0,
-@@ -1230,7 +1231,7 @@ NmEmitStatus emit_sysmem_render_pass_begin_mrt(IbWriter &writer, const NmRenderP
+@@ -1234,7 +1235,7 @@ NmEmitStatus emit_sysmem_render_pass_begin_mrt(IbWriter &writer, const NmRenderP
          .depth_cache_size = CCU_CACHE_SIZE_FULL,
          .depth_offset = 0,
          .color_cache_size = CCU_CACHE_SIZE_FULL,
@@ -356,10 +356,10 @@ index c4c13b4..dc5e106 100644
      return 0;
  }
 diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
-index 2d27f8c..0111fc5 100644
+index e36d934..82d0eea 100644
 --- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
 +++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
-@@ -1104,9 +1104,11 @@ static void nm_v2_note_error_once(const char *domain, NSInteger code, NSString *
+@@ -1105,9 +1105,11 @@ static void nm_v2_note_error_once(const char *domain, NSInteger code, NSString *
      return buf;
  }
  
@@ -374,7 +374,7 @@ index 2d27f8c..0111fc5 100644
                                                      uint32_t *outPerItem,
                                                      uint32_t *outPerSp,
                                                      uint64_t *outTotalBo) {
-@@ -1131,7 +1133,8 @@ static inline BOOL nm_v2_compute_a740_pvtmem_layout(uint32_t rawBytes,
+@@ -1132,7 +1134,8 @@ static inline BOOL nm_v2_compute_a740_pvtmem_layout(uint32_t rawBytes,
          return NO;
      }
      const uint32_t perSp = (uint32_t)perSp64;
@@ -384,7 +384,7 @@ index 2d27f8c..0111fc5 100644
      // Cap per-process PVT_MEM scratch BO to 256 MiB on >=10 GiB visible RAM systems (matching
      // Cyberpunk 2077's max-spill compute shaders) and 192 MiB on tighter-RAM systems, with an
      // optional NATIVE_METAL_MAX_PVTMEM_MIB override.
-@@ -30210,9 +30213,13 @@ - (id)_deviceWrapper {
+@@ -30874,9 +30877,13 @@ - (id)_deviceWrapper {
  
  - (NSString *)name {
      NMV2DeviceState *st = nm_v2_state(self);
@@ -401,7 +401,7 @@ index 2d27f8c..0111fc5 100644
  }
  - (uint64_t)registryID {
      NMV2DeviceState *st = nm_v2_state(self);
-@@ -30258,9 +30265,13 @@ - (uint64_t)cmdBufArgsSize { return 48; }
+@@ -30922,9 +30929,13 @@ - (uint64_t)cmdBufArgsSize { return 48; }
  - (uint64_t)featureProfile { return 10002; }
  - (NSString *)productName {
      NMV2DeviceState *st = nm_v2_state(self);
@@ -418,7 +418,7 @@ index 2d27f8c..0111fc5 100644
  }
  - (NSString *)vendorName { return @"Qualcomm (NVIDIA-compat)"; }
  - (id)newGLDrawable {
-@@ -30285,7 +30296,9 @@ - (void)setCommandDataCorruptModeSPI:(NSUInteger)mode { (void)mode; }
+@@ -30949,7 +30960,9 @@ - (void)setCommandDataCorruptModeSPI:(NSUInteger)mode { (void)mode; }
  - (void)setQosLevel:(NSUInteger)level { (void)level; }
  - (NSString *)familyName {
      NMV2DeviceState *st = nm_v2_state(self);
@@ -429,7 +429,7 @@ index 2d27f8c..0111fc5 100644
  }
  - (BOOL)supportsFeatureSet:(NSUInteger)featureSet {
      return (featureSet >= 10000 && featureSet <= 10005);
-@@ -30558,7 +30571,8 @@ - (void)cancelPeriodicUpdateResourcePoolPurgeability {}
+@@ -31223,7 +31236,8 @@ - (void)cancelPeriodicUpdateResourcePoolPurgeability {}
  - (NSUInteger)gpuCoreCount {
      NMV2DeviceState *st = nm_v2_state(self);
      if (st && st->_devInfo.gpu_core_count) return st->_devInfo.gpu_core_count;
@@ -439,7 +439,7 @@ index 2d27f8c..0111fc5 100644
      return 8;
  }
  - (uint64_t)recommendedMaxWorkingSetSize {
-@@ -31934,7 +31948,7 @@ - (NSMutableDictionary *)copyIOSurfaceSharedTextureProperties:(MTLTextureDescrip
+@@ -32599,7 +32613,7 @@ - (NSMutableDictionary *)copyIOSurfaceSharedTextureProperties:(MTLTextureDescrip
      }
  
      // ========================================================================
@@ -448,7 +448,7 @@ index 2d27f8c..0111fc5 100644
      // ========================================================================
      {
          static BOOL sDisableScanoutUbwc = NO;
-@@ -31944,11 +31958,15 @@ - (NSMutableDictionary *)copyIOSurfaceSharedTextureProperties:(MTLTextureDescrip
+@@ -32609,11 +32623,15 @@ - (NSMutableDictionary *)copyIOSurfaceSharedTextureProperties:(MTLTextureDescrip
              const char *e2 = getenv("NATIVE_METAL_DISABLE_SCANOUT_UBWC");
              sDisableScanoutUbwc = (e1 && e1[0] == '1') || (e2 && e2[0] == '1');
          });
@@ -466,7 +466,7 @@ index 2d27f8c..0111fc5 100644
              surfFourCC == 0x42475241u /* 'BGRA' */ &&
              (fmt == NM_FMT_BGRA8_UNORM || fmt == NM_FMT_BGRA8_UNORM_SRGB)) {
              const BOOL kernelUbwcOn = (nm_v2_device_scanout_ubwc_enabled(st->_dev) != 0u);
-@@ -31971,7 +31989,7 @@ - (NSMutableDictionary *)copyIOSurfaceSharedTextureProperties:(MTLTextureDescrip
+@@ -32636,7 +32654,7 @@ - (NSMutableDictionary *)copyIOSurfaceSharedTextureProperties:(MTLTextureDescrip
              } else {
                  NMV2_LOCK_RAW(st->_scanoutUbwcLock) {
                      for (NMV2ScanoutUbwcRoot *r in st->_scanoutUbwcRoots) {
@@ -475,7 +475,7 @@ index 2d27f8c..0111fc5 100644
                              r->_refCount.fetch_add(1u, std::memory_order_acq_rel);
                              r->_lastUsedSeq = ++st->_scanoutUbwcSeq;
                              sidecarRoot = r;
-@@ -31984,35 +32002,35 @@ - (NSMutableDictionary *)copyIOSurfaceSharedTextureProperties:(MTLTextureDescrip
+@@ -32649,35 +32667,35 @@ - (NSMutableDictionary *)copyIOSurfaceSharedTextureProperties:(MTLTextureDescrip
                      (desc.usage == MTLTextureUsageUnknown || (desc.usage & MTLTextureUsageRenderTarget) != 0);
                  if (canAllocSidecar) {
                      NmA740Ubwc4Layout ubwc{};
@@ -521,7 +521,7 @@ index 2d27f8c..0111fc5 100644
                                  nr->_pixelOffset = (uint32_t)ubwc.pixel_offset;
                                  nr->_pixelStride = ubwc.pixel_pitch;
                                  nr->_metaStride = ubwc.flag_pitch;
-@@ -32022,7 +32040,7 @@ - (NSMutableDictionary *)copyIOSurfaceSharedTextureProperties:(MTLTextureDescrip
+@@ -32687,7 +32705,7 @@ - (NSMutableDictionary *)copyIOSurfaceSharedTextureProperties:(MTLTextureDescrip
                                  NMV2_LOCK_RAW(st->_scanoutUbwcLock) {
                                      // Re-check in case another thread raced on the same surfId
                                      for (NMV2ScanoutUbwcRoot *ex in st->_scanoutUbwcRoots) {
@@ -530,7 +530,7 @@ index 2d27f8c..0111fc5 100644
                                              ex->_refCount.fetch_add(1u, std::memory_order_acq_rel);
                                              ex->_lastUsedSeq = ++st->_scanoutUbwcSeq;
                                              sidecarRoot = ex;
-@@ -32072,7 +32090,7 @@ - (NSMutableDictionary *)copyIOSurfaceSharedTextureProperties:(MTLTextureDescrip
+@@ -32737,7 +32755,7 @@ - (NSMutableDictionary *)copyIOSurfaceSharedTextureProperties:(MTLTextureDescrip
                          sidecarRoot->_res.token_kind, sidecarRoot->_res.token_flags,
                          NM_RES_TEXTURE_VIEW, NM_LAYOUT_UBWC_4,
                          0ULL, sidecarRoot->_res.size_bytes,
@@ -539,7 +539,7 @@ index 2d27f8c..0111fc5 100644
                      if (vrc == NM_V2_OK && viewInfo.token_id != 0) {
                          NMV2Texture *tex = [[NMV2Texture alloc] init];
                          tex->_device = (id<MTLDevice>)self;
-@@ -34844,7 +34862,7 @@ - (void)newLibraryWithDescriptor:(id)descriptor
+@@ -35510,7 +35528,7 @@ - (void)newLibraryWithDescriptor:(id)descriptor
      uint32_t pvtPerItem = 0u, pvtPerSp = 0u;
      if (fn->_pvtmemSizeBytes > 0u) {
          uint64_t pvtTotalBo = 0ULL;
@@ -548,7 +548,7 @@ index 2d27f8c..0111fc5 100644
              if (error) *error = nm_make_error(NM_V2_ERR_UNSUPPORTED, @"compute shader pvtmem size exceeds Adreno 740 limit");
              return nil;
          }
-@@ -35632,7 +35650,7 @@ - (void)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)de
+@@ -36289,7 +36307,7 @@ - (void)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)de
      if (vsFn->_pvtmemSizeBytes > 0u) {
          uint32_t perItem = 0u, perSp = 0u;
          uint64_t totalBo = 0ULL;
@@ -557,7 +557,7 @@ index 2d27f8c..0111fc5 100644
              !(vsPvtBO = [st _ensurePvtMemBOForTotalBytes:totalBo perItem:perItem perWave:vsFn->_pvtmemPerWave])) {
              nm_v2_resource_destroy(st->_dev, vsInfo.token_id, vsInfo.token_generation, vsInfo.token_kind, vsInfo.token_flags);
              nm_v2_resource_destroy(st->_dev, fsInfo.token_id, fsInfo.token_generation, fsInfo.token_kind, fsInfo.token_flags);
-@@ -35647,7 +35665,7 @@ - (void)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)de
+@@ -36304,7 +36322,7 @@ - (void)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)de
      if (fsFn->_pvtmemSizeBytes > 0u) {
          uint32_t perItem = 0u, perSp = 0u;
          uint64_t totalBo = 0ULL;
