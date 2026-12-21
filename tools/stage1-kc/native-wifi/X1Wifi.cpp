@@ -1162,8 +1162,10 @@ IOService *findX1Ethernet()
         if (OSIterator *it = IOService::getMatchingServices(match)) {
             while (OSObject *o = it->getNextObject()) {
                 IOService *intf = OSDynamicCast(IOService, o);
-                OSString *name = intf ? OSDynamicCast(OSString, intf->getProperty("IOInterfaceName")) : nullptr;
-                IOService *ctl = (name && name->isEqualTo("en0")) ? intf->getProvider() : nullptr;
+                // X1Ethernet publishes the infrastructure role before BSD assigns en0.
+                // The AWDL interface carries a distinct virtual role. Keep the provider check.
+                OSString *role = intf ? OSDynamicCast(OSString, intf->getProperty("IO80211InterfaceRole")) : nullptr;
+                IOService *ctl = (role && role->isEqualTo("Infrastructure")) ? intf->getProvider() : nullptr;
                 if (ctl && ctl->metaCast("X1Ethernet")) {
                     ctl->retain();
                     found = ctl;
@@ -1182,7 +1184,7 @@ void ethAttach()
 {
     IOService *svc = findX1Ethernet();
     if (!svc) {
-        xlog("en0: no X1Ethernet interface; frames stay inside the driver\n");
+        xlog("en0: no X1Ethernet role\n");
         return;
     }
     gEth.output = ethOutput;

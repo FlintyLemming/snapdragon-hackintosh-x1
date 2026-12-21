@@ -525,6 +525,13 @@ compile_obj(ean_src, ean_obj)
         "com.apple.kpi.unsupported": "18.0.0"
     },
     "personalities": {
+        "X1 ReadOnly SysCfg": {
+            "CFBundleIdentifier": "com.x1.driver.EAN",
+            "IOClass": "AppleDiagnosticDataAccessReadOnly",
+            "IOProviderClass": "IOResources",
+            "IOResourceMatch": "IOKit",
+            "IOMatchCategory": "AppleDiagnosticDataAccessReadOnly"
+        },
         "X1EAN": {
             "CFBundleIdentifier": "com.x1.driver.EAN",
             "IOClass": "X1EAN",

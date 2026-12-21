@@ -1,0 +1,61 @@
+--- a/ArmDTPlatform/ArmDTPlatform.cpp
++++ b/ArmDTPlatform/ArmDTPlatform.cpp
+@@ -58,7 +58,7 @@
+ 
+ const char *ArmDTPlatform::excludeList (void)
+ {
+-  return "()";
++  return "('options')";
+ }
+ 
+ long ArmDTPlatform::getGMTTimeOfDay (void)
+@@ -176,6 +176,49 @@
+   if (!IODTPlatformExpert::configure (provider)) {
+     return false;
+   }
++  // Backport UniXNU/ArmDTPlatform 6efa85bb: XNU IOKitInitializeTime waits up to
++  // 30 s for the "IORTC" resource when /arm-io/rtc is absent from the device tree.
++  IORegistryEntry *rtc = provider->childFromPath ("arm-io/rtc", gIODTPlane);
++  if (rtc != nullptr) {
++    rtc->release ();
++  } else {
++    publishResource ("IORTC");
++  }
++  // Board-specific DT fallback: MobileGestalt reads root "platform-name" for
++  // HardwarePlatform; SiriPreferenceExtension / sirittsd / axassetsd dereference
++  // it without a null check. Preserve any firmware-provided value and select
++  // Purwa ("x1p42100") vs Hamoa ("x1e80100") from root compatible.
++  if (provider->getProperty ("platform-name") == nullptr) {
++    bool isPurwa = false;
++    OSData *compat = OSDynamicCast (OSData, provider->getProperty ("compatible"));
++    if (compat != nullptr && compat->getBytesNoCopy () != nullptr) {
++      const char *buf = static_cast<const char *> (compat->getBytesNoCopy ());
++      const unsigned int len = compat->getLength ();
++      unsigned int pos = 0;
++      while (pos < len) {
++        unsigned int end = pos;
++        while (end < len && buf[end] != '\0') {
++          ++end;
++        }
++        const unsigned int tokLen = end - pos;
++        if ((tokLen == sizeof ("qcom,x1p42100") - 1 &&
++             memcmp (buf + pos, "qcom,x1p42100", tokLen) == 0) ||
++            (tokLen == sizeof ("qcom,x126100") - 1 &&
++             memcmp (buf + pos, "qcom,x126100", tokLen) == 0)) {
++          isPurwa = true;
++          break;
++        }
++        pos = end + 1;
++      }
++    }
++    char hamoaPlatform[] = "x1e80100";
++    char purwaPlatform[] = "x1p42100";
++    char *boardPlatform = isPurwa ? purwaPlatform : hamoaPlatform;
++    const unsigned int boardLen = isPurwa ? sizeof (purwaPlatform) : sizeof (hamoaPlatform);
++    if (!provider->setProperty ("platform-name", boardPlatform, boardLen)) {
++      IOLog ("ArmDTPlatform: platform-name unavailable\n");
++    }
++  }
+   if (platformStage == 2) {
+     platformStageReset ();
+   }

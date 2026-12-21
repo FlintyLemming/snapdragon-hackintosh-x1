@@ -3907,7 +3907,7 @@ static int x1SmcSysctl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sys
     if (toRegister) {
         toRegister->registerService();
         toRegister->release();
-        IOLog("X1AppleSmc: published minimal AppleSMC stand-in (type-1 only)\n");
+        IOLog("X1AppleSmc: published minimal AppleSMC stand-in (type-0/1)\n");
     }
     if (toTerminate) {
         toTerminate->terminate(kIOServiceSynchronous);

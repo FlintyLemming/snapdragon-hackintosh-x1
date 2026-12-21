@@ -60,6 +60,7 @@ IOReturn armcpu_spi_attach(uint32_t intid, bool edge, void (*handler)(void *), v
 
 #include "X1TlmmHidIrq.h"
 #include "X1Trackpad.h"
+#include "SnapI2CHID/ReportQueue.h"
 
 #define LOG_PREFIX "SnapI2CHID: "
 
@@ -109,9 +110,11 @@ static_assert(HID_PTP_SCROLL_PHASE_BEGAN == kHIDDispatchOptionPhaseBegan &&
 #define SNAP_I2C_HID_FEATURE_SET(dev, report, len) i2c_hid_set_report((dev), I2C_HID_TYPE_FEATURE, (report), (len))
 #endif
 
-/* Shared GENI serial-engine lock for Yoga Slim 7x where keyboard (0x3A) and
- * touchpad (0x2C) share I2C1 @ 0x00B80000. Recursive so deliver() -> request()
- * on the same work loop thread never self-deadlocks. */
+/* Shared GENI serial-engine & fDev leaf lock for Yoga Slim 7x where keyboard (0x3A)
+ * and touchpad (0x2C) share I2C1 @ 0x00B80000. Strict lock order (acyclic DAG):
+ *   WL_i (per-bus IOWorkLoop) -> L_hid (IOHIDDevice/DriverKit) -> gGeniBusLock (leaf).
+ * NEVER call handleReportWithTime()/releaseKeys() or wait on any work loop
+ * while holding gGeniBusLock, and NEVER enter fGate->runAction() from request(). */
 static IORecursiveLock *gGeniBusLock = nullptr;
 
 struct GeniBusLockGuard {
@@ -418,7 +421,6 @@ private:
     static IOReturn gatedStart(OSObject *owner, void *, void *, void *, void *);
     static IOReturn gatedStop(OSObject *owner, void *, void *, void *, void *);
     static IOReturn gatedRun(OSObject *owner, void *hid, void *mt, void *, void *);
-    static IOReturn gatedRequest(OSObject *owner, void *req, void *, void *, void *);
     static IOReturn gatedPtp(OSObject *owner, void *setup, void *, void *, void *);
     static IOReturn gatedPreSleep(OSObject *owner, void *, void *, void *, void *);
     static IOReturn gatedPostWake(OSObject *owner, void *, void *, void *, void *);
@@ -436,6 +438,7 @@ private:
     void notePtpReinit();
 
     void step(bool fromIrq = false);
+    void flushPendingReports();
     void syncIrqMode(uint64_t nowUs);
     void publishIrqTelemetry(bool force = false);
 #if SNAP_I2C_HID_LATENCY
@@ -532,7 +535,8 @@ private:
     void cancelTrackpadTest();
     X1TrackpadSwipe fSwipe;
 #endif
-    bool fStopping = false;
+    SnapHIDReportQueue *fPendingReports = nullptr;
+    volatile bool fStopping = false;
     volatile bool fSystemSuspended = false;
     int fSleepSlot = -1;
     IONotifier *fEventNotifier = nullptr;
@@ -843,7 +847,7 @@ kern_return_t x1_i2c_hid_start(kmod_info_t *, void *)
 {
     if (!gGeniBusLock)
         gGeniBusLock = IORecursiveLockAlloc();
-    return KERN_SUCCESS;
+    return gGeniBusLock ? KERN_SUCCESS : KERN_RESOURCE_SHORTAGE;
 }
 kern_return_t x1_i2c_hid_stop(kmod_info_t *, void *)
 {
