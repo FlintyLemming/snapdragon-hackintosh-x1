@@ -18,6 +18,95 @@ source = source[: source.rindex("\nmain()")]
 module = importlib.util.module_from_spec(spec)
 sys.modules["kc_build"] = module
 sys.path.insert(0, str(DVM / "scripts"))
+# Use best-fit gap placement + Best-Fit Decreasing (BFD) pre-allocation for native kext __DATA
+# so adding X1CdspNpu + X1Camera + FairPlayIOKit on asus-x1407qa fits kc27.bin's fragmented __DATA
+# gaps without altering native kext link/symbol-resolution order.
+_old_alloc = """        def allocate(segment, size, align):
+            low, high = regions[segment]
+            cursor = low
+            for start, end in sorted(used):
+                if end <= cursor:
+                    continue
+                if start >= cursor + size:
+                    break
+                cursor = (max(cursor, end) + align - 1) // align * align
+            if cursor + size > high:
+                gaps, at = [], low
+                for start, end in sorted(used) + [(high, high)]:
+                    if start > at:
+                        gaps.append(min(start, high) - at)
+                    at = max(at, end)
+                raise SystemExit(f'no room for a {size:#x}-byte native kext {segment} (largest gap {max(gaps, default=0):#x})')
+            used.append((cursor, cursor + size))
+            return NEW_BASE + cursor
+
+        current, native_exports = {}, {}"""
+_new_alloc = """        def _alloc_best_fit(segment, size, align):
+            low, high = regions[segment]
+            at = low
+            best = None
+            for start, end in sorted(used) + [(high, high)]:
+                if end <= at and start < high:
+                    continue
+                lim = min(start, high)
+                cand = (at + align - 1) // align * align
+                if lim >= cand + size:
+                    gap = lim - cand
+                    if best is None or gap < best[0]:
+                        best = (gap, cand)
+                if start >= high:
+                    break
+                at = max(at, end)
+            if best is None:
+                gaps, pos = [], low
+                for start, end in sorted(used) + [(high, high)]:
+                    if start > pos:
+                        gaps.append(min(start, high) - pos)
+                    pos = max(pos, end)
+                raise SystemExit(f'no room for a {size:#x}-byte native kext {segment} (largest gap {max(gaps, default=0):#x})')
+            chosen = best[1]
+            used.append((chosen, chosen + size))
+            return NEW_BASE + chosen
+
+        def _measure_data_size(obj_paths, data_reserve):
+            objs = [kc_native.Object(p) for p in obj_paths]
+            slots = []
+            for obj in objs:
+                for sect in obj.placed():
+                    seg, name = kc_native.PLACEMENT[(sect['segment'], sect['name'])]
+                    if seg != '__DATA':
+                        continue
+                    slot = next((e for e in slots if e[0] == name), None)
+                    if slot is None:
+                        slot = (name, [])
+                        slots.append(slot)
+                    slot[1].append((obj, sect))
+            cur = data_reserve
+            for _name, members in slots:
+                for _obj, sect in members:
+                    al = 1 << sect['align']
+                    cur = (cur + al - 1) // al * al + sect['size']
+            for obj in objs:
+                for sym in obj.symbols:
+                    if sym['type'] & 0x0e == 0 and sym['type'] & 1 and sym['value']:
+                        cur = (cur + 15) // 16 * 16 + sym['value']
+            return (cur + 15) // 16 * 16
+
+        _prealloc_data = {}
+        _data_reqs = [(_measure_data_size(json.loads(Path(sp['objects']).read_text()), 0xd0), sp['bundle']) for sp in natives]
+        for _sz, _bundle in sorted(_data_reqs, key=lambda x: (-x[0], x[1])):
+            _prealloc_data[_bundle] = (_sz, _alloc_best_fit('__DATA', _sz, 16))
+
+        def allocate(segment, size, align):
+            if segment == '__DATA' and current.get('bundle') in _prealloc_data:
+                pre_sz, pre_va = _prealloc_data.pop(current['bundle'])
+                assert pre_sz == size, f"{current['bundle']}: __DATA prealloc {pre_sz:#x} != {size:#x}"
+                return pre_va
+            return _alloc_best_fit(segment, size, align)
+
+        current, native_exports = {}, {}"""
+assert _old_alloc in source, "kc-build.py allocate() pattern changed"
+source = source.replace(_old_alloc, _new_alloc, 1)
 exec(compile(source, spec.origin, "exec"), module.__dict__)
 
 layout = json.loads(SEGADDRS_JSON.read_text())
