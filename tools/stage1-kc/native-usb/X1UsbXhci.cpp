@@ -26,6 +26,14 @@
 #include "X1UsbXhciABI.h"
 #include "X1UsbXhciPorts.h"
 #include "../native-display/X1PlatformShared.h"
+#if X1_USB4_HANDOFF && !defined(X1_BOARD_ASUS_X1407QA)
+#include "../native-usb4/X1Usb4Reservation.h"
+#if X1_USB4_PORT2
+#include "../native-usb4/X1Usb4ClockSample.h"
+#else
+#include "../native-usb4/X1Usb4Lease.h"
+#endif
+#endif
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
@@ -68,6 +76,12 @@ static constexpr X1Dwc3Desc kControllers[] = {
 };
 #endif
 static constexpr uint32_t kNumControllers = static_cast<uint32_t>(sizeof(kControllers) / sizeof(kControllers[0]));
+#if X1_USB4_HANDOFF && !defined(X1_BOARD_ASUS_X1407QA)
+// 在创建守护线程和 nub 之前确定，本次启动内不再释放。
+static uint32_t gExcludedBus = 0;
+static uint32_t gUsb4PortMask = 0;
+static bool gBootIdle = false;
+#endif
 
 static constexpr IOPhysicalAddress kAppsSmmuPhys = 0x15000000ULL;
 static constexpr uint32_t kAppsSmmuBytes = 0x100000u; // 1 MiB (qcom,x1e80100-smmu-500)
@@ -338,6 +352,10 @@ static void usbU3GuardianThread(void *, wait_result_t)
     const uint32_t mask = __atomic_load_n(&gValidControllerMask, __ATOMIC_ACQUIRE);
     for (uint32_t i = 0; i < kNumControllers; i++) {
         if (!(mask & (1u << i))) continue;
+#if X1_USB4_HANDOFF && !defined(X1_BOARD_ASUS_X1407QA)
+        if (kControllers[i].busNum == gExcludedBus ||
+            x1_usb4::isBusReservedForUsb4(gUsb4PortMask, kControllers[i].busNum)) continue;
+#endif
         IOMemoryDescriptor *md = IOMemoryDescriptor::withPhysicalAddress(
             kControllers[i].phys, kXhciWindowBytes, kIODirectionInOut);
         if (!md) continue;
@@ -1277,12 +1295,75 @@ class X1UsbManager : public IOService {
 
 public:
     bool start(IOService *provider) override;
+#if X1_USB4_HANDOFF && !defined(X1_BOARD_ASUS_X1407QA)
+    IOReturn callPlatformFunction(const OSSymbol *name, bool wait, void *a, void *b, void *c, void *d) override {
+#if X1_USB4_PORT2
+        if (name && name->isEqualTo(x1_usb4::kBootFunction)) {
+            if (!a) return kIOReturnBadArgument;
+            *static_cast<x1_usb4::BootState *>(a) = bootState;
+            return kIOReturnSuccess;
+        }
+#else
+        if (name && name->isEqualTo(x1_usb4::kHaltedFunction))
+            return gBootIdle ? kIOReturnSuccess : kIOReturnNotReady;
+        if (name && name->isEqualTo(x1_usb4::kUsbLease)) {
+            if (!a) return kIOReturnBadArgument;
+            auto *shared = x1PlatformShared();
+            const bool available = gBootIdle && gExcludedBus == x1_usb4::kReservedBus && !isInactive() &&
+                shared && !__atomic_load_n(&shared->systemSleeping, __ATOMIC_ACQUIRE);
+            return usbLease.process(*static_cast<const x1_usb4::LeaseRequest *>(a), available) ?
+                kIOReturnSuccess : kIOReturnNotReady;
+        }
+#endif
+        return IOService::callPlatformFunction(name, wait, a, b, c, d);
+    }
+#endif
 
 private:
+#if X1_USB4_HANDOFF && !defined(X1_BOARD_ASUS_X1407QA)
+#if X1_USB4_PORT2
+    x1_usb4::BootState bootState = x1_usb4::BootState::Unavailable;
+    void sampleClockConfig(const char *key);
+#else
+    x1_usb4::Port0Peer usbLease{};
+#endif
+#endif
     static void diagThreadEntry(void *arg, wait_result_t);
     void logUsbDiagnostics(const char *tag);
 };
 OSDefineMetaClassAndStructors(X1UsbManager, IOService)
+
+#if X1_USB4_HANDOFF && X1_USB4_PORT2 && !defined(X1_BOARD_ASUS_X1407QA)
+// 启动和已有诊断线程各阶段仅双读一次。IORegistry 只发布缓存，不提供触发器。
+void X1UsbManager::sampleClockConfig(const char *key)
+{
+    using namespace x1_usb4;
+    if (!port2::eligible(gExcludedBus, bootState) || isInactive()) return;
+    auto *shared = x1PlatformShared();
+    if (!shared || __atomic_load_n(&shared->systemSleeping, __ATOMIC_ACQUIRE)) return;
+    auto *md = IOMemoryDescriptor::withPhysicalAddress(kGccPhys, kGccSize, kIODirectionIn);
+    if (!md) { setProperty(key, "no-descriptor"); return; }
+    auto *map = md->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapInhibitCache | kIOMapReadOnly);
+    md->release();
+    if (!map || !map->getVirtualAddress() || map->getLength() != kGccSize) {
+        if (map) map->release();
+        setProperty(key, "no-map");
+        return;
+    }
+    const auto *base = reinterpret_cast<volatile const uint32_t *>(map->getVirtualAddress());
+    port2::Clocks sample{};
+    const auto result = port2::capture(gExcludedBus, bootState, [base,shared](uint32_t offset) {
+        if (__atomic_load_n(&shared->systemSleeping, __ATOMIC_ACQUIRE)) return UINT32_MAX;
+        const uint32_t value = base[offset / 4];
+        __asm__ volatile("dsb ld" ::: "memory");
+        return value;
+    }, sample);
+    map->release();
+    if (result == port2::Result::Stable) setProperty(key, &sample, sizeof(sample));
+    else setProperty(key, result == port2::Result::Changed ? "changed" : "no-data");
+    IOLog("[x1-usb] %s GCC stable=%u\n", key, unsigned(result == port2::Result::Stable));
+}
+#endif
 
 void X1UsbManager::diagThreadEntry(void *arg, wait_result_t)
 {
@@ -1291,6 +1372,10 @@ void X1UsbManager::diagThreadEntry(void *arg, wait_result_t)
     const char *tags[3] = { "t+8s", "t+25s", "t+60s" };
     for (int i = 0; i < 3; i++) {
         IOSleep(delaysSec[i] * 1000u);
+#if X1_USB4_HANDOFF && X1_USB4_PORT2 && !defined(X1_BOARD_ASUS_X1407QA)
+        const char *keys[] = { "X1Usb4GccV1At8", "X1Usb4GccV1At25", "X1Usb4GccV1At60" };
+        self->sampleClockConfig(keys[i]);
+#endif
 #if X1_USB_TOUCH_TEST
         if (!gUsbTouchTestRegistered) {
             sysctl_register_oid(&sysctl__debug_x1_usb_touch_test);
@@ -1312,6 +1397,10 @@ void X1UsbManager::logUsbDiagnostics(const char *tag)
     for (uint32_t idx = 0; idx < kNumControllers; idx++) {
         if ((validBits & (1u << idx)) == 0u) continue;
         const auto &desc = kControllers[idx];
+#if X1_USB4_HANDOFF && !defined(X1_BOARD_ASUS_X1407QA)
+        if (desc.busNum == gExcludedBus ||
+            x1_usb4::isBusReservedForUsb4(gUsb4PortMask, desc.busNum)) continue;
+#endif
         IOMemoryDescriptor *md = IOMemoryDescriptor::withPhysicalAddress(desc.phys, kXhciWindowBytes, kIODirectionInOut);
         if (!md) continue;
         IOMemoryMap *map = md->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapInhibitCache);
@@ -1482,17 +1571,33 @@ bool X1UsbManager::start(IOService *provider)
     bool connectedMask[kNumControllers] = {};
     uint16_t validSids[kNumControllers] = {};
     uint32_t validCount = 0;
+#if X1_USB4_HANDOFF && !defined(X1_BOARD_ASUS_X1407QA)
+    uint32_t portMask = 0;
+    PE_parse_boot_argn("x1-usb4", &portMask, sizeof(portMask));
+    gUsb4PortMask = ((portMask & ~0x5u) == 0u) ? portMask : 0u;
+    gExcludedBus = x1_usb4::reserveAtBoot(portMask) ? x1_usb4::kReservedBus : 0;
+    gBootIdle = false;
+#if X1_USB4_PORT2
+    bootState = gExcludedBus ? x1_usb4::BootState::Excluded : x1_usb4::BootState::Unavailable;
+#endif
+#endif
 
     // Pass 1: inspect, apply X1/X1P DWC3 host quirks, and cleanly halt all live controllers
     // BEFORE reprogramming APPS SMMU stream routes.
     for (uint32_t idx = 0; idx < kNumControllers; idx++) {
         const auto &desc = kControllers[idx];
-        IOMemoryDescriptor *md = IOMemoryDescriptor::withPhysicalAddress(desc.phys, kDwc3ProbeBytes, kIODirectionInOut);
+        bool excluded = false;
+#if X1_USB4_HANDOFF && !defined(X1_BOARD_ASUS_X1407QA)
+        excluded = (desc.busNum == gExcludedBus) ||
+                   x1_usb4::isBusReservedForUsb4(gUsb4PortMask, desc.busNum);
+#endif
+        IOMemoryDescriptor *md = IOMemoryDescriptor::withPhysicalAddress(desc.phys, kDwc3ProbeBytes,
+            excluded ? kIODirectionIn : kIODirectionInOut);
         if (!md) {
             IOLog("[x1-usb] %s @ %#llx: IOMemoryDescriptor failed\n", desc.name, (unsigned long long)desc.phys);
             continue;
         }
-        IOMemoryMap *map = md->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapInhibitCache);
+        IOMemoryMap *map = md->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapInhibitCache | (excluded ? kIOMapReadOnly : 0));
         md->release();
         if (!map) {
             IOLog("[x1-usb] %s @ %#llx: map failed\n", desc.name, (unsigned long long)desc.phys);
@@ -1519,6 +1624,32 @@ bool X1UsbManager::start(IOService *provider)
               desc.name, (unsigned long long)desc.phys, hciVer, capLen, maxSlots, maxPorts,
               usbcmd, usbsts, gctl, prtCapDir, snpsid);
 
+#if X1_USB4_HANDOFF && !defined(X1_BOARD_ASUS_X1407QA)
+        // 两次检查都通过才回执。条件变化或映射失败时仍隔离，禁止落回普通写路径。
+        if (excluded) {
+            using namespace x1_usb4;
+            if (enableHost && matchesDwc3(portMask, desc.phys, desc.busNum, desc.smmuSid,
+                                          capVer, hcs1, snpsid, gctl)) {
+                const Dwc3BootSample a{usbcmd, usbsts, mmioRead32(base, 0x420), mmioRead32(base, 0x430)};
+                const Dwc3BootSample b{mmioRead32(base, 0x20), mmioRead32(base, 0x24),
+                                       mmioRead32(base, 0x420), mmioRead32(base, 0x430)};
+                const auto result = classifyBoot(a, b);
+                gBootIdle = result == BootState::Idle;
+#if X1_USB4_PORT2
+                bootState = result;
+                sampleClockConfig("X1Usb4GccV1Boot");
+                setProperty("X1Usb4BootHalted", gBootIdle || result == BootState::Halted || result == BootState::HaltedPCD);
+                setProperty("X1Usb4BootPCD", result == BootState::HaltedPCD);
+                IOLog("[x1-usb] %s cmd/sts/usb2/usb3 A=%x/%x/%08x/%08x B=%x/%x/%08x/%08x\n",
+                      desc.name, a.cmd, a.sts, a.usb2, a.usb3, b.cmd, b.sts, b.usb2, b.usb3);
+#endif
+            }
+            IOLog("[x1-usb] %s excluded for Port %u before xHCI attach, boot_idle=%u\n",
+                  desc.name, x1_usb4::kReservedPort, unsigned(gBootIdle));
+            map->release();
+            continue;
+        }
+#endif
         bool hasConnectedPort = false;
         if (capLen >= 0x20u && capLen <= 0x100u && maxPorts > 0 && maxPorts <= 16) {
             for (uint32_t p = 0; p < maxPorts; p++) {
@@ -1631,6 +1762,13 @@ bool X1UsbManager::start(IOService *provider)
 
     IOLog("[x1-usb] X1UsbManager done: %u/%u controllers published\n",
           published, kNumControllers);
+#if X1_USB4_HANDOFF && !defined(X1_BOARD_ASUS_X1407QA)
+    setProperty("X1Usb4XhciReserved", gBootIdle);
+    setProperty("X1Usb4ExcludedBus", (unsigned long long)gExcludedBus, 32);
+#if X1_USB4_PORT2
+    setProperty("X1Usb4BootState", x1_usb4::bootStateName(bootState));
+#endif
+#endif
     if (published > 0) {
         retain();
         thread_t th = THREAD_NULL;

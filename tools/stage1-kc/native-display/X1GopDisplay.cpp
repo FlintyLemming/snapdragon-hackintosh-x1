@@ -33,6 +33,12 @@
 #include "X1DpuTiming.h"
 #include "X1EdpAux.h"
 #include "X1TypecDp.h"
+#if X1_USB4_HANDOFF && !defined(X1_BOARD_ASUS_X1407QA)
+#include "../native-usb4/X1Usb4Reservation.h"
+#if !X1_USB4_PORT2
+#include "../native-usb4/X1Usb4Lease.h"
+#endif
+#endif
 #include "X1DpuPcc.h"
 #include "X1Dpu10Bit.h"
 #include "X1CpuFreq.h"
@@ -141,6 +147,12 @@ static int gX1ExternalRates = 0;
 static uint32_t gX1DpRecoveries = 0;
 static bool gX1SecondPort = false;
 static x1_typec_dp::DpConnectors gX1DpConnectors{};
+#if X1_USB4_HANDOFF && !defined(X1_BOARD_ASUS_X1407QA)
+static x1_usb4::ReservedPan gUsb4Pan{};
+#if !X1_USB4_PORT2
+static x1_usb4::Port0Peer gUsb4DisplayLease{};
+#endif
+#endif
 static char *gX1Dp0DpuDump = nullptr;   // allocated on first ctl=13/15 (keeps __DATA small)
 static constexpr size_t kX1Dp0DpuDumpCap = 6144u;
 // 4.53 (G4e): UBWC 4.0 compressed scanout mode (0=off/linear, 1=kernel 3-band pattern, 2=Sidecar UBWC BO)
@@ -3130,6 +3142,9 @@ static void x1GlinkKick(void *)
 
 static void x1PmicStateCb(void *, QcomGlinkChannel *, int up)
 {
+#if X1_USB4_HANDOFF && !defined(X1_BOARD_ASUS_X1407QA)
+    gUsb4Pan.invalidate();
+#endif
     gX1PmicUp = (up != 0);
     x1BattInvalidateTelemetryLocked();
     if (auto *pan = __atomic_load_n(&gX1TypecPan, __ATOMIC_ACQUIRE)) {
@@ -3204,7 +3219,13 @@ static void x1PmicRecvCb(void *, QcomGlinkChannel *, const uint8_t *data, uint32
     if (hdr.owner == x1_batt::kOwnerAltmode) {
         if (auto *tp = x1TypecState()) {
             tp->rxTotal++;
-            if (hdr.opcode == x1_batt::kOpPanCmd) tp->panReplyDeadline = 0;
+            if (hdr.opcode == x1_batt::kOpPanCmd) {
+#if X1_USB4_HANDOFF && !defined(X1_BOARD_ASUS_X1407QA)
+                // GLINK 收包先于轮询超时处理，迟到的回复不能让旧快照重新有效。
+                gUsb4Pan.checkDeadline(mach_absolute_time(), tp->panReplyDeadline);
+#endif
+                tp->panReplyDeadline = 0;
+            }
             tp->lastOpcode = hdr.opcode;
             tp->lastLen = len;
             auto &entry = tp->log[tp->logHead % 8u];
@@ -3222,6 +3243,13 @@ static void x1PmicRecvCb(void *, QcomGlinkChannel *, const uint8_t *data, uint32
             tp->logHead++;
             if (tp->logCount < 8u) tp->logCount++;
 
+#if X1_USB4_HANDOFF && !defined(X1_BOARD_ASUS_X1407QA)
+            // 未解码的旧式 0x13 或损坏的 0x16 也可能对应拔出。
+            if (gX1DpConnectors.reserved && ((hdr.opcode & 0xffu) == 0x13u ||
+                ((hdr.opcode & 0xffu) == x1_batt::kOpPanNotif &&
+                 (len != sizeof(x1_batt::PanNotifMsg) || data[12] >= 3))))
+                gUsb4Pan.invalidate();
+#endif
             if ((hdr.opcode & 0xFFu) == x1_batt::kOpPanNotif && len == sizeof(x1_batt::PanNotifMsg)) {
                 x1_batt::PanNotifMsg pm;
                 memcpy(&pm, data, sizeof(pm));
@@ -3248,8 +3276,21 @@ static void x1PmicRecvCb(void *, QcomGlinkChannel *, const uint8_t *data, uint32
                     ps.vid = pm.vid;
                     ps.events++;
                     const bool restarting = pm.vid == 0 && mach_absolute_time() < tp->panRestartDeadline;
-                    gX1DpConnectors.update(port, x1_typec_dp::packPort(ps.orientation, ps.mux, ps.pinAssign,
-                                                                       ps.svid, ps.hpd), restarting);
+                    const uint32_t packed = x1_typec_dp::packPort(ps.orientation, ps.mux, ps.pinAssign,
+                                                                  ps.svid, ps.hpd);
+#if X1_USB4_HANDOFF && !defined(X1_BOARD_ASUS_X1407QA)
+                    if (gX1DpConnectors.reserved)
+                        gUsb4Pan.notify(port, (pm.type != 2 || pm.reserved || (hdr.opcode & 0xff00u)) ? 0 : packed,
+                                        pm.svid, pm.flags, pm.ext[0], pm.ext[1], pm.vid);
+#if X1_USB4_PORT2
+                    if (gX1DpConnectors.excludes(port) && gUsb4Pan.samples <= 32u)
+                        IOLog("X1Usb4PAN2: type=%u op=%08x o=%u mux=%u r=%u vid=%04x svid=%04x "
+                              "flags=%08x tail=%08x/%08x gen=%llu n=%u\n", hdr.type, hdr.opcode,
+                              pm.orientation, pm.mux, pm.reserved, pm.vid, pm.svid, pm.flags,
+                              pm.ext[0], pm.ext[1], (unsigned long long)gUsb4Pan.generation, gUsb4Pan.samples);
+#endif
+#endif
+                    gX1DpConnectors.update(port, packed, restarting);
                     tp->pendingAckMask |= (1u << port);
                     IOLog("X1TypecPAN: port=%u o=%u mux=%u op=0x%08x svid=0x%04x paySvid=0x%04x ext=0x%02x pin=0x%x hpd=%d irq=%d\n",
                           port, pm.orientation, pm.mux, hdr.opcode, svid, pm.svid, ext,
@@ -3586,6 +3627,9 @@ static void x1BattPollStepLocked()
             if (auto *tp = x1TypecState()) {
                 const uint64_t now = mach_absolute_time();
                 if (tp->panReplyDeadline && now >= tp->panReplyDeadline) {
+#if X1_USB4_HANDOFF && !defined(X1_BOARD_ASUS_X1407QA)
+                    gUsb4Pan.invalidate();
+#endif
                     tp->panReplyDeadline = 0;
                     tp->enableSent = false;
                 }
@@ -3978,6 +4022,9 @@ static void x1AdspPauseGlinkCb(void *)
 {
     if (!gX1BattLock) gX1BattLock = IOLockAlloc();
     IOLockLock(gX1BattLock);
+#if X1_USB4_HANDOFF && !defined(X1_BOARD_ASUS_X1407QA)
+    gUsb4Pan.invalidate();
+#endif
     gX1BattRunning = false;
     IOLockUnlock(gX1BattLock);
     if (gX1BattCall)
@@ -4323,6 +4370,37 @@ SYSCTL_OID_MANUAL(_debug, OID_AUTO, x1_vpu_ctrl, CTLTYPE_INT | CTLFLAG_RW | CTLF
             nullptr, 0, x1VpuCtrlSysctl, "I",
             "X1 5.39: VPU33 control (0=close sessions, 1=RO probe, 2=boot+SYS_INIT, 3=HEVC selftest, 4=AVC selftest, 20-22=dec selftest)");
 
+#if X1_USB4_HANDOFF && !defined(X1_BOARD_ASUS_X1407QA)
+// 采样和采集状态必须在同一把锁下读取。睡眠前以及唤醒前的缓存均作废。
+static bool x1ReservedPanLocked(x1_usb4::ReservedPan &sample)
+{
+    const auto *pan = __atomic_load_n(&gX1TypecPan, __ATOMIC_ACQUIRE);
+    const bool online = gX1BattRunning && gX1PmicUp && pan &&
+        !x1_usb4::panReplyExpired(mach_absolute_time(), pan->panReplyDeadline) &&
+        __atomic_load_n(&gX1TypecPanEnable, __ATOMIC_ACQUIRE) == 3 &&
+        !__atomic_load_n(&gX1CpuGovSleeping, __ATOMIC_ACQUIRE);
+    if (online) sample = gUsb4Pan;
+    return online;
+}
+
+static bool x1ReservedPanSnapshot(x1_usb4::ReservedPan &sample)
+{
+    if (!gX1BattLock || !gX1DpConnectors.reserved) return false;
+    IOLockLock(gX1BattLock);
+    const bool online = x1ReservedPanLocked(sample);
+    IOLockUnlock(gX1BattLock);
+    return online;
+}
+
+static void x1InvalidateReservedPan()
+{
+    if (!gX1BattLock || !gX1DpConnectors.reserved) return;
+    IOLockLock(gX1BattLock);
+    gUsb4Pan.invalidate();
+    IOLockUnlock(gX1BattLock);
+}
+#endif
+
 static int x1TypecStatusSysctl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req)
 {
     (void)oidp; (void)arg1; (void)arg2;
@@ -4344,6 +4422,18 @@ static int x1TypecStatusSysctl(struct sysctl_oid *oidp, void *arg1, int arg2, st
             tp->ucsi.conn[1].connected ? 1 : 0, tp->ucsi.conn[1].partnerFlags, tp->ucsi.conn[1].partnerType, tp->ucsi.conn[1].altSvid[0], tp->ucsi.conn[1].altSvid[1], tp->ucsi.conn[1].altMid[0],
             tp->ucsi.conn[2].connected ? 1 : 0, tp->ucsi.conn[2].partnerFlags, tp->ucsi.conn[2].partnerType, tp->ucsi.conn[2].altSvid[0], tp->ucsi.conn[2].altSvid[1], tp->ucsi.conn[2].altMid[0]);
     }
+#if X1_USB4_HANDOFF && !defined(X1_BOARD_ASUS_X1407QA)
+    if (gX1BattLock && gX1DpConnectors.reserved) {
+        x1_usb4::ReservedPan sample{};
+        const bool online = x1ReservedPanSnapshot(sample);
+        const auto cable = sample.cable();
+        const size_t n = strlen(out);
+        snprintf(out + n, sizeof(out) - n,
+                 " u4p%u(gen=%llu,n=%u,online=%u,probe=%u,candidate_eudo=0x%08x)", x1_usb4::kReservedPort,
+                 (unsigned long long)sample.generation, sample.samples, unsigned(online),
+                 unsigned(online && sample.probeCandidate()), cable.eudo);
+    }
+#endif
     return SYSCTL_OUT(req, out, strlen(out) + 1u);
 }
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, x1_typec_status, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_ANYBODY | CTLFLAG_LOCKED,
@@ -4390,9 +4480,14 @@ static int x1TypecPanSysctl(struct sysctl_oid *oidp, void *arg1, int arg2, struc
     if (err == 0 && req->newptr != USER_ADDR_NULL) {
         if (val < 0) val = 0;
         if (val > 3) val = 3;
+        auto *lock = gX1BattLock;
+        if (lock) IOLockLock(lock);
+#if X1_USB4_HANDOFF && !defined(X1_BOARD_ASUS_X1407QA)
+        // 同锁提交模式和代数，避免 2 -> 3 的读者看见上一次会话的通知。
+        if (lock && gX1DpConnectors.reserved) gUsb4Pan.invalidate();
+#endif
         __atomic_store_n(&gX1TypecPanEnable, val, __ATOMIC_RELEASE);
-        if (val && gX1BattLock) {
-            IOLockLock(gX1BattLock);
+        if (val && lock) {
             gX1UcsiDeferred = false;
             if (auto *pan = __atomic_load_n(&gX1TypecPan, __ATOMIC_ACQUIRE)) {
                 pan->panRefreshDeadline = 0;
@@ -4400,8 +4495,8 @@ static int x1TypecPanSysctl(struct sysctl_oid *oidp, void *arg1, int arg2, struc
                     (pan->ucsi.step == x1_batt::UcsiSession::Version && !pan->ucsi.reading)))
                     pan->ucsi = {};
             }
-            IOLockUnlock(gX1BattLock);
         }
+        if (lock) IOLockUnlock(lock);
     }
     return err;
 }
@@ -4562,6 +4657,12 @@ static int x1DpUsbSysctl(struct sysctl_oid *oidp, void *, int, struct sysctl_req
     auto *shared = x1PlatformShared();
     if (!link || !shared || !link->lock) return ENODEV;
     IOLockLock(link->lock);
+#if X1_USB4_HANDOFF && !defined(X1_BOARD_ASUS_X1407QA)
+    if (gX1DpConnectors.excludes(link->portIndex)) {
+        IOLockUnlock(link->lock);
+        return EBUSY;
+    }
+#endif
     const uint32_t bus = displayUsbBus(link->portIndex);
     const bool allowed = bus && link->pipeActive && link->edidSum.product == 0xbc5au &&
         !strcmp(link->edidSum.mfg, "CYS") && link->generation == gX1DpConnectors.changes() &&
@@ -4805,6 +4906,9 @@ static IOReturn x1SystemSleepWakeHandler(void *, void *, UInt32 messageType, IOS
                 gpuFn();
         }
         __atomic_store_n(&gX1CpuGovSleeping, 1, __ATOMIC_RELEASE);
+#if X1_USB4_HANDOFF && !defined(X1_BOARD_ASUS_X1407QA)
+        x1InvalidateReservedPan();
+#endif
         if (gX1CpuFreqReady)
             (void)x1CpuFreqSetAllClustersKhz(kX1OppKhz[0]);
         if (messageArgument)
@@ -4814,6 +4918,9 @@ static IOReturn x1SystemSleepWakeHandler(void *, void *, UInt32 messageType, IOS
     case kIOMessageSystemWillPowerOn: {
         IOLog("[x1-sleep] Driver PostWake coordinator resuming\n");
         __atomic_store_n(&gX1BattWakeReapply, 1, __ATOMIC_RELEASE);
+#if X1_USB4_HANDOFF && !defined(X1_BOARD_ASUS_X1407QA)
+        x1InvalidateReservedPan();
+#endif
         __atomic_store_n(&gX1CpuGovSleeping, 0, __ATOMIC_RELEASE);
         const int gov = __atomic_load_n(&gX1CpuFreqGov, __ATOMIC_ACQUIRE);
         if (gX1CpuFreqReady && gov >= 1)
@@ -5074,6 +5181,18 @@ static void x1Dpu90HzThreadCall(thread_call_param_t p0, thread_call_param_t p1)
 bool XnuDisplay::start(IOService *provider)
 {
     if (fPanel) return startExternalHead(provider);
+#if X1_USB4_HANDOFF && !defined(X1_BOARD_ASUS_X1407QA)
+    uint32_t portMask = 0;
+    PE_parse_boot_argn("x1-usb4", &portMask, sizeof(portMask));
+    gX1DpConnectors.reserved = x1_usb4::reserveAtBoot(portMask);
+    // 同步按掩码避让 Port 0 / Port 2（硬屏蔽 bit 1 管理网卡口）
+    gX1DpConnectors.reservedMask = ((portMask & ~0x7u) == 0u) ? portMask : 0u;
+    if (gX1DpConnectors.reserved || gX1DpConnectors.reservedMask != 0u) {
+        setProperty("X1Usb4DisplayReserved", true);
+        setProperty("X1Usb4DisplayPort", (unsigned long long)x1_usb4::kReservedPort, 32);
+        setProperty("X1Usb4DisplayReservedMask", (unsigned long long)gX1DpConnectors.reservedMask, 32);
+    }
+#endif
     (void)x1PlatformSharedInit();
 #ifdef X1_BOARD_ASUS_X1407QA
     static constexpr uint32_t kDefaultRefreshHz = 60u;
@@ -6383,6 +6502,39 @@ IOReturn XnuDisplay::callPlatformFunction(const OSSymbol *functionName, bool wai
                                           void *param1, void *param2, void *param3, void *param4)
 {
     if (functionName) {
+#if X1_USB4_HANDOFF && !defined(X1_BOARD_ASUS_X1407QA)
+        if (functionName->isEqualTo(x1_usb4::kPanFunction)) {
+            if (!param1) return kIOReturnBadArgument;
+            const bool valid = x1ReservedPanSnapshot(*static_cast<x1_usb4::ReservedPan *>(param1));
+            return valid ? kIOReturnSuccess : kIOReturnNotReady;
+        }
+        if (functionName->isEqualTo("X1Usb4PanPortV1")) {
+            const uintptr_t portIdx = reinterpret_cast<uintptr_t>(param1);
+            if (portIdx >= 3u || !param2 || !param3) return kIOReturnBadArgument;
+            auto *tp = __atomic_load_n(&gX1TypecPan, __ATOMIC_ACQUIRE);
+            if (!tp) return kIOReturnNotReady;
+            const auto &p = tp->ports[portIdx];
+            if (!p.valid) return kIOReturnNotReady;
+            *static_cast<uint32_t *>(param2) = x1_typec_dp::packPort(p.orientation, p.mux, p.pinAssign, p.svid, p.hpd);
+            *static_cast<uint32_t *>(param3) = uint32_t(p.extByte);
+            return kIOReturnSuccess;
+        }
+#if !X1_USB4_PORT2
+        if (functionName->isEqualTo(x1_usb4::kDisplayLease)) {
+            if (!param1 || !gX1BattLock) return kIOReturnNotReady;
+            const auto &request = *static_cast<const x1_usb4::LeaseRequest *>(param1);
+            auto *shared = x1PlatformShared();
+            x1_usb4::PanSnapshot now{};
+            IOLockLock(gX1BattLock);
+            const bool available = shared && !__atomic_load_n(&shared->systemSleeping, __ATOMIC_ACQUIRE) &&
+                gX1DpConnectors.excludes(0) && gX1DpConnectors.candidate() != 0 &&
+                x1ReservedPanLocked(now) && request.initial.unchanged(now);
+            const bool ok = gUsb4DisplayLease.process(request, available);
+            IOLockUnlock(gX1BattLock);
+            return ok ? kIOReturnSuccess : kIOReturnNotReady;
+        }
+#endif
+#endif
         if (functionName->isEqualTo("X1BrightnessStep")) {
             if (!fBacklightEnabled)
                 return kIOReturnUnsupported;
@@ -9736,6 +9888,12 @@ int XnuDisplay::dp0MirrorCtl(int cmd)
         return ENODEV;
     }
     if (st->lock) IOLockLock(st->lock);
+#if X1_USB4_HANDOFF && !defined(X1_BOARD_ASUS_X1407QA)
+    if (gX1DpConnectors.excludes(st->portIndex)) {
+        IOLockUnlock(st->lock);
+        return EBUSY;
+    }
+#endif
     if (cmd == 13 && (gX1DpConnectors.candidate() != st->portIndex ||
                       gX1DpConnectors.changes() != st->generation ||
                       !desktopPort(gX1DpConnectors.info(st->portIndex)))) {

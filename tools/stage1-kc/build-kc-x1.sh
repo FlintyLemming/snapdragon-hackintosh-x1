@@ -5,6 +5,7 @@
 # 3. 编译净室 X1SoftwareAES 原生 kext 对象并生成本地 JSON 描述文件；
 # 4. 合成 build/efi/kc-x1.macho（MH_FILESET）与 build/efi/kc-x1.macho.adt。
 # 27.3 候选用 X1_KC_PROFILE=26C60，对照用 26C60-control，产物在 build/xnu-x1/<配置>/efi。
+# 启用三口 USB4 / 雷电 4 驱动（仅支持 X1_BOARD=lenovo-83ed）：先用 tools/usb4/extract-uc-fw.sh 提取固件，再加 X1_BOARD=lenovo-83ed X1_KC_PROFILE=26C60 X1_USB4=1。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -47,6 +48,58 @@ else
   X1_DISPLAY_GAMUT="${X1_DISPLAY_GAMUT:-${X1E_DISPLAY_GAMUT:-}}"
 fi
 export WIFI_ADDON WIFI_BACKEND BT_ADDON X1_DISPLAY_GAMUT
+
+# Optional 3-port USB4 / Thunderbolt 4 build (lenovo-83ed only; default 0, legacy X1E_USB4* env fallback).
+X1_USB4="${X1_USB4:-${X1E_USB4:-0}}"
+X1_USB4_U1="${X1_USB4_U1:-${X1E_USB4_U1:-0}}"
+X1_USB4_FW_CHECK="${X1_USB4_FW_CHECK:-${X1E_USB4_FW_CHECK:-0}}"
+X1_USB4_ID_CHECK="${X1_USB4_ID_CHECK:-${X1E_USB4_ID_CHECK:-0}}"
+X1_USB4_COLD_CHECK="${X1_USB4_COLD_CHECK:-${X1E_USB4_COLD_CHECK:-0}}"
+X1_USB4_HANDOFF="${X1_USB4_HANDOFF:-${X1E_USB4_HANDOFF:-0}}"
+X1_USB4_R1="${X1_USB4_R1:-${X1E_USB4_R1:-0}}"
+X1_USB4_PORT2="${X1_USB4_PORT2:-${X1E_USB4_PORT2:-0}}"
+if [ "$X1_USB4" = "1" ]; then
+  X1_USB4_U1=1
+  X1_USB4_FW_CHECK=1
+  X1_USB4_ID_CHECK=1
+  X1_USB4_COLD_CHECK=1
+  X1_USB4_HANDOFF=1
+  X1_USB4_R1=1
+fi
+export X1_USB4 X1_USB4_U1 X1_USB4_FW_CHECK X1_USB4_ID_CHECK X1_USB4_COLD_CHECK X1_USB4_HANDOFF X1_USB4_R1 X1_USB4_PORT2
+USB4_ADDON=()
+if [ "$X1_USB4" = "1" ] || [ "$X1_USB4_U1" = "1" ] || [ "$X1_USB4_FW_CHECK" = "1" ] || \
+   [ "$X1_USB4_ID_CHECK" = "1" ] || [ "$X1_USB4_COLD_CHECK" = "1" ] || \
+   [ "$X1_USB4_HANDOFF" = "1" ] || [ "$X1_USB4_R1" = "1" ] || [ "$X1_USB4_PORT2" = "1" ]; then
+  if [ "$X1_BOARD" != "lenovo-83ed" ]; then
+    echo "ERROR: X1_USB4=1 is only supported on X1_BOARD=lenovo-83ed (X1_BOARD=$X1_BOARD lacks Purwa USB4 router/retimer/TLMM/bus-mapping support)" >&2
+    exit 1
+  fi
+fi
+if [ "$X1_USB4_U1" = "1" ]; then
+  [[ "${X1_KC_PROFILE:-legacy}" == 26C60 ]] || { echo 'USB4 U1 requires X1_KC_PROFILE=26C60' >&2; exit 1; }
+fi
+if [ "$X1_USB4_FW_CHECK" = "1" ]; then
+  [[ "$X1_USB4_U1" == 1 && "${WIFI_ADDON:-1}" == 1 ]] || {
+    echo 'USB4 firmware check requires X1_USB4_U1=1 and WIFI_ADDON=1' >&2; exit 1; }
+  USB4_ADDON+=(--usb4-uc)
+fi
+if [ "$X1_USB4_ID_CHECK" = "1" ] && [ "$X1_USB4_FW_CHECK" != "1" ]; then
+  echo 'USB4 identity check requires X1_USB4_FW_CHECK=1' >&2; exit 1
+fi
+if [ "$X1_USB4_COLD_CHECK" = "1" ] && [ "$X1_USB4_ID_CHECK" != "1" ]; then
+  echo 'USB4 cold check requires X1_USB4_ID_CHECK=1' >&2; exit 1
+fi
+if [ "$X1_USB4_HANDOFF" = "1" ] && [ "$X1_USB4_COLD_CHECK" != "1" ] && [ "$X1_USB4_PORT2" != "1" ]; then
+  echo 'USB4 handoff requires X1_USB4_COLD_CHECK=1' >&2; exit 1
+fi
+if [ "$X1_USB4_R1" = "1" ] && [ "$X1_USB4_HANDOFF" != "1" ]; then
+  echo 'USB4 R1 requires X1_USB4_HANDOFF=1' >&2; exit 1
+fi
+if [ "$X1_USB4_PORT2" = "1" ]; then
+  [[ "$X1_USB4_U1" == 1 && "$X1_USB4_FW_CHECK" == 0 && "${WIFI_ADDON:-1}" == 1 ]] || {
+    echo 'Port 2 requires X1_USB4_U1=1, X1_USB4_FW_CHECK=0, WIFI_ADDON=1' >&2; exit 1; }
+fi
 
 # 每台机器自己的序列号、MAC 前缀与磁盘布局（tools/gen-identity.py + tools/detect-disk-layout.py 生成）
 MACHINE_ENV="${X1_MACHINE_ENV:-${X1E_MACHINE_ENV:-$ROOT/config/machine.env}}"
@@ -97,6 +150,11 @@ if [ "$KCONF" != "DEVELOPMENT" ]; then KCONF_SUFFIX="-${KCONF_LC}"; fi
 KC_KERNEL="$WORK/kernel-x1-kc${KCONF_SUFFIX}.macho"
 SEG_SH="$WORK/segaddrs${KCONF_SUFFIX}.sh"
 SEG_JSON="$WORK/segaddrs${KCONF_SUFFIX}.json"
+
+USB4_DIR="$ROOT/tools/stage1-kc/native-usb4"
+USB4_OUT="$WORK/native-kexts${KCONF_SUFFIX}/X1Usb4"
+export USB4_DIR USB4_OUT
+mkdir -p "$USB4_OUT"
 
 if [[ "$DARWIN_VERSION" == 27.3.0 ]]; then
   [[ -s "$OUT_EFI/kc-x1${KCONF_SUFFIX}.macho.trustcache" ]] || {
@@ -391,7 +449,11 @@ compile_obj(nvme_src, nvme_obj, extra_flags=nvme_flags)
 
 # stage 3.1: bare-metal GOP display (IOMobileFramebufferLegacy) + software Metal device (XnuCpuMetal)
 disp_obj = disp_out / "X1GopDisplay.o"
-disp_flags = []
+handoff_flags = ["-DX1_USB4_HANDOFF=1"] if os.environ.get("X1_USB4_HANDOFF") == "1" else []
+port2_observer = os.environ.get("X1_USB4_PORT2") == "1"
+if port2_observer:
+    handoff_flags = ["-DX1_USB4_HANDOFF=1", "-DX1_USB4_PORT2=1"]
+disp_flags = handoff_flags.copy()
 if os.environ.get("X1_KC_PROFILE") == "26C60":
     disp_flags.append("-DX1_IOMFB_26C60=1")
 compile_obj(disp_src, disp_obj, extra_flags=disp_flags)
@@ -648,7 +710,7 @@ if usb_abi.count(device_slot) != 1:
 usb_abi = usb_abi.replace(device_slot,
     "virtual IOUSBHostDevice *opaque299_226219(unsigned int, unsigned short, unsigned int);")
 (usb_out / "X1UsbXhciABI.h").write_text(usb_abi)
-usb_flags = ["-I", str(usb_out), "-Wno-deprecated-declarations"]
+usb_flags = ["-I", str(usb_out), "-Wno-deprecated-declarations"] + handoff_flags
 if os.environ.get("X1_USB_TOUCH_TEST") == "1":
     usb_flags.append("-DX1_USB_TOUCH_TEST=1")
 compile_obj(usb_src, usb_obj, extra_flags=usb_flags)
@@ -1059,6 +1121,66 @@ if os.environ.get("X1_CAMERA_LINUX"):
         }
     }, indent=2) + "\n")
 
+# USB4 / Thunderbolt 4: X1Usb4 (lenovo-83ed opt-in clean-room Host Router + XDomain/ThunderboltIP; inert unless boot-arg x1-usb4)
+if os.environ.get("X1_USB4_U1") == "1":
+    usb4_dir = Path(os.environ["USB4_DIR"]).resolve()
+    usb4_out = Path(os.environ["USB4_OUT"]).resolve()
+    usb4_objs = []
+    usb4_svc_obj = usb4_out / "X1Usb4.o"
+    usb4_flags = [f"-I{usb4_dir}", f"-I{disp_inc}"] + handoff_flags
+    if os.environ.get("X1_USB4_FW_CHECK") == "1":
+        usb4_flags.append("-DX1_USB4_FW_CHECK=1")
+    if os.environ.get("X1_USB4_ID_CHECK") == "1":
+        usb4_flags.append("-DX1_USB4_ID_CHECK=1")
+    if os.environ.get("X1_USB4_COLD_CHECK") == "1":
+        usb4_flags.append("-DX1_USB4_COLD_CHECK=1")
+    if os.environ.get("X1_USB4_R1") == "1":
+        usb4_flags.append("-DX1_USB4_R1=1")
+        if not port2_observer:
+            usb4_flags.append(f"-I{net_inc}")
+        usb4_rpmh_obj = usb4_out / "QcomRpmh.o"
+        compile_obj(disp_inc / "QcomRpmh.c", usb4_rpmh_obj, extra_flags=[f"-I{usb4_dir}", f"-I{disp_inc}"], is_c=True)
+        usb4_objs.append(str(usb4_rpmh_obj))
+    compile_obj(usb4_dir / ("X1Usb4Observer.cpp" if port2_observer else "X1Usb4.cpp"), usb4_svc_obj, extra_flags=usb4_flags)
+    usb4_objs.append(str(usb4_svc_obj))
+    (usb4_out / "objects.json").write_text(json.dumps(usb4_objs, indent=2) + "\n")
+    usb4_libs = {
+        "com.apple.kpi.iokit": "18.0.0",
+        "com.apple.kpi.libkern": "18.0.0",
+        "com.apple.kpi.mach": "18.0.0",
+        "com.apple.kpi.bsd": "18.0.0",
+        "com.apple.kpi.private": "18.0.0",
+        "com.apple.kpi.unsupported": "18.0.0"
+    }
+    usb4_manifest = {
+        "name": "X1Usb4",
+        "bundle": "com.x1.driver.Usb4",
+        "version": "1.0.0",
+        "objects": str(usb4_out / "objects.json"),
+        "start": "_x1_usb4_start",
+        "stop": "_x1_usb4_stop",
+        "libraries": usb4_libs,
+        "personalities": {
+            "X1Usb4": {
+                "CFBundleIdentifier": "com.x1.driver.Usb4",
+                "IOClass": "X1Usb4",
+                "IOProviderClass": "IOResources",
+                "IOResourceMatch": "IOKit",
+                "IOMatchCategory": "X1Usb4"
+            }
+        }
+    }
+    if os.environ.get("X1_USB4_R1") == "1" and not port2_observer:
+        usb4_libs["com.apple.iokit.IONetworkingFamily"] = "1.0.0b1"
+        usb4_manifest["vtable"] = [{
+            "class": "X1Usb4Net",
+            "base": "IOEthernetController",
+            "base_kext": "com.apple.iokit.IONetworkingFamily",
+            "slots": 400,
+            "ignore_slots": [16]
+        }]
+    (usb4_out / "X1Usb4.json").write_text(json.dumps(usb4_manifest, indent=2) + "\n")
+
 PY
 
 echo "==> [5/5] Assembling MH_FILESET Kernel Collection in $OUT_EFI..."
@@ -1083,6 +1205,9 @@ if [[ "$DARWIN_VERSION" == 27.3.0 ]]; then
 fi
 if [[ -n "${X1_CAMERA_LINUX:-}" ]]; then
   EXTRA_NATIVE+=("$CAMERA_OUT/X1Camera.json")
+fi
+if [[ "${X1_USB4_U1:-0}" == 1 ]]; then
+  EXTRA_NATIVE+=("$USB4_OUT/X1Usb4.json")
 fi
 SEGADDRS_JSON="$SEG_JSON" DVM_DIR="$DVM" \
   python3 "$ROOT/tools/stage1-kc/kc_build_x1.py" \
@@ -1115,7 +1240,7 @@ rm -f "$OUT_EFI/kc-x1${KCONF_SUFFIX}.macho.gpuaddon"
 if [ "$WIFI_ADDON" = "1" ]; then
   # W5: wpa_supplicant + launchd job + install script ride in the addon (served by X1Wifi as sysctl debug.x1_wifi_*)
   bash "$ROOT/tools/stage5-wifi/build-supplicant-macos.sh" > "$WORK/supplicant-build.log" 2>&1 || { cat "$WORK/supplicant-build.log"; exit 1; }
-  python3 -I "$ROOT/tools/stage5-wifi/make-wifi-addon.py" --board "$X1_BOARD" --bt-fw-dir "${BT_FW_DIR:-/lib/firmware/qca}" "$OUT_EFI/kc-x1${KCONF_SUFFIX}.macho.gpuaddon"
+  python3 -I "$ROOT/tools/stage5-wifi/make-wifi-addon.py" --board "$X1_BOARD" --bt-fw-dir "${BT_FW_DIR:-/lib/firmware/qca}" ${USB4_ADDON[@]+"${USB4_ADDON[@]}"} "$OUT_EFI/kc-x1${KCONF_SUFFIX}.macho.gpuaddon"
   ADT_EXTRA+=(--addon)
 elif [ "$BT_ADDON" = "1" ]; then
   # Stage 5 BT-only addon (e.g. WCN6855 wcnhpbtfw21.tlv + wcnhpnv21g.b10c on asus-x1407qa without WCN7850 Wi-Fi blobs)
@@ -1128,6 +1253,9 @@ if [[ "$DARWIN_VERSION" == 27.3.0 ]]; then
   verify_args=(--apple-kc "$KC27_BIN")
   if [[ "$X1_KC_PROFILE" == 26C60-control ]]; then
     verify_args+=(--control)
+  fi
+  if [[ "${X1_USB4_U1:-0}" == 1 ]]; then
+    verify_args+=(--usb4-u1)
   fi
   DVM_DIR="$DVM" python3 -B "$ROOT/tools/stage1-kc/verify_26c60.py" "${verify_args[@]}" "$KC_OUT"
 else
