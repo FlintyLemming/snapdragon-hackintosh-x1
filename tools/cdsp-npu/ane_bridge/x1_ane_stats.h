@@ -4,7 +4,7 @@
 
 #include <stdint.h>
 
-#define X1_ANE_BRIDGE_STATS_PATH    "/tmp/x1-ane-bridge.stats"
+#define X1_ANE_BRIDGE_STATS_PATH    "/var/run/x1-ane-bridge.stats"
 #define X1_ANE_BRIDGE_STATS_MAGIC   0x58314153u /* "X1AS" */
 #define X1_ANE_BRIDGE_STATS_VER     1u
 #define X1_ANE_MAX_FALLBACK_REASONS 8u
