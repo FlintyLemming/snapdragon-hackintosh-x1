@@ -4,24 +4,63 @@
 
 This page records current performance, what the major optimizations gained, and the **standard test method**. Every PR must be measured this way and include before/after numbers (see [CONTRIBUTING.en.md](../../CONTRIBUTING.en.md)).
 
-## Best results to date (as of 2026-12-14, macOS 27.3 26C60)
+## ASUS Vivobook 14 X1407QA (`asus-x1407qa`, default target)
 
-Test machine: Lenovo Yoga Slim 7x 83ED, X1E-78-100, 32 GB LPDDR5X-8448, on AC power, 90 Hz.
+> [!NOTE]
+> System-wide Geekbench 7 and frame-pacing baselines for **ASUS Vivobook 14 X1407QA** (`X1-26-100` · `Adreno X1-45`, 16 GB, macOS 27.3 `26C62`) have not been recorded yet. See [README.en.md](../../README.en.md) and the [X1407QA porting guide](porting-x1407qa.md) for current `[measured]` hardware bring-up status (including WCN6855 Wi-Fi `2161.3 Mbps` sustained throughput, WCD9385 DMIC capture, and native Adreno X1-45 Metal compositing).
+>
+> **All Geekbench 7, NPU, Metal, USB4, and December 16–20 numbers below are `[upstream docs]` reference measurements from `lenovo-83ed` (Lenovo Yoga Slim 7x, X1E-78-100 / Adreno X1-85, 32 GB, macOS 27.3 `26C60`) — NOT X1407QA results.**
 
-### Geekbench 7.1
+## Upstream `lenovo-83ed` mainline reference results (`[upstream docs]`, as of 2026-12-20, macOS 27.3 `26C60`)
 
-| Test | macOS (this project) | Windows 11, same machine | Linux, same machine |
+Test machine: Lenovo Yoga Slim 7x 83ED, X1E-78-100, 32 GB LPDDR5X-8448, on AC power, 90 Hz (`[upstream docs]`).
+
+### Geekbench 7.1 (`[upstream docs]`, `lenovo-83ed`)
+
+| Test | macOS (upstream `lenovo-83ed`) | Windows 11, same machine | Linux, same machine |
 | --- | ---: | ---: | ---: |
 | CPU single-core | **2,219** | 2,119 | — |
 | CPU multi-core | **16,025** | 14,967 | 12,404 |
-| GPU Metal | **20,999** | — | — |
-| GPU OpenCL | **15,984** | 15,910 | — |
+| GPU Metal (pure GPU, no NPU) | **20,999** | — | — |
+| GPU Metal (Hexagon NPU-assisted, `NM_V2_NPU_OFFLOAD=1`) | **22,418** | — | — |
+| GPU OpenCL (pure GPU) | **15,984** | 15,910 | — |
 
-CPU results were measured on December 12. GPU scores are individual best runs from December 14. Metal used 5.52f. OpenCL used 5.52j with batching off and the camera briefly active, scoring about 0.5% above Windows on the same laptop.
+`[upstream docs]` CPU results were measured on December 12. Pure-GPU scores are individual best runs from December 14 (Metal 20,999 on 5.52f; OpenCL 15,984 on 5.52j, about 0.5% above Windows on the same laptop). The NPU-assisted Metal score (22,418) was measured on December 18 on `lenovo-83ed` with opt-in `NM_V2_NPU_OFFLOAD=1` (**+7.10%** over the same-day `20,931` baseline; dynamic router `20,733 → 22,402`, **+8.05%**).
+
+[**Build, deploy and benchmark the Hexagon NPU**](npu.md) (including [X1407QA bring-up notes](npu.md#x1407qa))
+
+`[upstream docs]` The `lenovo-83ed` [branch retest](npu.md#retest) used three alternating pairs on one bundle; median GPU-only → assisted scores were **20,848 → 22,610 (+8.45%)**.
+
+`[upstream docs]` In the [single run with rebuilt kernels](npu.md#kernel-ab) on `lenovo-83ed`, the candidate scored **20,689 → 22,671 (+9.58%)** on Metal (GPU only → NPU assisted). Unexpected restarts occurred with the old startup jobs; [delayed startup and readiness checks](npu.md#startup-retest) passed three consecutive boots. Median same-buffer dispatch time with DCVS was 1.50 → 1.45 ms across three suite runs; the underlying reset cause is unknown.
+
+<a id="dec20"></a>
+
+### Upstream hardware results from December 20 (`[upstream docs]`, `lenovo-83ed` `26C60`)
+
+- **3-port USB4 / Thunderbolt 4 open-sourced (`X1_USB4=1` + `x1-usb4=7`, `lenovo-83ed` only)**. Integrated `tools/stage1-kc/native-usb4/` and the read-only firmware extraction helper `tools/usb4/extract-uc-fw.sh` (default builds keep `X1_USB4=0`). Verified on 83ED `26C60` with 9 vtables (`0 problem slots`), `verify_26c60.py --usb4-u1 --loaded` (`com.x1.driver.Usb4 1.0.0` loaded, `97 loaded UUIDs match KC`), `SPThunderboltDataType` enumerating `Bus 0 / Bus 1 / Bus 2` (Port 1 `mode=usb4-gen3 spd=20G`, `crc=0`, `fault=0`, `gfsr=0`), `pixel_regression` **21/21 PASS**, `threadgroup_memory` **PASS**, 24-byte all-`0xff` `AppleDiagnosticDataSysCfg`, and `X1BlockModesSelfTestPassed = Yes`.
+- **1-round benchmark (upstream `be5273c` 3-run median → all PRs + USB4, 83ED 90 Hz)**. CPU single `2,176 → 2,223` (**+2.16%**), multi `16,399 → 16,382` (-0.10%), Metal `20,668 → 20,853` (**+0.90%**), OpenCL `15,679 → 15,713` (**+0.22%**), `BENCH_BW_VEC4` DCVS `69.12 → 69.20` GB/s (+0.12%), OPP11 `68.94 → 68.98` GB/s (+0.06%), Safari drag avg `90.004 → 89.962` FPS, 1% low `84.856 → 83.625` (-1.45%, `>16ms = 0.074%`). Note: one self-recovered GPU preemption timeout occurred early after boot while restoring multiple GUI apps (`X1GpuResets=1`, `X1GpuRecoveryFailures=0`, `X1GpuPoisoned=No`), with `0` additional resets during the entire benchmark run (`1 → 1`).
+
+<a id="dec19"></a>
+
+### Upstream hardware results from December 19 (`[upstream docs]`, `lenovo-83ed` `26C60`)
+
+- **Photos (XR) and Color LCD compatibility**. Fixed blank All Photos / Months / Years thumbnails on the zero-plane 554 path under Color LCD (publish the linear receipt before scheduling, restrict writers per batch, trigger the gallery scan, and speed up ARM64 NEON 554 writeback to ~2.2–2.4 ms). On 83ED `26C60`, both the trace and release builds passed three cold starts, 30 Library/Collections round trips, single-asset viewing, edit, and full HDR toggle with `0` GPU resets. `X1_PHOTOS_XR=0` remains the default; please visually verify short-frame flicker and HDR color accuracy on the physical OLED panel. See [Photos XR notes](../../tools/stage4-native-metal/photos/README.en.md).
+- **Compact menu bar with Dynamic Island (`compact_menubar.py`, `lenovo-83ed` `26C60` only)**. Patches the `Eraserhead_1986` vector shape in the user's own `SystemAppearance.bundle/Contents/Resources/Assets.car` in place, lowering the menu bar from `45 pt` to `35 pt` while keeping the active Dynamic Island (`57×28 pt`, `4 pt` below the top edge). No executables or trust cache changes are needed (see [install guide §6.3](install.md#compact-menubar)).
+- **Thunderbolt / USB4 (milestone, driver source integrated December 20)**. Completed cold boot of all three Host Routers (10,000 control reads with 0 errors; System Information shows `Qualcomm 0x05C6:0x0938`), eliminated CL0 hard resets, achieved bidirectional XDomain discovery with an M1 Max MacBook Pro (enumerating `Qualcomm / Yoga Slim 7x` and `Internet Protocol`), and brought up the ThunderboltIP bridge `en5` (`ping` 10/10 0% loss; 64 MiB TCP Yoga→Mac **380.13 MiB/s / 3.189 Gbps**). PCIe/USB3/DP tunneling and multi-port concurrent stress testing remain in progress.
+- **Community fixes (`6ba03ad`, `#21/#22/#23/#24`)**. Lowered `FT_MOCKFS` to `24` (`vfs.generic.maxtypenum` `1836016492 → 29`, `lsvfs` `0.00s`), fixed 6 SMMU GR0 `TLBIALLNSNH` offsets (`0x78 → 0x68`), added ELAN `0x04f3:0x3303` touchpad descriptor support, and hardened `SnapI2CHID` with the leaf-locked `SnapHIDReportQueue` ring buffer. Verified on 83ED `26C60` with zero watchdogs, zero GPU resets, and zero new crashes.
+
+<a id="dec18"></a>
+
+### Upstream hardware results from December 18 (`[upstream docs]`, `lenovo-83ed` `26C60`)
+
+- **Hexagon NPU**. `Live Text` K1B median dropped to **630 ms**; `Super Resolution` whole-graph NPU offload ran **2.4x** faster; `Face Tracking` reached **21.6 ms** with VTCM tiling; opt-in `NM_V2_NPU_OFFLOAD=1` lifted Geekbench 7 Metal to **22,418**, while the pure-GPU peak (**20,999**) remains tracked separately as the no-NPU baseline.
+- **Display and color profile**. Fixed built-in `SPDisplays` reporting; merged Photos/Color XR extended-range pixel fixes (PR #10, `b7acd86`); fixed `&BGA` BPE (`4 / 1 / 1024`) and 10-bit digital-out validation (Issue #15).
+- **SMC and kernel assertions**. `X1AppleSmc` added type-0 and `0xa8` enumeration (`X1AppleSmcRefusedClients` `1,928 → 0`, `PerfPowerServices` steady at `0.0%` CPU); optional `0043-x1-dev-no-assertions.patch` (`XNU_ASSERTIONS=0`, inspired by `AFK-surf/xnulinux#203`) yielded 3-run median gains of **-28.0%** on `open_close_50k`, **-22.0%** on `spawn_true_200`, **-19.2%** on `mmap_fault_64k_2k`, and **-19.0%** on `ioreg_smc_25`.
+- **Community PRs and stability**. Merged `SnapI2CHID` lock-ordering fix (PR #17, `af212fd`), Metal submit optimization (PR #20, `82c86c3`), GPU preemption timeout recovery and fence fault accounting fix (Issue #15), `FairPlayIOKit` KC keep (Issue #16), and `ath12k` clang fallback (Issue #15), all verified on build `565`.
 
 <a id="dec16"></a>
 
-### Hardware results from December 16
+### Upstream hardware results from December 16 (`[upstream docs]`, `lenovo-83ed`)
 
 These measurements come from several builds on the 32 GB Yoga Slim 7x 83ED.
 

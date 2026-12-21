@@ -27,7 +27,7 @@ The baseline is macOS-DroidVM's k27 tree (xnu-12377, commit `2681bf7`); patches 
 | CPU bring-up and SMP | 0001 (16 CPUs, 3 clusters via Aff2), 0008, 0031 (cache geometry), 0032 (SSBS) |
 | Console and diagnostics | 0003, 0004, 0011–0014, 0018, 0019 (NVMe log ring) |
 | Memory | 0005, 0027 (16K user VA alignment), 0035 (memory outside DRAM, 48-bit page tables) |
-| macOS 27 compatibility | 0015, 0016, 0017, 0022, 0030, 0036, 0039, 0040 (ANE), 0041 (26C60), 0042 (VOLFS) |
+| macOS 27 compatibility | 0015, 0016, 0017, 0022, 0030, 0036, 0039, 0040 (ANE), 0041 (26C60), 0042 (VOLFS), 0043 (no-assert), 0044 (mockfs=24) |
 | Power | 0002, 0020 (reset trace), 0028, 0029 (boot-hang watchdog), 0038 (S2Idle) |
 | Performance | 0024 (UI-critical thread groups), 0025 (hot-path caching and idle), 0033, 0037 |
 
@@ -39,18 +39,21 @@ All of them are clean-room: Linux and Windows drivers and ACPI tables are used o
 | --- | --- | --- |
 | `native-nvme/` | X1NVMeBlock | NVMe block device, GPT write whitelist, kernel log ring, online APFS grow |
 | `native-display/` | X1GopDisplay | DPU scanout, 90 Hz, HiDPI, PCC color, 10-bit, backlight, ambient light, battery, CPU and memory DVFS, Type-C DP |
-| `native-gpu/` | X1Adreno* | Adreno X1-85: GMU, CP ring, page tables, preemption, DCVS, slumber, UBWC scanout |
+| `native-gpu/` | X1Adreno* | Adreno X1-45 / X1-85: GMU, CP ring, page tables (with TLB-synced recycling), preemption, DCVS, slumber, UBWC scanout, opt-in cross-ring tracking (`x1-gpu-raw=1`, default off) |
 | `native-input/` | X1I2CHID | GENI I²C + HID: keyboard, precision trackpad, Goodix touchscreen (based on Snapintosh SnapI2CHID, MIT) |
-| `native-usb/` | X1UsbXhci | DWC3 xHCI |
-| `native-wifi/` | X1Wifi | WCN7850 Wi-Fi (GPL Ath12k built as a separate component), Apple80211 interface, AWDL (AirDrop) |
+| `native-usb/` | X1UsbXhci | DWC3 xHCI, first-tier hub port resume |
+| `native-usb4/` | X1Usb4 | 3-port USB4 / Thunderbolt 4 Host Routers, 40 Gb/s CL0, bidirectional XDomain, non-blocking Thunderbolt panel, and ThunderboltIP bridge (opt-in `X1_USB4=1` + `x1-usb4=7`, `lenovo-83ed` only) |
+| `native-wifi/` | X1Wifi | WCN6855 / WCN7850 Wi-Fi (GPL `ath11k` / `ath12k` built as a separate component), Apple80211 interface, AWDL (AirDrop) |
 | `native-bt/` | X1Bluetooth | GENI UART + QCA Bluetooth, `/dev/cu.BLTH`, H4 |
 | `native-audio/` | X1Audio | ADSP AudioReach, SoundWire, and the matching CoreAudio HAL plugin |
 | `native-video/` | X1Vpu33 | Iris VPU 3.3 hardware encode/decode + VideoToolbox daemon |
 | `native-camera/` | X1Camera | OV02C10 / CAMSS → `tools/stage5-camera/` (ISP, CMIO) |
-| `native-cdsp/` | X1CdspNpu | Hexagon v73 / FastRPC → `tools/cdsp-npu/` (HMX, `x1-npud`, `x1-aned`) |
-| `native-aes/` | X1SoftwareAES, X1EAN | AES and platform stand-ins |
+| `native-cdsp/` | X1CdspNpu | Hexagon v73 / FastRPC → `tools/cdsp-npu/` (HMX, `x1-npud`, `x1-aned`, opt-in Metal NPU offload `NM_V2_NPU_OFFLOAD=1`; see [npu.md](npu.md)) |
+| `native-aes/` | X1SoftwareAES, X1EAN | Software AES (ECB/CTR/CBC) and platform stand-ins (including `X1EAN` read-only SysCfg service `AppleDiagnosticDataAccessReadOnly`) |
 
-The GPU userland is the Metal plugin `NativeAdrenoMetalV2.bundle`, built on UniXNU/NativeMetal (MIT) and the Mesa compiler; its patches live in `tools/stage4-native-metal/`.
+The GPU userland is the Metal plugin `NativeAdrenoMetalV2.bundle`, built on UniXNU/NativeMetal (MIT) and the Mesa compiler; its patches live in `tools/stage4-native-metal/` (including the `v59` + `compat` + `x145` patch stack, 4-worker parallel AIR-to-IR3 compiler pool, sandbox-safe `x1-nmv2-v1` shader pack cache with shared read-only PCM prewarm, opt-in `NM_V2_NPU_OFFLOAD=1` NPU offload, and the opt-in `X1_PHOTOS_XR=1` Photos / Color LCD XR compatibility module in `tools/stage4-native-metal/photos/` for `lenovo-83ed` / `26C60`).
+
+The 3-port USB4 / Thunderbolt 4 driver (`tools/stage1-kc/native-usb4/`) and read-only firmware extraction helper (`tools/usb4/extract-uc-fw.sh`) are in the repository for **`X1_BOARD=lenovo-83ed` only** (`build-kc-x1.sh` rejects any `X1_USB4*` flag on `asus-x1407qa`; default builds keep `X1_USB4=0`). Building with `X1_BOARD=lenovo-83ed X1_KC_PROFILE=26C60 X1_USB4=1` and booting with `x1-usb4=7` enables all three Host Routers, 40 Gb/s CL0, bidirectional XDomain discovery, non-blocking System Information reporting, and the ThunderboltIP bridge; PCIe/USB3/DP tunneling and multi-port concurrent stress testing remain in progress `[upstream docs]`.
 
 ## Safety design
 

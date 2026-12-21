@@ -27,7 +27,7 @@
 | CPU 启动与 SMP | 0001（16 CPU、Aff2 三簇）、0008、0031（缓存几何）、0032（SSBS） |
 | 控制台与诊断 | 0003、0004、0011–0014、0018、0019（NVMe 日志环） |
 | 内存 | 0005、0027（16K 用户 VA 对齐）、0035（DRAM 外区域、48 位页表） |
-| macOS 27 兼容 | 0015、0016、0017、0022、0030、0036、0039、0040 (ANE)、0041 (26C60)、0042 (VOLFS) |
+| macOS 27 兼容 | 0015、0016、0017、0022、0030、0036、0039、0040 (ANE)、0041 (26C60)、0042 (VOLFS)、0043 (no-assert)、0044 (mockfs=24) |
 | 电源 | 0002、0020（复位跟踪）、0028、0029（启动挂起看门狗）、0038（S2Idle） |
 | 性能 | 0024（UI 关键线程组）、0025（热路径缓存与 idle）、0033、0037 |
 
@@ -39,18 +39,21 @@
 | --- | --- | --- |
 | `native-nvme/` | X1NVMeBlock | NVMe 块设备、GPT 写入白名单、内核日志环、APFS 在线扩容 |
 | `native-display/` | X1GopDisplay | DPU 扫描输出、90 Hz、HiDPI、PCC 色彩、10 bit、背光、环境光、电池、CPU 调频、内存调频、Type-C DP |
-| `native-gpu/` | X1Adreno* | Adreno X1-85：GMU、CP 环、页表、抢占、DCVS、slumber、UBWC 扫描输出 |
+| `native-gpu/` | X1Adreno* | Adreno X1-45 / X1-85：GMU、CP 环、页表（含 TLB 同步回收）、抢占、DCVS、slumber、UBWC 扫描输出、可选跨队列依赖跟踪（`x1-gpu-raw=1`，默认关闭） |
 | `native-input/` | X1I2CHID | GENI I²C + HID：键盘、精确式触控板、Goodix 触摸屏（基于 Snapintosh SnapI2CHID，MIT） |
-| `native-usb/` | X1UsbXhci | DWC3 xHCI |
-| `native-wifi/` | X1Wifi | WCN7850 Wi-Fi（独立构建的 GPL Ath12k 组件）、Apple80211 接口、AWDL（隔空投送） |
+| `native-usb/` | X1UsbXhci | DWC3 xHCI、一级 Hub 唤醒恢复 |
+| `native-usb4/` | X1Usb4 | 三口 USB4 / 雷电 4 Host Router、40 Gb/s CL0、双向 XDomain、非阻塞雷电面板与 ThunderboltIP 网桥（可选 `X1_USB4=1` + `x1-usb4=7`，仅限 `lenovo-83ed`） |
+| `native-wifi/` | X1Wifi | WCN6855 / WCN7850 Wi-Fi（独立构建的 GPL `ath11k` / `ath12k` 组件）、Apple80211 接口、AWDL（隔空投送） |
 | `native-bt/` | X1Bluetooth | GENI UART + QCA 蓝牙、`/dev/cu.BLTH`、H4 |
 | `native-audio/` | X1Audio | ADSP AudioReach、SoundWire，以及配套的 CoreAudio HAL 插件 |
 | `native-video/` | X1Vpu33 | Iris VPU 3.3 硬件编解码 + VideoToolbox 守护进程 |
 | `native-camera/` | X1Camera | OV02C10 / CAMSS → `tools/stage5-camera/` (ISP, CMIO) |
-| `native-cdsp/` | X1CdspNpu | Hexagon v73 / FastRPC → `tools/cdsp-npu/` (HMX, `x1-npud`, `x1-aned`) |
-| `native-aes/` | X1SoftwareAES、X1EAN | AES 与平台替身 |
+| `native-cdsp/` | X1CdspNpu | Hexagon v73 / FastRPC → `tools/cdsp-npu/` (HMX、`x1-npud`、`x1-aned`、可选 Metal NPU 协同 `NM_V2_NPU_OFFLOAD=1`；见 [npu.md](npu.md)) |
+| `native-aes/` | X1SoftwareAES、X1EAN | 软件 AES（ECB/CTR/CBC）与平台替身（含 `X1EAN` 只读 SysCfg 服务 `AppleDiagnosticDataAccessReadOnly`） |
 
-GPU 用户态是 Metal 插件 `NativeAdrenoMetalV2.bundle`，基于 UniXNU/NativeMetal（MIT）和 Mesa 编译器，补丁见 `tools/stage4-native-metal/`。
+GPU 用户态是 Metal 插件 `NativeAdrenoMetalV2.bundle`，基于 UniXNU/NativeMetal（MIT）和 Mesa 编译器，补丁见 `tools/stage4-native-metal/`（含 `v59` + `compat` + `x145` 补丁栈、4 槽并行 AIR-to-IR3 编译池、沙盒安全 `x1-nmv2-v1` 着色器包缓存与只读 PCM 预热、可选 `NM_V2_NPU_OFFLOAD=1` NPU 协同，以及面向 `lenovo-83ed` / `26C60` 的可选 `X1_PHOTOS_XR=1` 照片 / Color LCD XR 兼容模块 `tools/stage4-native-metal/photos/`）。
+
+三口 USB4 / 雷电 4 驱动源码（`tools/stage1-kc/native-usb4/`）与固件只读提取脚本（`tools/usb4/extract-uc-fw.sh`）已合入仓库，**仅支持 `X1_BOARD=lenovo-83ed`**（在 `asus-x1407qa` 上启用任何 `X1_USB4*` 开关会被 `build-kc-x1.sh` 拒绝，默认构建保持关闭 `X1_USB4=0`）。在 `lenovo-83ed` + `26C60` 下显式设置 `X1_USB4=1` 并搭配 `x1-usb4=7` 可启用三口 Host Router 冷启、40 Gb/s CL0、双向 XDomain、非阻塞雷电面板及 ThunderboltIP 网桥；PCIe/USB3/DP 隧道及动态并发多口压测仍在推进中 `[upstream docs]`。
 
 ## 安全设计
 

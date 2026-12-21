@@ -35,7 +35,7 @@
 Stock Insyde UEFI → UniXNU boot menu → DarwinBoot → XNU (EL1, Gunyah at EL2) + native drivers
 ```
 
-The kernel is based on Apple's open-source XNU 12377.121.6. The default `legacy` build pairs 27.2 (26B123) vma2 drivers with the 27.3 (26C62) system disk. The experimental `26C60` profile uses matching 27.3 drivers. `26C60-control` uses the 27.2 drivers for comparison ([upstream hardware results from December 16](docs/en/benchmarks.md#dec16)).
+The kernel is based on Apple's open-source XNU 12377.121.6. The default `legacy` build pairs 27.2 (26B123) vma2 drivers with the 27.3 (26C62) system disk. The experimental `26C60` profile uses matching 27.3 drivers. `26C60-control` uses the 27.2 drivers for comparison (upstream `lenovo-83ed` hardware results `[upstream docs]`: [December 20](docs/en/benchmarks.md#dec20), [December 19](docs/en/benchmarks.md#dec19), [December 18](docs/en/benchmarks.md#dec18), [December 16](docs/en/benchmarks.md#dec16)).
 
 ## Hardware support (ASUS Vivobook 14 X1407QA · `asus-x1407qa`, default)
 
@@ -59,17 +59,18 @@ The table below reflects the current state on **ASUS Vivobook 14 X1407QA** (`X1-
 
 ✅ verified on real hardware · 🔧 in progress · ⏳ not yet verified. Full details and bring-up notes are in the **[X1407QA porting guide](docs/en/porting-x1407qa.md)**.
 
-## Historical benchmarks (`lenovo-83ed` Yoga Slim 7x 32 GB only, NOT X1407QA)
+## Historical benchmarks (`[upstream docs]`, `lenovo-83ed` Yoga Slim 7x 32 GB only, NOT X1407QA)
 
 > [!NOTE]
-> The Geekbench 7 and frame-pacing figures below are historical upstream results from **`lenovo-83ed` (Yoga Slim 7x, X1E-78-100 / Adreno X1-85, 32 GB)** — **not** X1407QA numbers. System-wide Geekbench 7 results for X1407QA have not been recorded yet.
+> The Geekbench 7 and frame-pacing figures below are `[upstream docs]` reference results from **`lenovo-83ed` (Yoga Slim 7x, X1E-78-100 / Adreno X1-85, 32 GB)** — **not** X1407QA numbers. System-wide Geekbench 7 results for X1407QA have not been recorded yet.
 
 | Test | macOS 27.3 (`lenovo-83ed`) | Windows 11 (same machine) | Ratio |
 | --- | ---: | ---: | ---: |
 | CPU single-core | **2,219** | 2,119 | +4.7% |
 | CPU multi-core | **16,025** | 14,967 | +7.1% |
-| GPU Metal | **20,999** | — | ≈ 1.3× the Win11 GPU score |
-| GPU OpenCL | **15,984** | 15,910 | 100.5% |
+| GPU Metal (pure GPU, no NPU) | **20,999** | — | ≈ 1.3× the Win11 GPU score |
+| GPU Metal (Hexagon NPU-assisted, `NM_V2_NPU_OFFLOAD=1`) | **22,418** | — | +7.10% over `20,931` (branch retest median **22,610**; see [npu.md](docs/en/npu.md)) |
+| GPU OpenCL (pure GPU) | **15,984** | 15,910 | 100.5% |
 
 Historical `lenovo-83ed` smoothness: dragging a frosted-glass window over the Safari start page averages **90.02 FPS** (1% low 87.58 FPS, 0% of frames over 16 ms); with Maps and Photos launching simultaneously, **86.35 FPS**. GPU memory bandwidth is **97 GB/s** and CPU memory bandwidth is **115 GB/s** (on par with Win11). See [Benchmarks](docs/en/benchmarks.md) for the method and optimization history.
 
@@ -97,7 +98,8 @@ The full walkthrough is in the **[install guide](docs/en/install.md)** and **[X1
 | [patches/drivers/](patches/drivers/) | Upstream driver patches (16 CPUs, RTC clock, the full Ath12kWifi changes) |
 | [tools/stage1-kc/](tools/stage1-kc/) | **Native kext sources** and the Kernel Collection build |
 | [tools/stage1-kernel/](tools/stage1-kernel/) | XNU kernel build and Apple Device Tree (ADT) generator |
-| [tools/stage4-native-metal/](tools/stage4-native-metal/) | Full patches and build scripts for the native Adreno X1-45 / X1-85 Metal plugin (`v59` + `x145`) |
+| [tools/stage4-native-metal/](tools/stage4-native-metal/) | Full patches and build scripts for the native Adreno X1-45 / X1-85 Metal plugin (`v59` + `compat` + `x145`, parallel compiler pool, pack cache, opt-in NPU offload & Photos XR) |
+| [tools/cdsp-npu/](tools/cdsp-npu/), [tools/usb4/](tools/usb4/) | Hexagon NPU userland stack ([npu.md](docs/en/npu.md)) and `lenovo-83ed` opt-in USB4 firmware extraction helper |
 | [tools/stage5-wifi/](tools/stage5-wifi/), [tools/stage5-bt/](tools/stage5-bt/) | Wi-Fi / Bluetooth userland components |
 | [tools/perf-suite/](tools/perf-suite/), [tools/frame-pacing/](tools/frame-pacing/) | Benchmark and smoothness suites (required for PRs) |
 | [config/](config/) | Boot menu template and per-machine config template |

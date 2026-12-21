@@ -4,24 +4,63 @@
 
 本頁記錄目前的效能水準、主要最佳化帶來的提升，以及**統一的測試方法**。提交 PR 時必須依此方法量測，並附上前後對比（見 [CONTRIBUTING.zh-TW.md](../../CONTRIBUTING.zh-TW.md)）。
 
-## 歷史最高成績（截至 2026-12-14，macOS 27.3 26C60）
+## ASUS Vivobook 14 X1407QA（`asus-x1407qa`，預設板型）
 
-測試機：Lenovo Yoga Slim 7x 83ED，X1E-78-100，32 GB LPDDR5X-8448，接交流電源，90 Hz。
+> [!NOTE]
+> **X1407QA（`X1-26-100` · `Adreno X1-45`，16 GB，macOS 27.3 `26C62`）** 的系統級 Geekbench 7 與影格節拍基線尚未收錄；實機硬體驗證狀態（含 WCN6855 Wi-Fi `2161.3 Mbps` 持續吞吐、WCD9385 DMIC 錄音、Adreno X1-45 原生 Metal 合成等 `[實測]`）見 [README](../../README.zh-TW.md) 與 [X1407QA 移植指南](porting-x1407qa.md)。
+>
+> **以下全部 Geekbench 7、NPU、Metal、USB4 與 12 月 16–20 日成績皆為上游 `lenovo-83ed`（Yoga Slim 7x，X1E-78-100 / Adreno X1-85，32 GB，macOS 27.3 `26C60`）參考資料（`[upstream docs]`），並非 X1407QA 實測。**
 
-### Geekbench 7.1
+## 上游 `lenovo-83ed` 主線參考成績（`[upstream docs]`，截至 2026-12-20，macOS 27.3 `26C60`）
 
-| 項目 | macOS（本專案） | Windows 11 同機 | Linux 同機 |
+測試機：Lenovo Yoga Slim 7x 83ED，X1E-78-100，32 GB LPDDR5X-8448，接交流電源，90 Hz（`[upstream docs]`）。
+
+### Geekbench 7.1（`[upstream docs]`，`lenovo-83ed`）
+
+| 項目 | macOS（上游 `lenovo-83ed`） | Windows 11 同機 | Linux 同機 |
 | --- | ---: | ---: | ---: |
 | CPU 單核 | **2,219** | 2,119 | — |
 | CPU 多核 | **16,025** | 14,967 | 12,404 |
-| GPU Metal | **20,999** | — | — |
-| GPU OpenCL | **15,984** | 15,910 | — |
+| GPU Metal（純 GPU，不含 NPU） | **20,999** | — | — |
+| GPU Metal（Hexagon NPU 協同，`NM_V2_NPU_OFFLOAD=1`） | **22,418** | — | — |
+| GPU OpenCL（純 GPU） | **15,984** | 15,910 | — |
 
-CPU 成績實測於 12 月 12 日，GPU 成績為 12 月 14 日不同建置的單次最高值。Metal 來自 5.52f，OpenCL 來自 5.52j（批次處理關閉，期間曾短暫開啟相機），比同機 Windows 高約 0.5%。
+`[upstream docs]` CPU 成績實測於 12 月 12 日；純 GPU 最高成績為 12 月 14 日不同建置的單次最高值（Metal 20,999 來自 5.52f，OpenCL 15,984 來自 5.52j，比同機 Windows 高約 0.5%）。NPU 協同成績為 12 月 18 日於 `lenovo-83ed` 開啟 `NM_V2_NPU_OFFLOAD=1` 後的 Geekbench 7 Metal 實測（較同日基線 `20,931` 提升 **+7.10%**；開啟動態路由為 `20,733 → 22,402`，**+8.05%**）。
+
+[**Hexagon NPU 編譯、部署與複測**](npu.md)（含 [X1407QA 適配說明](npu.md#x1407qa)）
+
+`[upstream docs]` `lenovo-83ed` [分支實機複測](npu.md#retest)在同一外掛上交替測試三組，純 GPU → NPU 協同的中位數為 **20,848 → 22,610 (+8.45%)**。
+
+`[upstream docs]` 在[重建核心後的單輪對照](npu.md#kernel-ab)中，`lenovo-83ed` 候選版純 GPU → NPU 協同為 **20,689 → 22,671 (+9.58%)**。原有自動啟動設定曾出現意外重新啟動；改用[延後啟動並檢查裝置狀態](npu.md#startup-retest)後連續通過 3 次啟動。三輪套件的同緩衝區派送中位耗時（DCVS）為 1.50 → 1.45 ms，底層重設原因未確認。
+
+<a id="dec20"></a>
+
+### 12 月 20 日上游實機進度（`[upstream docs]`，`lenovo-83ed` `26C60`）
+
+- **三埠 USB4 / Thunderbolt 4 開源整合（`X1_USB4=1` + `x1-usb4=7`，僅限 `lenovo-83ed`）**：整合 `tools/stage1-kc/native-usb4/` 與唯讀韌體擷取腳本 `tools/usb4/extract-uc-fw.sh`（預設建置維持 `X1_USB4=0`）。於 83ED `26C60` 上建置通過 9 組 vtable（`0 problem slots`）、`verify_26c60.py --usb4-u1 --loaded`（`com.x1.driver.Usb4 1.0.0` 已載入，`97 loaded UUIDs match KC`），`SPThunderboltDataType` 完整列舉 `Bus 0 / Bus 1 / Bus 2`（Port 1 `mode=usb4-gen3 spd=20G`，`crc=0`、`fault=0`、`gfsr=0`）；`pixel_regression` **21/21 PASS**，`threadgroup_memory` **PASS**，`AppleDiagnosticDataSysCfg` 24 位元組全 `0xff` 與 `X1BlockModesSelfTestPassed = Yes` 均通過。
+- **1 輪基準對比（上游 `be5273c` 3 輪中位數 → 合入全部 PR + USB4 1 輪，83ED 90 Hz）**：CPU 單核 `2,176 → 2,223`（**+2.16%**）、多核 `16,399 → 16,382`（-0.10%）、Metal `20,668 → 20,853`（**+0.90%**）、OpenCL `15,679 → 15,713`（**+0.22%**）、`BENCH_BW_VEC4` DCVS `69.12 → 69.20` GB/s（+0.12%）、OPP11 `68.94 → 68.98` GB/s（+0.06%）、Safari 拖曳 avg FPS `90.004 → 89.962`、1% low `84.856 → 83.625`（-1.45%，`>16ms = 0.074%`）。註：開機初期（多 GUI 視窗與桌布解碼並發期間）捕獲到 1 次已自癒的 GPU 搶占逾時（`X1GpuResets=1`，`X1GpuRecoveryFailures=0`，`X1GpuPoisoned=No`），基準全程 `0` 新增重設（`1 → 1`）。
+
+<a id="dec19"></a>
+
+### 12 月 19 日上游實機進度（`[upstream docs]`，`lenovo-83ed` `26C60`）
+
+- **照片（Photos XR）與 Color LCD 色彩描述檔**：修復 Color LCD 下零平面 554 路徑的「所有照片 / 月 / 年」圖庫格狀檢視縮圖空白（先發布線性收據再喚醒、依批次限定實際寫者並觸發圖庫切層，搭配 ARM64 NEON 554 寫回 ~2.2–2.4 ms）。在 83ED `26C60` 完成 TRACE 版與正式版各 3 次冷啟動、30 次圖庫往返、單張檢視、編輯及完整 HDR 開關實測，GPU 重設 `0`。預設仍為 `X1_PHOTOS_XR=0`（實體螢幕短幀閃爍與 HDR 色準仍建議目視核對）。詳見 [Photos XR 說明](../../tools/stage4-native-metal/photos/README.zh-TW.md)。
+- **靈動島與矮選單列（`compact_menubar.py`，僅限 `lenovo-83ed` `26C60`）**：原位替換本機 `SystemAppearance.bundle/Contents/Resources/Assets.car` 中的 `Eraserhead_1986` 向量圖，選單列由 `45 pt` 降至 `35 pt` 並保留活躍靈動島（`57×28 pt`、離頂 `4 pt`），不改可執行檔、無需重建信任快取（見[安裝教學 §6.3](install.md#compact-menubar)）。
+- **USB4 / Thunderbolt 4（階段里程碑，原始碼已於 12 月 20 日合入儲存庫）**：完成 Port 0/1/2 三埠 Host Router 冷啟動（10,000 次控制讀 0 錯，系統資訊顯示 `Qualcomm 0x05C6:0x0938`）、根治 CL0 硬重設、與 M1 Max MacBook Pro 完成雙向 XDomain 發現（列舉 `Qualcomm / Yoga Slim 7x` 與 `Internet Protocol`）及 ThunderboltIP 網路橋接 `en5`（雙向 `ping` 10/10 0% 遺失，64 MiB TCP Yoga→Mac 實測 **380.13 MiB/s / 3.189 Gbps**）。PCIe/USB3/DP 通道及多埠並發壓測仍在推進中。
+- **社群修復（`6ba03ad`，`#21/#22/#23/#24`）**：`mockfs` 型別號改為 `24`（`vfs.generic.maxtypenum` `1836016492 → 29`，`lsvfs 0.00s`）、6 處 SMMU GR0 `TLBIALLNSNH` 偏移修正（`0x78 → 0x68`）、ELAN `0x04f3:0x3303` 觸控板支援與 `SnapI2CHID` 葉鎖保護環形佇列加固。已於 83ED `26C60` 實機驗收通過（三看門狗與 GPU 重設為 `0`，零新增當機）。
+
+<a id="dec18"></a>
+
+### 12 月 18 日上游實機進度（`[upstream docs]`，`lenovo-83ed` `26C60`）
+
+- **Hexagon NPU**：`Live Text` K1B 端到端中位數降至 **630 ms**；`Super Resolution` 整圖卸載至 NPU 提速 **2.4x**；`Face Tracking` 啟用 VTCM 分塊後達 **21.6 ms**；Metal 計算路徑在顯式開啟 `NM_V2_NPU_OFFLOAD=1` 時 Geekbench 7 Metal 達 **22,418**（同時保留純 GPU 峰值 `20,999` 作為無 NPU 基準）。
+- **顯示與色彩描述檔**：修正內建螢幕 `SPDisplays` 報告；合入照片/Color XR 擴展格式與像素路徑修復（PR #10，`b7acd86`）；修正 `&BGA` BPE 相容（`4 / 1 / 1024`）及 10-bit 模式校驗（Issue #15）。
+- **SMC 與開發核心最佳化**：`X1AppleSmc` 補齊 type-0 與 `0xa8` 列舉，用戶端拒絕計數（`X1AppleSmcRefusedClients`）由 `1,928` 降至 **`0`**，`PerfPowerServices` 維持 `0.0%` CPU；選用修補 `0043-x1-dev-no-assertions.patch`（`XNU_ASSERTIONS=0`，參考 `AFK-surf/xnulinux#203`）3 輪中位數對比：`open_close_50k` **-28.0%**、`spawn_true_200` **-22.0%**、`mmap_fault_64k_2k` **-19.2%**、`ioreg_smc_25` **-19.0%**。
+- **社群 PR 與穩定性**：合入 `SnapI2CHID` 鎖序修復（PR #17，`af212fd`）、Metal 命令提交最佳化（PR #20，`82c86c3`）、GPU 搶占逾時恢復與 fence 故障計數修正（Issue #15）、`FairPlayIOKit` KC 保留（Issue #16）及 `ath12k` clang 自動回退（Issue #15），均已在 `565` 實機驗證。
 
 <a id="dec16"></a>
 
-### 12 月 16 日實機進度
+### 12 月 16 日上游實機進度（`[upstream docs]`，`lenovo-83ed`）
 
 以下為 Yoga Slim 7x 83ED 32 GB 分階段實測，各項來自不同建置。
 

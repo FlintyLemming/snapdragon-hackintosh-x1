@@ -35,7 +35,7 @@
 原廠 Insyde UEFI → UniXNU 開機選單 → DarwinBoot → XNU（EL1，Gunyah 位於 EL2）+ 原生驅動程式
 ```
 
-核心以 Apple 開源的 XNU 12377.121.6 為基礎。預設 `legacy` 使用 27.2（26B123）vma2 驅動程式搭配 27.3（26C62）系統碟。實驗設定 `26C60` 使用同版 27.3 驅動程式，`26C60-control` 用 27.2 驅動程式作對照（[12 月 16 日上游實機進度](docs/zh-TW/benchmarks.md#dec16)）。
+核心以 Apple 開源的 XNU 12377.121.6 為基礎。預設 `legacy` 使用 27.2（26B123）vma2 驅動程式搭配 27.3（26C62）系統碟。實驗設定 `26C60` 使用同版 27.3 驅動程式，`26C60-control` 用 27.2 驅動程式作對照（上游 `lenovo-83ed` 進度 `[upstream docs]`：[12 月 20 日](docs/zh-TW/benchmarks.md#dec20)、[12 月 19 日](docs/zh-TW/benchmarks.md#dec19)、[12 月 18 日](docs/zh-TW/benchmarks.md#dec18)、[12 月 16 日](docs/zh-TW/benchmarks.md#dec16)）。
 
 ## 硬體支援（ASUS Vivobook 14 X1407QA · `asus-x1407qa`，預設）
 
@@ -59,17 +59,18 @@
 
 ✅ 已在實機驗證 · 🔧 除錯中 · ⏳ 待驗證。詳細資訊與移植紀錄見 **[X1407QA 移植指南](docs/zh-TW/porting-x1407qa.md)**。
 
-## 歷史跑分（僅限上游 `lenovo-83ed` Yoga Slim 7x 32 GB，非 X1407QA）
+## 歷史跑分（`[upstream docs]`，僅限上游 `lenovo-83ed` Yoga Slim 7x 32 GB，非 X1407QA）
 
 > [!NOTE]
-> 以下為上游 **`lenovo-83ed`（Yoga Slim 7x，X1E-78-100 / Adreno X1-85，32 GB）** 的歷史 Geekbench 7 與影格率資料，**並非 X1407QA 成績**。X1407QA 的系統級 Geekbench 7 跑分尚未收錄。
+> 以下為上游 **`lenovo-83ed`（Yoga Slim 7x，X1E-78-100 / Adreno X1-85，32 GB）** 的參考 Geekbench 7 與影格率資料（`[upstream docs]`），**並非 X1407QA 成績**。X1407QA 的系統級 Geekbench 7 跑分尚未收錄。
 
 | 項目 | macOS 27.3（`lenovo-83ed`） | Windows 11（同機） | 對比 |
 | --- | ---: | ---: | ---: |
 | CPU 單核 | **2,219** | 2,119 | +4.7% |
 | CPU 多核 | **16,025** | 14,967 | +7.1% |
-| GPU Metal | **20,999** | — | 約為同機 Win11 GPU 分數的 1.3 倍 |
-| GPU OpenCL | **15,984** | 15,910 | 100.5% |
+| GPU Metal（純 GPU，不含 NPU） | **20,999** | — | 約為同機 Win11 GPU 分數的 1.3 倍 |
+| GPU Metal（Hexagon NPU 協同，`NM_V2_NPU_OFFLOAD=1`） | **22,418** | — | 較基線 `20,931` +7.10%（分支複測中位數 **22,610**，見 [npu.md](docs/zh-TW/npu.md)） |
+| GPU OpenCL（純 GPU） | **15,984** | 15,910 | 100.5% |
 
 `lenovo-83ed` 歷史流暢度：Safari 起始頁拖曳毛玻璃視窗平均 **90.02 FPS**（1% low 87.58 FPS，0% 影格超過 16 ms）；同時啟動地圖與照片時拖曳視窗平均 **86.35 FPS**；GPU 顯示記憶體頻寬 **97 GB/s**，CPU 記憶體頻寬 **115 GB/s**（與 Win11 持平）。測試方法與逐版最佳化見[跑分與最佳化](docs/zh-TW/benchmarks.md)。
 
@@ -97,7 +98,8 @@
 | [patches/drivers/](patches/drivers/) | 上游驅動程式修補（16 CPU、RTC 時鐘、Ath12kWifi 完整改動） |
 | [tools/stage1-kc/](tools/stage1-kc/) | **原生 kext 原始碼**與 Kernel Collection 建置腳本 |
 | [tools/stage1-kernel/](tools/stage1-kernel/) | XNU 核心建置、Apple 裝置樹（ADT）產生 |
-| [tools/stage4-native-metal/](tools/stage4-native-metal/) | Adreno X1-45 / X1-85 原生 Metal 外掛（`v59` + `x145`）的完整修補與建置腳本 |
+| [tools/stage4-native-metal/](tools/stage4-native-metal/) | Adreno X1-45 / X1-85 原生 Metal 外掛（`v59` + `compat` + `x145`、平行編譯池、包快取、選用 NPU 協同與 Photos XR）的完整修補與建置腳本 |
+| [tools/cdsp-npu/](tools/cdsp-npu/)、[tools/usb4/](tools/usb4/) | Hexagon NPU 使用者空間堆疊（[npu.md](docs/zh-TW/npu.md)）與 `lenovo-83ed` 選用 USB4 韌體擷取工具 |
 | [tools/stage5-wifi/](tools/stage5-wifi/)、[tools/stage5-bt/](tools/stage5-bt/) | Wi-Fi / 藍牙使用者空間元件 |
 | [tools/perf-suite/](tools/perf-suite/)、[tools/frame-pacing/](tools/frame-pacing/) | 跑分與流暢度測試套件（提交 PR 時必須使用） |
 | [config/](config/) | 開機選單範本、本機設定範本 |

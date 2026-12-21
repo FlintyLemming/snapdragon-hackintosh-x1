@@ -17,6 +17,8 @@
 4. [準備工具鏈、核心快取與系統碟](#4-準備工具鏈核心快取與系統碟)
 5. [產生本機設定（序號與磁碟）](#5-產生本機設定序號與磁碟)
 6. [建置開機程式與核心](#6-建置開機程式與核心)
+   - [6.2 靈動島按需顯示（僅限 `lenovo-83ed` / `26C60`）](#dynamic-island)
+   - [6.3 壓低選單列（僅限 `lenovo-83ed` / `26C60`）](#compact-menubar)
 7. [部署並開機](#7-部署並開機)
 8. [進入桌面後的設定](#8-進入桌面後的設定)
 9. [還原與疑難排解](#9-還原與疑難排解)
@@ -29,20 +31,20 @@
 
 | 項目 | 需求 |
 | --- | --- |
-| 筆電 | Lenovo Yoga Slim 7x Gen 9（型號 **83ED**，中國大陸名稱 YOGA Air 14s 驍龍版），X1E-78-100。目前只驗證過 32 GB 記憶體版本 |
-| 儲存 | NVMe 上至少 **100 GB** 未配置空間給 macOS，Linux 端另需約 **60 GB** 存放建置產物 |
-| Mac | 一台 Apple 晶片 Mac：製作系統碟（第 4.2 步）必須用到，之後還用來編譯 GPU Metal 外掛、音訊 HAL 外掛與影片常駐程式 |
+| 筆電 | Lenovo Yoga Slim 7x Gen 9（`lenovo-83ed`，中國大陸名稱 YOGA Air 14s 驍龍版，X1E-78-100，32 GB）或 ASUS Vivobook 14 X1407QA（`asus-x1407qa`，預設建置目標，X1-26-100，16 GB；專有步驟見[X1407QA 移植指南](porting-x1407qa.md)） |
+| 儲存 | NVMe 上至少 **100 GB** 未配置空間給 macOS（僅夠最小驗證，日常安裝軟體建議 **≥ 200 GB**），Linux 端另需約 **60 GB** 存放建置產物 |
+| Mac | 一台 Mac：製作系統碟（第 4.2 步）需要 Apple Silicon Mac；編譯 GPU Metal 外掛（`tools/stage4-native-metal/`）同時支援 Apple Silicon 與 Intel `x86_64` Mac 交叉建置 |
 | 選用 | 一個 USB-C 有線網路卡（方便除錯） |
 
 ### 軟體
 
-- Yoga 上保留 **Windows 11**，另安裝一套 **aarch64 Linux**（Arch / Omarchy、Ubuntu、Fedora 皆可），以 Limine、systemd-boot 或 GRUB 開機。之後所有指令都在這套 Linux 中執行。
+- 筆電上保留 **Windows 11**，另安裝一套 **aarch64 Linux**（Arch / Omarchy、Ubuntu、Fedora 皆可），以 Limine、systemd-boot 或 GRUB 開機。之後所有指令都在這套 Linux 中執行。若不想在本機切出第三個 Linux 分割區，也可僅保留 Windows 11 + macOS，在另一台 Linux / WSL2 主機完成編譯，再透過 Ubuntu Live USB 隨身碟部署到 ESP。
 - Linux 套件：`git`、`clang`、`lld`、`llvm`、`python3`、`make`、`patch`、`gptfdisk`（提供 `sgdisk`）、`efibootmgr`、`rsync`，以及 `uuid` 開發標頭檔。
 - `/lib/firmware` 中需有本機韌體（專案只在本機讀取，不會散布）：
   - `qcom/gen70500_gmu.bin`、`qcom/gen70500_sqe.fw`（GPU，來自 linux-firmware）
-  - `qcom/x1e80100/LENOVO/83ED/`（GPU ZAP、ADSP、CDSP 等，來自發行版的 X1 支援套件，或從 Windows 驅動程式擷取）
-  - `ath12k/WCN7850/hw2.0/` 與 `qca/`（Wi-Fi / 藍牙，來自 linux-firmware）
-- macOS **27.3（26C60）** UniversalMac IPSW。本專案實測的就是這個版本。可用 [blacktop/ipsw](https://github.com/blacktop/ipsw) 查詢下載網址：
+  - `qcom/x1e80100/LENOVO/83ED/`（`lenovo-83ed`）或 `qcom/x126100/ASUSTeK/vivobook-16/`（`asus-x1407qa`）（GPU ZAP、ADSP、CDSP 等，來自發行版支援套件或從 Windows 驅動程式擷取）
+  - `ath12k/WCN7850/hw2.0/` 或 `ath11k/WCN6855/hw2.1/` 與 `qca/`（Wi-Fi / 藍牙，來自 linux-firmware）
+- macOS **27.3（26C60 / 26C62）** UniversalMac IPSW。上游 `lenovo-83ed` 實測基線為 **26C60**（[Issue #11](https://github.com/sqlsec/Snapdragon-Hackintosh/issues/11) 已回報 `ipsw.me` 目前 `27.3` 預設回傳 `26C62`；X1407QA 於 `26C62` 實測）。若使用 `26C62` 等其他小版本：務必使用同版本 IPSW 配套產生 `trustcache`（設定 `X1_MACOS_BUILD=custom`）並核對 `vma2` 核心快取與符號，切勿與 `26C60` 產物混用。可用 [blacktop/ipsw](https://github.com/blacktop/ipsw) 查詢最新下載網址：
 
 ```bash
 ipsw download ipsw --macos --version 27.3 --urls
@@ -124,6 +126,9 @@ git clone https://github.com/Droid-VM/macOS-DroidVM.git ~/Documents/Github/xnuli
 
    裝出的 `~/.tart/vms/x1-mac/disk.img` 是完整的 Apple Silicon 佈局：第 1 個分割區是 iBootSystemContainer（裡面有 iSCPreboot、xART、Hardware 三個卷宗，都由 Apple 安裝器生成，本專案不自己造），第 2 個分割區是主 APFS 容器（System、Data、帶 cryptex 的 Preboot），第 3 個分割區是 Recovery（不需要）。維護者最初裝的是更早的版本，後來在 Mac 上離線升級到 26C60；直接用 26C60 的 IPSW 安裝應得到同樣的結果（推斷）。
 2. 用 [xnulinux](https://github.com/AFK-surf/xnulinux) 的 `scripts/mk-macvm-disk.sh`（GPL-2.0，在 Mac 上執行）定製 Data 卷：本地使用者與自動登入、跳過設定助理、關掉沒有對應硬體的守護程序、把 cryptex 內容放到 dyld 不嫁接也能找到的位置等。`SRC=~/.tart/vms/x1-mac/disk.img` 指定輸入，產物是 `../macvm/mac.img`，同目錄的 `mac.conf` 裡有第 5 步要用的 `ROOT_UUID` 和 `BOOT_UUID`。這個指令碼是為 xnulinux 的 hosted 場景寫的：它需要 `GPU=` 指向一個 CPU Metal bundle（xnulinux 的 `gpu/xnu-cpu-metal`），最後幾行會把映像傳進 xnulinux 虛擬機，沒有那臺虛擬機時這幾行會失敗，此時 `mac.img` 和 `mac.conf` 已經寫好，可以忽略。
+
+   > 若為 `lenovo-83ed` (`26C60`) 啟用[靈動島按需顯示](#dynamic-island)，請在複製映像前完成第 6.2 節的 Mac 操作（不適用於無瀏海的 `asus-x1407qa`）。
+
 3. 把 `mac.img` 拷到 Yoga 的 Linux 上，寫入第 3 步建好的分割區（**寫之前務必再核對一次分割區編號**）：
 
 ```bash
@@ -207,13 +212,13 @@ tools/stage1-kc/build-kc-x1.sh
 tools/build-trustcache.py --ipsw UniversalMac_27.3_26C60_Restore.ipsw
 ```
 
-  它從 IPSW 裡取出 StaticTrustCache 和 Cryptex1 的 SystemOS、AppOS 兩個信任快取，寫成 `build/efi/kc-x1.macho.trustcache`。維護者那份另外在最前面多一個模組，是自己重簽名的 MenuBarAgent 的 CDHash（可選，用 `--extra` 加）；除此之外與本工具的輸出逐位元組相同（實測）。
+  工具從 IPSW 擷取 StaticTrustCache 和 Cryptex1 的 SystemOS、AppOS 兩個信任快取，寫入 `build/efi/kc-x1.macho.trustcache`。預設保留原版 MenuBarAgent。若已為 `lenovo-83ed` (`26C60`) 依[第 6.2 節](#dynamic-island)修改映像，請改用該節含 `--extra` 的指令。
 
 > 建置腳本偵測到 hosted `xnu.ko` 正在執行時會拒絕編譯，避免宿主機當機。
 
 ### 6.1 選配的 26C60 核心與驅動程式
 
-準備相依項目與原始碼樹後，以下步驟可取代預設 KC 建置。舊原始碼樹請先備份本機變更，再用 `FORCE=1 tools/stage1-kernel/prepare-tree.sh` 重建，以套用 0040–0042。從自備 27.3 IPSW 解出 `kernelcache.release.vma2`，解開 IM4P 內的 LZFSE 資料，存為 `build/26C60/kc-26C60-vma2.bin`。建置時驗證 SHA-256。需要相機時，先將 `X1_CAMERA_LINUX` 匯出為本機 Linux v7.3.8 原始碼根目錄，建置指令稿只讀取兩組硬體暫存器規格，在建置目錄產生表格。
+準備相依項目與原始碼樹後，以下步驟可取代預設 KC 建置。舊原始碼樹請先備份本機變更，再用 `FORCE=1 tools/stage1-kernel/prepare-tree.sh` 重建，以套用 0040–0044。從自備 27.3 IPSW 解出 `kernelcache.release.vma2`，解開 IM4P 內的 LZFSE 資料，存為 `build/26C60/kc-26C60-vma2.bin`。建置時驗證 SHA-256。需要相機時，先將 `X1_CAMERA_LINUX` 匯出為本機 Linux v7.3.8 原始碼根目錄，建置指令稿只讀取兩組硬體暫存器規格，在建置目錄產生表格。
 
 ```bash
 profile=26C60
@@ -223,11 +228,137 @@ X1_KC_PROFILE="$profile" tools/stage1-kc/build-kc-x1.sh
 
 `26C60-control` 對照組使用步驟 4.1 的輸入。將 `profile` 改為該值，重新產生配套信任快取並建置。各組產物分別位於 `build/xnu-x1/<profile>/efi/`。部署前依步驟 2 備份，在步驟 7 用 `sudo tools/deploy-esp.sh --kc-profile 26C60` 選擇實驗組。回復時從 Linux 用預設指令部署已備妥的 `legacy` 套件。首次開機後曾意外重啟，詳見[實測紀錄](benchmarks.md)。
 
-- **電池**。充電上限需將 `tools/macos/x1-smc-boot.sh` 放到 `/usr/local/libexec/`，配套的 `com.x1.smc-enable.plist` 放到 `/Library/LaunchDaemons/`，兩者擁有者均為 `root:wheel`。重開機後檢查 `system_profiler SPPowerDataType`。`x1-powerlog.sh` 提供 `status`、`enable`、`disable`、`guard 300 60`，用於選配的歷史紀錄與 CPU 監測。
-- **相機**。在所選開機項目加上 `x1-camera=3`。用 `bash tools/stage5-camera/build-macos.sh` 建置本機預覽，`bash tools/stage5-camera/cmio/build.sh` 建置延伸功能與安裝程式。系統相機需另行簽署並在系統設定中核准。實測使用開發簽署環境，預設設定下的啟用待驗。
-- **NPU 實驗**。兩種 26C60 設定都包含 CDSP 驅動程式。在具備 Hexagon 後端的 Linux LLVM 環境和 arm64 Mac 上分別執行 `bash tools/cdsp-npu/build.sh`，產物位於 `build/cdsp-npu/`。執行時另需本機 CDSP 韌體、DSP 模組、RPC 函式庫和已簽署的 `x1-aned`。`ane_system/install-aned.sh` 會切換系統服務，配套回復指令稿為 `rollback-aned.sh`。
+- **電池**。充電上限需將 `tools/macos/x1-smc-boot.sh` 放到 `/usr/local/libexec/`，配套的 `com.x1.smc-enable.plist` 放到 `/Library/LaunchDaemons/`，兩者擁有者均為 `root:wheel`。重開機後檢查 `system_profiler SPPowerDataType`。如需命令列讀寫限充門檻，可在目標機上編譯 `clang -O2 -arch arm64 -o /usr/local/bin/x1-battery-set tools/macos/x1-battery-set.c` 並做 ad-hoc 簽署。`x1-powerlog.sh` 提供 `status`、`enable`、`disable`、`guard 300 60`，用於選配的歷史紀錄與 CPU 監測。
+- **相機（`lenovo-83ed`；X1407QA 前置相機暫未支援）**。在所選開機項目加上 `x1-camera=3`。用 `bash tools/stage5-camera/build-macos.sh` 建置本機預覽，`bash tools/stage5-camera/cmio/build.sh` 建置延伸功能與安裝程式。若沒有 Apple 付費開發者簽署環境，上游在兩台 `lenovo-83ed`（`26C60`）實測可行的免開發者帳號啟用流程如下 `[upstream docs]`：
+  1. 在 `unixnu.toml` 保留原預設項目（`lp-sip0=2050`）不變，另增一條非預設臨時維護項目，僅將 `lp-sip0=2050` 改為 `lp-sip0=2051`（放開 `CSR_ALLOW_UNTRUSTED_KEXTS` 單一位元，使 `sysextd` 放行 ad-hoc 簽署，無需開啟 `systemextensionsctl developer on`）。
+  2. 為避免系統相機啟用後 `WindowServer` 繪製隱私指示燈（`CASecureIndicatorLayer`）因缺少 `ExclaveOS` 資產而當機，掛載 `/System/Volumes/Preboot` 為可寫並補建符號連結指向系統內建原版架構（重開機後 `Preboot` 自動恢復唯讀，不修改任何 Apple 二進位檔）：
+     `sudo ln -s /System/Library/PrivateFrameworks/SILManagerAssets.framework /System/Volumes/Preboot/Cryptexes/ExclaveOS/System/ExclaveKit/System/Library/PrivateFrameworks/SILManagerAssets.framework`（先以 `mkdir -p` 建立上層目錄）。
+  3. 手動從臨時 `lp-sip0=2051` 項目開機一次，執行 `"/Applications/X1 Camera Extension.app/Contents/MacOS/X1CameraInstaller"`，並在「系統設定 → 一般 → 登入項目與延伸功能 → 相機延伸功能」開啟 **X1 Camera**。
+  4. 重開機切回未修改的預設項目（`lp-sip0=2050`），`systemextensionsctl list` 仍自動維持 `[activated enabled]` 並枚舉 `X1 FaceTime HD Camera`，無永久性 SIP 降級。
+- **NPU 實驗**。兩種 26C60 設定都包含 CDSP 驅動程式。在具備 Hexagon 後端的 Linux LLVM 環境和 arm64 Mac 上分別執行 `bash tools/cdsp-npu/build.sh`，產物位於 `build/cdsp-npu/`。執行時另需本機 CDSP 韌體、DSP 模組、RPC 函式庫和已簽署的 `x1-aned`。`ane_system/install-aned.sh` 會切換系統服務，配套回復指令稿為 `rollback-aned.sh`。[**Hexagon NPU 編譯、部署與複測**](npu.md)（X1407QA 適配見 [npu.md#x1407qa](npu.md#x1407qa)）。
+
+**實驗性 GPU 跨佇列相依性追蹤**預設關閉。頁表回收和緩衝區擴充不需要開啟此選項。僅在診斷時為獨立的測試開機項目加入 `x1-gpu-raw=1`。高負載下，等待相依工作可能逾時並拒絕提交。可在 IORegistry 查看 `X1GpuRawWaitTimeout`。移除參數並重新開機即可還原預設路徑。兩種模式均保留明確的柵欄同步。
+
+<a id="dynamic-island"></a>
+
+### 6.2 選配：靈動島按需顯示（僅限 `lenovo-83ed` / `26C60`）
+
+> [!NOTE]
+> 本節與第 6.3 節僅適用於具靈動島／OLED 螢幕的 **`lenovo-83ed`（Yoga Slim 7x，`26C60`）**；`asus-x1407qa` 為無瀏海 1920×1200 LCD 螢幕，無需也不應執行這兩節。
+
+**上游歷史實測** `[upstream docs]`（Yoga Slim 7x，macOS 27.3 `26C60`，預設機型 `Mac17,11`）：閒置時隱藏小黑膠囊，使用 AirDrop 或螢幕共享時仍顯示活動卡片。保留預設開機參數即可。`x1-notch-mode` 只改變面板幾何，無法控制閒置狀態。重新檢查 4.95 和 4.96 的實機截圖，活動膠囊上緣（`y=16` 列置中 145 像素）露出的黑色像素數從 48 降到 0（RGB 各通道均小於 10）。
+
+**在 Mac 上製作映像（第 4.2 步寫入磁碟前）**。以下是依實機紀錄整理的重現步驟，新指令碼尚待實機複測。保留未修改的 `mac.img` 和原信任快取，使用映像副本 `build/mac.img` 操作。已安裝的機器應使用目前系統的離線副本，切勿用新映像覆蓋現有資料。需要 Python 3 和可辨識 `arm64e.x1` 的 macOS 簽署工具。以下指令在儲存庫根目錄執行，任一步失敗就停止。
+
+```bash
+hdiutil attach -imagekey diskimage-class=CRawDiskImage -nomount build/mac.img
+diskutil apfs list
+```
+
+將 `diskN` 換成剛掛接的映像整碟編號，`diskXsY` 換成其第 2 分割區對應的 APFS 容器內角色為 **System** 的卷宗。核對 Physical Store 為 `diskNs2`，避開主機系統和 Data 卷宗。僅在映像可寫入時繼續。
+
+```bash
+SYS="$PWD/build/island-system"
+mkdir -p "$SYS" &&
+sudo mount -t apfs -o rw,nobrowse /dev/diskXsY "$SYS" &&
+python3 tools/macos/dynamic_island.py --system "$SYS"
+```
+
+[指令碼](../../tools/macos/dynamic_island.py)檢查系統版本、架構和五處原始指令，僅在副本中移除硬體黑色遮罩並將閒置膠囊的尺寸和圓角歸零。它重新簽署完整的 `.app`，驗證簽章，並將兩個架構的 CDHash 寫入同一模組。單獨簽署執行檔會漏掉 `Info.plist` 綁定，實測會導致選單列程序當機。若輸出目錄已存在，請先移走舊產物。
+
+**將重新簽署後的兩個檔案一起裝入映像**，檢查通過後卸載。回到第 4.2 步時，使用修改後的映像。
+
+```bash
+app="${SYS:?}/System/Library/CoreServices/MenuBarAgent.app"
+src=build/dynamic-island/MenuBarAgent.app/Contents
+python3 tools/macos/dynamic_island.py --system "$SYS" --check &&
+sudo install -o root -g wheel -m 755 "$src/MacOS/MenuBarAgent" "$app/Contents/MacOS/MenuBarAgent" &&
+sudo install -o root -g wheel -m 644 "$src/_CodeSignature/CodeResources" "$app/Contents/_CodeSignature/CodeResources" &&
+codesign --verify --strict --all-architectures "$app"
+```
+
+```bash
+sudo umount "$SYS" && hdiutil detach /dev/diskN
+```
+
+**在 Linux 上產生配套信任快取**。把同一次產生的 `MenuBarAgent.module` 複製到 Linux 儲存庫的 `build/dynamic-island/`。以下方指令取代第 6 或 6.1 節的信任快取指令。預設 `legacy` 使用 `build/efi`。第 6.1 節需先設定 `profile`，將第一行改為 `out="build/xnu-x1/$profile/efi"`，在建置 KC 前執行。
+
+```bash
+out=build/efi
+export X1_MACOS_BUILD=custom
+tools/build-trustcache.py --ipsw UniversalMac_27.3_26C60_Restore.ipsw \
+  --extra build/dynamic-island/MenuBarAgent.module \
+  --out "$out/kc-x1.macho.trustcache"
+```
+
+確認輸出包含 `26C60` 和 `4 modules`，再依第 2、7 步備份 ESP 和 GPT，部署對應設定。重新簽署後需重新產生配套快取。映像、應用程式和快取只留在本機。
+
+**驗證與還原**。在 Yoga 的 macOS 終端機確認依序輸出 `26C60`、`Mac17,11` 和程序編號。
+
+```bash
+sw_vers -buildVersion
+sysctl -n hw.model
+pgrep -x MenuBarAgent
+```
+
+啟動螢幕共享，確認活動卡片出現。中斷連線後等至少 15 秒，在內建螢幕觀察閒置狀態。若選單列消失或想恢復常駐顯示，請離線還原同版原始 `MenuBarAgent.app`，還原配套的原信任快取（或移除此模組的 `--extra` 後重建），再依第 7 步部署。升級系統後請勿沿用舊修補程式或模組。
+
+<a id="compact-menubar"></a>
+
+### 6.3 選配：壓低選單列並保留靈動島（僅限 `lenovo-83ed` / `26C60`）
+
+**上游實測** `[upstream docs]`（Yoga Slim 7x，macOS 27.3 `26C60`，預設機型 `Mac17,11`，1472×920 HiDPI）：選單列從 45 pt 降到 35 pt，靈動島仍在。活動卡片約 57×28 pt，上方留約 4 pt 空隙。實測期間 WindowServer 和 MenuBarAgent 沒有新增當機。本節只替換一個資源檔，不改執行檔，也不必重新產生信任快取。與第 6.2 節一起使用的情況尚未實測。
+
+**原理**。WindowServer 從 `SystemAppearance.bundle/Contents/Resources/Assets.car` 裡的向量圖 `Eraserhead_1986` 讀取螢幕形狀：
+- 只有靈動島時，選單列固定約 92 個實體像素（45 pt）；
+- 有瀏海時，選單列高度為瀏海高度加 1 pt。
+
+[腳本](../../tools/macos/compact_menubar.py)在這張圖裡加一個約 10.6×7.5 mm 的瀏海，藏在靈動島的位置；同時把靈動島縮到原來的 85%，並上移到新選單列以內。腳本只讀取你本機的 `Assets.car`，先以 SHA-256 核對其中的原始向量圖，再於副本中原位替換這一個資料區塊，並確認其餘資料逐位元組不變。結果寫入 `build/compact-menubar/`。儲存庫不含任何 Apple 檔案，產物也只留在本機。macOS 內建 `compression_tool`，腳本用它做 LZFSE 編解碼。
+
+**在 Mac 上製作映像（第 4.2 步寫入磁碟前）**。仿照第 6.2 節，掛接 `build/mac.img` 副本，並以讀寫方式掛載 System 卷宗，然後執行以下指令。也可以與第 6.2 節共用同一個掛載點。
+
+```bash
+SYS="$PWD/build/menubar-system"
+mkdir -p "$SYS" &&
+sudo mount -t apfs -o rw,nobrowse /dev/diskXsY "$SYS" &&
+python3 tools/macos/compact_menubar.py --system "$SYS"
+```
+
+```bash
+car=System/Library/CoreServices/SystemAppearance.bundle/Contents/Resources/Assets.car
+sudo install -o root -g wheel -m 644 build/compact-menubar/Assets.car "${SYS:?}/$car" &&
+sudo umount "$SYS" && hdiutil detach /dev/diskN
+```
+
+**已安裝的機器（在 Yoga 的 macOS 終端機裡）**。需要 Python 3（命令列工具內附）。先在系統卷宗上產生產物，再備份原檔、替換並重新開機。實測本專案的開機方式下，`mount -uw /` 可以暫時改寫系統卷宗，重新開機後系統卷宗恢復唯讀。若這條指令報錯，改走上面的映像流程。
+
+```bash
+python3 tools/macos/compact_menubar.py --system /
+```
+
+```bash
+car=/System/Library/CoreServices/SystemAppearance.bundle/Contents/Resources/Assets.car
+sudo mkdir -p /var/root/SystemAppearance-26C60-orig &&
+sudo cp -p "$car" /var/root/SystemAppearance-26C60-orig/ &&
+sudo mount -uw / &&
+sudo install -o root -g wheel -m 644 build/compact-menubar/Assets.car "$car" &&
+sudo reboot
+```
+
+**驗證與回退**。重新開機後選單列應明顯變矮。發起螢幕共享或 AirDrop，確認靈動島活動卡片仍會出現。`shasum -a 256` 的結果應與 `build/compact-menubar/SHA256SUMS` 中 `Assets.car` 一行一致。對已修改的系統再執行腳本會回報 `already patched`，不會疊加修改。要恢復原狀，用備份覆蓋回去，然後重新開機：
+
+```bash
+car=/System/Library/CoreServices/SystemAppearance.bundle/Contents/Resources/Assets.car
+sudo mount -uw / &&
+sudo install -o root -g wheel -m 644 /var/root/SystemAppearance-26C60-orig/Assets.car "$car" &&
+sudo reboot
+```
+
+恢復後的雜湊應與 `SHA256SUMS` 中 `original/Assets.car` 一行一致。升級系統後腳本會拒絕新版本，請勿重複使用舊產物。`--island-scale`、`--depth` 等參數可以微調形狀，但只有預設值經過實測。另：`lenovo-83ed` OLED 螢幕亦可使用選配圓角遮罩應用 [X1RoundedCorners](../../tools/macos/rounded-corners/README.zh-TW.md)（不改動核心、ADT 或系統檔）。
 
 ## 7. 部署並開機
+
+部署指令碼在寫入 ESP 前會自動檢查各開機項目的參數。依 [DarwinBoot 原始碼](https://github.com/UniXNU/DarwinBoot/blob/5243c68/DarwinBootPkg/Driver/DarwinBoot.c)，參數只能使用 ASCII，含空格最多 **1,023 位元組**。可提前執行 `python3 tools/check-bootargs-len.py`。目前 [config/unixnu.toml](../../config/unixnu.toml) 中最長項目為 `macos-usb4`（971/1,023 位元組，餘 52 位元組），`macos-dp` 為 961 位元組（餘 62 位元組），`macos-x1407qa-wifi` 為 715 位元組（餘 308 位元組）。暫時擴充容量請在常用項目附加 `x1-apfs-grow=1`，完成後移除。
 
 ```bash
 sudo tools/deploy-esp.sh
@@ -250,17 +381,31 @@ sudo tools/deploy-esp.sh
 
 | 項目 | 做法 |
 | --- | --- |
-| **APFS 擴充** | 在開機參數中暫時加入 `x1-apfs-grow=1`，開機一次，容器就會擴充至整個分割區 |
-| **GPU 加速** | 在 Mac 上先執行一次 `MAC_HOST=<你的 Mac> tools/stage4-native-metal/prepare-sources-on-mac.sh`（取得 NativeMetal `f884d7e` 與 Mesa `85fda3b`，套用 `v59` 修補並編譯 Mesa），再執行 `MAC_HOST=<你的 Mac> tools/stage4-native-metal/build-bundle-on-mac.sh` 產生 `NativeAdrenoMetalV2.bundle`，再執行 `TARGET=user@<Yoga 的 IP> tools/macos/install-native-metal.sh` 安裝 |
-| **外接顯示器 / 觸控螢幕** | 在 Mac 上執行 `clang -O2 -arch arm64 -o x1-dp0d tools/stage1-kc/native-display/x1-dp0d.c`，把 `x1-dp0d` 與 `x1-display-ready.sh` 複製到 Yoga 的 `/usr/local/libexec/`，把 `org.x1.dp0.plist`、`org.x1.display-ready.plist` 複製到 `/Library/LaunchDaemons/`（擁有者 `root:wheel`），再從開機選單選 `macOS 27 (90 Hz, native GPU, USB-C displays)`。3 個 USB-C 埠都能接 DP 顯示器，帶觸控的顯示器一條線即可 |
-| **Wi-Fi** | 在 Yoga 的終端機執行 `sysctl -b debug.x1_wifi_install > /tmp/i.sh && sudo sh /tmp/i.sh`，然後在選單列選擇網路 |
-| **音訊 / 感測器韌體** | 把 `/lib/firmware/qcom/x1e80100/LENOVO/83ED/` 複製到 macOS 的 `/private/var/firmware/qcom/x1e80100/LENOVO/83ED/` |
+| **APFS 擴充** | 在開機參數中暫時加入 `x1-apfs-grow=1`，開機一次，容器就會擴充至整個分割區；**擴充完成後務必從 `unixnu.toml` 移除該參數** |
+| **開機參數長度上限** | 僅限 ASCII，有效長度 **≤ 1,023 位元組**（XNU `BOOT_LINE_LENGTH` = 1,024；`macos-usb4` 佔 971 位元組、`macos-dp` 佔 961 位元組）。追加 `x1-camera=3`、`x1-apfs-grow=1`、`x1-gpu-raw=1` 等參數前先執行 `python3 tools/check-bootargs-len.py` |
+| **關閉系統自動更新** | 避免 macOS 自動升級破壞已配套的信任快取與驅動基線：將 `/Library/Preferences/com.apple.SoftwareUpdate.plist` 中 `AutomaticDownload`、`AutomaticallyInstallMacOSUpdates`、`ConfigDataInstall`、`CriticalUpdateInstall` 設為 `0` |
+| **新碟必查設定（自製碟避坑）** | 若依第 4.2 步自製全新系統碟，核對：① launchd 已停用 `com.apple.watchdogd`（漏設會在開機 ~90 秒觸發 `watchdogd exited` panic）；② `/Library/Preferences/com.apple.windowserver.plist` 與 `.GlobalPreferences.plist` 已設 `CAEnableFramebufferCompression=0`、`CAEnableIOSurfaceCompression=0`、`CAEnableDeepFramebuffer=0`（防黑畫面只見游標）；③ 已安裝並簽署 `x1-absentd` |
+| **GPU 加速** | 在 Mac（Apple Silicon 或 Intel `x86_64` 交叉編譯）上先執行一次 `MAC_HOST=<你的 Mac> tools/stage4-native-metal/prepare-sources-on-mac.sh`（取得 NativeMetal `f884d7e` 與 Mesa `85fda3b`，套用 `v59` + `compat` + `x145` 修補並編譯 Mesa；本機 Mac 建置可設 `MAC_HOST=local`），再執行 `MAC_HOST=<你的 Mac> tools/stage4-native-metal/build-bundle-on-mac.sh` 產生 `NativeAdrenoMetalV2.bundle`，再執行 `TARGET=user@<目標機 IP> tools/macos/install-native-metal.sh` 安裝 |
+| **外接顯示器 / 觸控螢幕** | 在 Mac 上執行 `clang -O2 -arch arm64 -o x1-dp0d tools/stage1-kc/native-display/x1-dp0d.c`，把 `x1-dp0d` 與 `x1-display-ready.sh` 複製到目標機的 `/usr/local/libexec/`，把 `org.x1.dp0.plist`、`org.x1.display-ready.plist` 複製到 `/Library/LaunchDaemons/`（擁有者 `root:wheel`），再從開機選單選 `macOS 27 (90 Hz, native GPU, USB-C displays)`（`lenovo-83ed` 3 個 USB-C 埠皆已實測） |
+| **Wi-Fi** | 在目標機終端機執行 `sysctl -b debug.x1_wifi_install > /tmp/i.sh && sudo sh /tmp/i.sh`，然後在選單列選擇網路 |
+| **藍牙** | 在 Mac 或目標機 macOS 上執行 `tools/stage5-bt/build-bluetool-macos.sh`，在目標機安裝 `sudo install -o root -g wheel -m 755 build/stage5-bt/x1-bluetool /usr/local/libexec/x1-bluetool`（若於 Linux 交叉編譯，需在目標機補做 `sudo codesign -s - -f /usr/local/libexec/x1-bluetool`）與 `sudo install -o root -g wheel -m 644 tools/stage5-bt/org.x1.bluetool.plist /Library/LaunchDaemons/org.x1.bluetool.plist`，再執行 `sudo launchctl disable system/com.apple.BlueTool && sudo launchctl bootout system /System/Library/LaunchDaemons/com.apple.BlueTool.plist 2>/dev/null; sudo launchctl enable system/org.x1.bluetool && sudo launchctl bootstrap system /Library/LaunchDaemons/org.x1.bluetool.plist && sudo launchctl kickstart -k system/com.apple.bluetoothd`（避免系統原版 `BlueTool` 結束碼 `1` 導致藍牙停在 `Address: NULL / State: Off`） |
+| **音訊 / 感測器韌體** | 把 `/lib/firmware/qcom/x1e80100/LENOVO/83ED/`（或 `asus-x1407qa` 的 `/lib/firmware/qcom/x126100/ASUSTeK/vivobook-16/`）複製到 macOS 對應的 `/private/var/firmware/qcom/...` 目錄 |
 | **音訊 HAL / 影片硬體加速** | 在 Mac 上分別執行 `tools/stage1-kc/native-audio/hal/build-hal-on-mac.sh` 與 `tools/stage1-kc/native-video/daemon/build-daemon-on-mac.sh` |
+| **守護替身與 Apple 帳號（`x1-absentd`）** | `config/unixnu.toml` 的 `k27-deny-exec` 會將 `mobileactivationd`、`ospredictiond`、`dasd`、`watchdogd` 重新導向至 `/usr/local/libexec/x1-absentd`（立即關閉其 Mach 服務連線）。在 Mac 或目標機 macOS 上執行 `tools/stage4-absentd/build.sh`，安裝已簽署的 `sudo install -o root -g wheel -m 755 build/stage4-absentd/x1-absentd /usr/local/libexec/x1-absentd`；若沿用的舊系統碟曾在 `launchd` 停用過 `com.apple.mobileactivationd`、`com.apple.apsd` 或 `com.apple.fairplayd`，需執行 `sudo launchctl enable` 重新啟用（否則登入 Apple 帳號時 `akd` 會在同步 XPC 等待 `mobileactivationd` 上每次卡滿 60s × 3 逾時轉圈） |
+| **共享 Metal 著色器 / PCM 快取** | 選用：在 macOS 上執行 `sudo tools/stage4-native-metal/prewarm-ro-pcm-cache.sh` 預熱 `/Library/GPUBundles/NativeAdrenoMetal.cache/msl-modules-<osversion>`（供 Chromium/WebKit 等沙盒程序唯讀復用），並用 `tools/stage4-native-metal/sync-shared-air-cache.sh` 同步共享 IR3 快取 |
 
 ## 9. 還原與疑難排解
 
-- **「照片」啟動退出（[社群實測 #5](https://github.com/sqlsec/Snapdragon-Hackintosh/issues/5)）**。若紀錄出現 `unsupported extended range format`，可將內建螢幕色彩描述檔從 Color LCD 暫時切為 sRGB IEC61966-2.1，再開啟「照片」，遇到回復提示選擇不重新開啟視窗。此舉會影響其他 App 的廣色域顯示，選回原描述檔即可復原。可用 `tools/stage4-native-metal/probes/layer_formats.m` 比較 P3 與 80、552、554 三種格式的設定結果。
-- **其他機型（[移植討論 #7](https://github.com/sqlsec/Snapdragon-Hackintosh/issues/7)）**。在 Linux 下執行 `python3 tools/board-info.py` 讀取板型、CPU 拓撲、NVMe 控制器和內建螢幕模式。目前 ADT 固定為 83ED 的 12 核三叢集和 DRAM 配置，X1P-42-100 待移植。
+- **Metal 著色器 / Clang PCM 快取排錯**：沙盒瀏覽器會將編譯後的 MSL/IR3 著色器持久化至 `<應用程式快取>/com.apple.metal/x1-nmv2-v1/`，並唯讀復用 `/Library/GPUBundles/NativeAdrenoMetal.cache/msl-modules-<osversion>`。如需排查快取問題，可設定 `NATIVE_METAL_DISABLE_RO_PCM=1` 關閉唯讀共享 PCM，或設定 `NATIVE_METAL_DISABLE_DISK_CACHE=1` 停用磁碟著色器快取。
+- **Metal AIR-to-IR3 平行著色器編譯調校**：`NativeAdrenoMetalV2` 預設啟用 4 槽平行 AIR-to-IR3 編譯池（`NATIVE_METAL_AIR_COMPILER_WORKERS=1..8`）並重疊冷啟動 VS/FS 管線階段編譯。除錯時可設 `NATIVE_METAL_AIR_COMPILER_WORKERS=1` 退回單槽序列編譯，或以 `NATIVE_METAL_AIR_COMPILER_IDLE_MS=<ms>` 調整閒置釋放逾時。
+- **選用三埠 USB4 / Thunderbolt 4（`X1_USB4=1`，僅限 `lenovo-83ed` / `26C60`）**：`build-kc-x1.sh` 僅允許在 `X1_BOARD=lenovo-83ed` 下啟用 USB4（在 `asus-x1407qa` 上會直接拒絕）。於 Linux 下從**唯讀掛載**的 Windows 分割區擷取並校驗本機 uC 韌體（絕不提交至 git）：`tools/usb4/extract-uc-fw.sh <唯讀掛載路徑>/Windows/System32/drivers/QcUsb4Filter8380.sys`；接著以 `X1_BOARD=lenovo-83ed X1_KC_PROFILE=26C60 X1_USB4=1 bash tools/stage1-kc/build-kc-x1.sh` 建置，並選擇 `config/unixnu.toml` 中附帶 `x1-usb4=7` 的 `macos-usb4` 開機項目（依位元遮罩啟用 Port 0/1/2；`verify_26c60.py --usb4-u1` 會核驗 `com.x1.driver.Usb4`）。
+- **「照片」啟動退出或圖庫縮圖空白（[社群實測 #5](https://github.com/sqlsec/Snapdragon-Hackintosh/issues/5)，Photos XR 為 `lenovo-83ed` / `26C60` 選用）**。主線已合入 Photos/Color XR 像素與色域修復，選用 `X1_PHOTOS_XR=1` 建置（僅於 `lenovo-83ed` `26C60` 實測 `[upstream docs]`，預設仍為 `X1_PHOTOS_XR=0`）同時修復 Color LCD 下「所有照片 / 月 / 年」圖庫縮圖空白與 NEON 554 寫回（詳見 [Photos XR 說明](../../tools/stage4-native-metal/photos/README.zh-TW.md)）。若仍在使用舊版或紀錄出現 `unsupported extended range format`，可將內建螢幕色彩描述檔從 Color LCD 暫時切為 sRGB IEC61966-2.1，再開啟「照片」，遇到回復提示選擇不重新開啟視窗。
+- **16 GiB 記憶體版 83ED 配置（[社群實測 #9](https://github.com/sqlsec/Snapdragon-Hackintosh/issues/9)）**。上游社群實測顯示 16 GiB 版 Yoga Slim 7x（83ED）的 `dram-base` 同為 `0x880000000`，僅實體 DRAM 區間為 `0x800000000 .. 0xC00000000`（32 GiB 為 `0x800000000 .. 0x1000000000`）；移植時需依實際容量調整視窗終點並在實機驗證 `[upstream docs]`。
+- **其他機型（[移植討論 #7](https://github.com/sqlsec/Snapdragon-Hackintosh/issues/7)）**。本儲存庫原生支援 `asus-x1407qa`（預設，8 核 X1-26-100 / 16 GB，詳見 [X1407QA 移植指南](porting-x1407qa.md)）與 `lenovo-83ed`（12 核 X1E-78-100 / 32 GB）。在其他機型上可在 Linux 執行 `python3 tools/board-info.py` 讀取板型、CPU 拓撲、NVMe 控制器與內建螢幕模式。
+
+- **冷開機後時鐘停在 `2026-12-02` 無法同步（`[upstream docs]`）**。`ArmDTPlatform` 在無硬體 RTC 讀回時以 `2026-12-02` 作為開機底值，連網後由 `timed` 透過 NTP 校回。若本機代理工具開啟了 **TUN + Fake-IP** 模式，需對 UDP 123 設定直連（`DST-PORT,123,DIRECT`）並在 `fake-ip-filter` 中排除 `time.apple.com`、`time.asia.apple.com`、`time.euro.apple.com` 與 `time*.g.aaplimg.com`，否則 `timed` 會因 Fake-IP 逾時無法校時。
+- **「系統設定 → 使用者與群組」變更登入密碼報 `5103`（`[upstream docs]`）**。由於缺少 Apple SEP，`SecureToken` 無法使用，屬於目前架構限制而非裝機損壞。
+- **已知預期現象（勿誤判為故障，`[upstream docs]`）**。`lenovo-83ed` 冷開機 Wi-Fi 自動連線約需 90–100 秒；開機偶發一次 `locationd` 報告（系統自動重啟）與日誌中的 `MTLAssetUpgraderD` / `akd BAA failed` 皆屬已知背景雜訊，不影響日常使用。
 
 - **macOS 卡住或黑畫面**：長按電源鍵關機，再開機就會依原本的 BootOrder 回到 Windows 或 Linux。
 - **查看上一次開機的核心日誌**：macOS 的驅動程式會把日誌寫到 iSC 分割區尾端的 512 KiB 環狀緩衝區。回到 Linux 後執行：

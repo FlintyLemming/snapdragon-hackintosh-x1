@@ -17,6 +17,8 @@ This guide takes you from nothing to a working macOS 27 boot on a Lenovo Yoga Sl
 4. [Toolchain, kernelcache and system disk](#4-toolchain-kernelcache-and-system-disk)
 5. [Per-machine config (serial and disk)](#5-per-machine-config-serial-and-disk)
 6. [Build the bootloader and kernel](#6-build-the-bootloader-and-kernel)
+   - [6.2 On-demand Dynamic Island (`lenovo-83ed` / `26C60` only)](#dynamic-island)
+   - [6.3 Lower menu bar (`lenovo-83ed` / `26C60` only)](#compact-menubar)
 7. [Deploy and boot](#7-deploy-and-boot)
 8. [After you reach the desktop](#8-after-you-reach-the-desktop)
 9. [Recovery and troubleshooting](#9-recovery-and-troubleshooting)
@@ -29,20 +31,20 @@ This guide takes you from nothing to a working macOS 27 boot on a Lenovo Yoga Sl
 
 | Item | Requirement |
 | --- | --- |
-| Laptop | Lenovo Yoga Slim 7x Gen 9 (type **83ED**; sold in China as YOGA Air 14s Snapdragon), X1E-78-100. Only the 32 GB model has been tested |
-| Storage | At least **100 GB** of unallocated NVMe space for macOS, plus about **60 GB** on the Linux side for build output |
-| Mac | An Apple Silicon Mac. It is required to make the system disk (step 4.2) and later builds the GPU Metal plugin, the audio HAL plugin and the video daemon |
+| Laptop | Lenovo Yoga Slim 7x Gen 9 (`lenovo-83ed`; sold in China as YOGA Air 14s Snapdragon, X1E-78-100, 32 GB) or ASUS Vivobook 14 X1407QA (`asus-x1407qa`, default build target, X1-26-100, 16 GB; see the [X1407QA porting guide](porting-x1407qa.md) for board-specific steps) |
+| Storage | At least **100 GB** of unallocated NVMe space for macOS (minimum for bring-up; **≥ 200 GB** recommended for daily use with apps), plus about **60 GB** on the Linux side for build output |
+| Mac | A Mac: an Apple Silicon Mac is required to make the system disk (step 4.2); building the GPU Metal plugin (`tools/stage4-native-metal/`) supports both Apple Silicon and Intel `x86_64` Mac cross-builds |
 | Optional | A USB-C Ethernet adapter (handy for debugging) |
 
 ### Software
 
-- Keep **Windows 11** on the Yoga and install an **aarch64 Linux** alongside it (Arch / Omarchy, Ubuntu and Fedora all work), booted by Limine, systemd-boot or GRUB. Every command below runs in that Linux.
+- Keep **Windows 11** on the laptop and install an **aarch64 Linux** alongside it (Arch / Omarchy, Ubuntu and Fedora all work), booted by Limine, systemd-boot or GRUB. Every command below runs in that Linux. Alternatively, to avoid a third partition on the laptop, keep only Windows 11 + macOS on the device, build on a separate Linux / WSL2 machine, and deploy to the ESP from an Ubuntu Live USB.
 - Linux packages: `git`, `clang`, `lld`, `llvm`, `python3`, `make`, `patch`, `gptfdisk` (for `sgdisk`), `efibootmgr`, `rsync`, plus the `uuid` development headers.
 - Your machine's firmware in `/lib/firmware` (read locally, never redistributed):
   - `qcom/gen70500_gmu.bin`, `qcom/gen70500_sqe.fw` (GPU, from linux-firmware)
-  - `qcom/x1e80100/LENOVO/83ED/` (GPU ZAP, ADSP, CDSP, …, from your distro's X1 support package or extracted from the Windows drivers)
-  - `ath12k/WCN7850/hw2.0/` and `qca/` (Wi-Fi / Bluetooth, from linux-firmware)
-- The macOS **27.3 (26C60)** UniversalMac IPSW, which is the version this project is tested on. [blacktop/ipsw](https://github.com/blacktop/ipsw) can list the download URL:
+  - `qcom/x1e80100/LENOVO/83ED/` (`lenovo-83ed`) or `qcom/x126100/ASUSTeK/vivobook-16/` (`asus-x1407qa`) (GPU ZAP, ADSP, CDSP, …, from your distro's X1 support package or extracted from Windows drivers)
+  - `ath12k/WCN7850/hw2.0/` or `ath11k/WCN6855/hw2.1/` and `qca/` (Wi-Fi / Bluetooth, from linux-firmware)
+- The macOS **27.3 (26C60 / 26C62)** UniversalMac IPSW. **26C60** is the upstream `lenovo-83ed` baseline ([Issue #11](https://github.com/sqlsec/Snapdragon-Hackintosh/issues/11) notes that `ipsw.me` now defaults `27.3` queries to `26C62`; X1407QA is tested on `26C62`). If you use `26C62` or another point build, generate the matching `trustcache` (`X1_MACOS_BUILD=custom`) and verify `vma2` kernelcache symbols from the same IPSW—do not mix builds with `26C60`. [blacktop/ipsw](https://github.com/blacktop/ipsw) lists the latest download URL:
 
 ```bash
 ipsw download ipsw --macos --version 27.3 --urls
@@ -132,6 +134,9 @@ The system disk is **not** made with DroidVM's `product.py disk`. What the maint
    Point it at the input with `SRC=~/.tart/vms/x1-mac/disk.img`. It writes `../macvm/mac.img`, plus a `mac.conf` next to it that holds the `ROOT_UUID` and `BOOT_UUID` used in step 5.
 
    The script was written for xnulinux's hosted setup, so two things differ here. It needs `GPU=` pointing at a CPU Metal bundle (xnulinux's `gpu/xnu-cpu-metal`). Its last lines copy the image into the xnulinux VM; without that VM they fail, but by then `mac.img` and `mac.conf` are already written, so the error can be ignored.
+
+   > For the [on-demand Dynamic Island](#dynamic-island) on `lenovo-83ed` (`26C60`), complete the Mac part of step 6.2 before copying the image (not applicable to notchless `asus-x1407qa`).
+
 3. Copy `mac.img` to Linux on the Yoga and write it into the partitions from step 3 (**check the partition numbers again before writing**):
 
 ```bash
@@ -219,13 +224,13 @@ tools/build-trustcache.py --ipsw UniversalMac_27.3_26C60_Restore.ipsw
 
   It extracts three trust caches from the IPSW (StaticTrustCache, plus the Cryptex1 SystemOS and AppOS ones) and writes them to `build/efi/kc-x1.macho.trustcache`.
 
-  The maintainer's copy differs in one way: it has one extra module at the front, holding the CDHashes of a re-signed MenuBarAgent. That module is optional; add it with `--extra`. Otherwise the two are byte-identical (measured).
+  The default setup keeps the original MenuBarAgent. If you modified the image for `lenovo-83ed` (`26C60`) in [step 6.2](#dynamic-island), use the command with `--extra` there instead.
 
 > The build scripts refuse to run while a hosted `xnu.ko` is loaded, so a heavy build can't freeze the host.
 
 ### 6.1 Optional 26C60 kernel and drivers
 
-After preparing dependencies and the source tree, substitute the following for the default KC build. For an existing tree, back up local edits and recreate it with `FORCE=1 tools/stage1-kernel/prepare-tree.sh` to apply 0040–0042. Extract `kernelcache.release.vma2` from your 27.3 IPSW, decompress the LZFSE payload inside IM4P and save it as `build/26C60/kc-26C60-vma2.bin`. The build checks its SHA-256. For camera support, first export `X1_CAMERA_LINUX` pointing to a local Linux v7.3.8 source root. The build reads two hardware register specifications and generates tables in the build directory.
+After preparing dependencies and the source tree, substitute the following for the default KC build. For an existing tree, back up local edits and recreate it with `FORCE=1 tools/stage1-kernel/prepare-tree.sh` to apply 0040–0044. Extract `kernelcache.release.vma2` from your 27.3 IPSW, decompress the LZFSE payload inside IM4P and save it as `build/26C60/kc-26C60-vma2.bin`. The build checks its SHA-256. For camera support, first export `X1_CAMERA_LINUX` pointing to a local Linux v7.3.8 source root. The build reads two hardware register specifications and generates tables in the build directory.
 
 ```bash
 profile=26C60
@@ -235,11 +240,148 @@ X1_KC_PROFILE="$profile" tools/stage1-kc/build-kc-x1.sh
 
 For the control, set `profile` to `26C60-control` and repeat both commands with the input from step 4.1. Each profile writes to `build/xnu-x1/<profile>/efi/`. Back up as in step 2 and use `sudo tools/deploy-esp.sh --kc-profile 26C60` in step 7 to select the experimental build. To roll back, boot Linux and use the default command with a prepared `legacy` build. The first hardware boot had an unexpected reset. See [measurements](benchmarks.md).
 
-- **Battery**. For charge limits, place `tools/macos/x1-smc-boot.sh` in `/usr/local/libexec/` and `com.x1.smc-enable.plist` in `/Library/LaunchDaemons/`, both owned by `root:wheel`. After reboot check `system_profiler SPPowerDataType`. For optional battery history and CPU monitoring, `x1-powerlog.sh` supports `status`, `enable`, `disable` and `guard 300 60`.
-- **Camera**. Append `x1-camera=3` to the chosen boot entry. Run `bash tools/stage5-camera/build-macos.sh` for local preview and `bash tools/stage5-camera/cmio/build.sh` for the extension and installer. System camera access requires signing and approval in System Settings. Hardware measurements used a development signing environment. Activation under default settings remains unverified.
-- **NPU experiments**. Both 26C60 profiles include the CDSP driver. Run `bash tools/cdsp-npu/build.sh` on Linux with Hexagon LLVM and on an arm64 Mac for the respective components in `build/cdsp-npu/`. Runtime requires local CDSP firmware, the DSP module, the RPC library and a signed `x1-aned`. `ane_system/install-aned.sh` switches system services and `rollback-aned.sh` reverts the switch.
+- **Battery**. For charge limits, place `tools/macos/x1-smc-boot.sh` in `/usr/local/libexec/` and `com.x1.smc-enable.plist` in `/Library/LaunchDaemons/`, both owned by `root:wheel`. After reboot check `system_profiler SPPowerDataType`. To query or adjust charge thresholds from the CLI, compile and ad-hoc sign `clang -O2 -arch arm64 -o /usr/local/bin/x1-battery-set tools/macos/x1-battery-set.c` on the target. For optional battery history and CPU monitoring, `x1-powerlog.sh` supports `status`, `enable`, `disable` and `guard 300 60`.
+- **Camera (`lenovo-83ed`; X1407QA front camera is not yet supported)**. Append `x1-camera=3` to the chosen boot entry. Run `bash tools/stage5-camera/build-macos.sh` for local preview and `bash tools/stage5-camera/cmio/build.sh` for the extension and installer. Without a paid Apple Developer signing certificate, the following ad-hoc activation flow has been verified upstream on two `lenovo-83ed` (`26C60`) units `[upstream docs]`:
+  1. Keep your default `unixnu.toml` entry (`lp-sip0=2050`) untouched and add a non-default maintenance entry changing only `lp-sip0=2050` to `lp-sip0=2051` (sets `CSR_ALLOW_UNTRUSTED_KEXTS`, allowing `sysextd` to accept ad-hoc signing without enabling `systemextensionsctl developer on`).
+  2. To prevent `WindowServer` from aborting in `CASecureIndicatorLayer` when rendering the privacy indicator without an `ExclaveOS` cryptex, mount `/System/Volumes/Preboot` read-write and symlink the stock system framework (no Apple binaries modified; `Preboot` remounts read-only automatically on reboot):
+     `sudo ln -s /System/Library/PrivateFrameworks/SILManagerAssets.framework /System/Volumes/Preboot/Cryptexes/ExclaveOS/System/ExclaveKit/System/Library/PrivateFrameworks/SILManagerAssets.framework` (create parent directories with `mkdir -p` first).
+  3. Boot the temporary `lp-sip0=2051` entry once, run `"/Applications/X1 Camera Extension.app/Contents/MacOS/X1CameraInstaller"`, and enable **X1 Camera** in System Settings → General → Login Items & Extensions → Camera Extensions.
+  4. Reboot back into the unchanged default `lp-sip0=2050` entry: `systemextensionsctl list` retains `[activated enabled]` and enumerates `X1 FaceTime HD Camera`, with zero permanent SIP downgrade.
+- **NPU experiments**. Both 26C60 profiles include the CDSP driver. Run `bash tools/cdsp-npu/build.sh` on Linux with Hexagon LLVM and on an arm64 Mac for the respective components in `build/cdsp-npu/`. Runtime requires local CDSP firmware, the DSP module, the RPC library and a signed `x1-aned`. `ane_system/install-aned.sh` switches system services and `rollback-aned.sh` reverts the switch. [**Build, deploy and benchmark the Hexagon NPU**](npu.md) (see [npu.md#x1407qa](npu.md#x1407qa) for X1407QA notes).
+
+**Experimental GPU dependency tracking** is off by default. Page-table recycling and the larger buffer limit work without it. For cross-ring diagnostics only, add `x1-gpu-raw=1` to a separate test entry. Heavy concurrent work can cause the dependency wait to time out and reject a submission. Check `X1GpuRawWaitTimeout` in IORegistry. Remove the option and reboot to restore the normal path. Explicit fences remain active in both modes.
+
+<a id="dynamic-island"></a>
+
+### 6.2 Optional on-demand Dynamic Island (`lenovo-83ed` / `26C60` only)
+
+> [!NOTE]
+> Sections 6.2 and 6.3 apply only to **`lenovo-83ed` (Yoga Slim 7x, `26C60`)** with the OLED / Dynamic Island display geometry; `asus-x1407qa` has a notchless 1920×1200 LCD and should skip both sections.
+
+**Previously measured upstream** `[upstream docs]` on the Yoga Slim 7x with macOS 27.3 `26C60` and the default `Mac17,11` identity: the small black pill disappears at idle while activities such as AirDrop and Screen Sharing still appear. Keep the default boot arguments. `x1-notch-mode` changes panel geometry only. In screenshots from builds 4.95 and 4.96, the number of black pixels protruding above the active pill fell from 48 to 0 (center 145 pixels at `y=16`, all RGB channels below 10).
+
+**Prepare the image on the Mac before writing it in step 4.2.** These steps reproduce the recorded procedure. The new script still needs a hardware retest. Keep the original `mac.img` and trust cache, and work on a copy at `build/mac.img`. For an existing installation use an offline copy of the current system to avoid overwriting your data with a fresh image. Use Python 3 and macOS signing tools that recognize `arm64e.x1`. Run from the repository root and stop on any error.
+
+```bash
+hdiutil attach -imagekey diskimage-class=CRawDiskImage -nomount build/mac.img
+diskutil apfs list
+```
+
+Substitute the newly attached whole image device for `diskN`. For `diskXsY`, choose the volume with the **System** role in the APFS container backed by the image's second partition. Confirm its Physical Store is `diskNs2`. Avoid the host OS and the Data volume. Continue only with a writable image.
+
+```bash
+SYS="$PWD/build/island-system"
+mkdir -p "$SYS" &&
+sudo mount -t apfs -o rw,nobrowse /dev/diskXsY "$SYS" &&
+python3 tools/macos/dynamic_island.py --system "$SYS"
+```
+
+The [script](../../tools/macos/dynamic_island.py) checks the build, architectures and five original instructions. On a copy, it skips the hardware mask and sets the idle pill's size and corner radius to zero. It signs the entire `.app`, verifies the signature and writes both architectures' CDHashes into one module. Signing the executable alone left `Info.plist` unbound and crashed the menu bar process in testing. Move any previous output directory aside before rerunning.
+
+**Install both re-signed files together in the image.** Verify the result before unmounting. Use the modified image when you resume step 4.2.
+
+```bash
+app="${SYS:?}/System/Library/CoreServices/MenuBarAgent.app"
+src=build/dynamic-island/MenuBarAgent.app/Contents
+python3 tools/macos/dynamic_island.py --system "$SYS" --check &&
+sudo install -o root -g wheel -m 755 "$src/MacOS/MenuBarAgent" "$app/Contents/MacOS/MenuBarAgent" &&
+sudo install -o root -g wheel -m 644 "$src/_CodeSignature/CodeResources" "$app/Contents/_CodeSignature/CodeResources" &&
+codesign --verify --strict --all-architectures "$app"
+```
+
+```bash
+sudo umount "$SYS" && hdiutil detach /dev/diskN
+```
+
+**Build the matching trust cache on Linux.** Copy `MenuBarAgent.module` from the same run to `build/dynamic-island/` in the Linux checkout. Replace the trust cache command in step 6 or 6.1 with the one below. The default `legacy` profile uses `build/efi`. For step 6.1, set `profile` first, change the first line to `out="build/xnu-x1/$profile/efi"` and run this before building the KC.
+
+```bash
+out=build/efi
+export X1_MACOS_BUILD=custom
+tools/build-trustcache.py --ipsw UniversalMac_27.3_26C60_Restore.ipsw \
+  --extra build/dynamic-island/MenuBarAgent.module \
+  --out "$out/kc-x1.macho.trustcache"
+```
+
+Check for `26C60` and `4 modules` in the output. Back up the ESP and GPT as in step 2 and deploy the selected profile as in step 7. Rebuild the cache after each re-sign. Keep the image, app and cache local.
+
+**Verify and roll back.** In Terminal on the Yoga running macOS, expect `26C60`, `Mac17,11` and a process ID, respectively.
+
+```bash
+sw_vers -buildVersion
+sysctl -n hw.model
+pgrep -x MenuBarAgent
+```
+
+Start Screen Sharing and check for the activity. Disconnect, wait at least 15 seconds and check the built-in display for the idle state. If the menu bar disappears or you want the idle pill back, restore the original matching `MenuBarAgent.app` offline and restore its original trust cache (or rebuild without this module's `--extra`). Redeploy as in step 7. After an OS update, discard the old patch and module.
+
+<a id="compact-menubar"></a>
+
+### 6.3 Optional: lower the menu bar and keep the Dynamic Island (`lenovo-83ed` / `26C60` only)
+
+**Measured upstream** `[upstream docs]` on the Yoga Slim 7x (macOS 27.3 `26C60`, default model `Mac17,11`, 1472×920 HiDPI): the menu bar drops from 45 pt to 35 pt and the Dynamic Island stays. The active card is about 57×28 pt, with about 4 pt of space above it. No new WindowServer or MenuBarAgent crashes appeared during testing. This step replaces one resource file. It changes no executables and needs no new trust cache. Using it together with step 6.2 has not been tested.
+
+**How it works.** WindowServer reads the screen shape from the vector image `Eraserhead_1986` in `SystemAppearance.bundle/Contents/Resources/Assets.car`:
+- With only an island, the menu bar is fixed at about 92 physical pixels (45 pt).
+- With a notch, the menu bar is the notch height plus 1 pt.
+
+The [script](../../tools/macos/compact_menubar.py) adds a notch of about 10.6×7.5 mm to that image, hidden where the island sits. It also shrinks the island to 85% and moves it up inside the new menu bar.
+
+The script reads only your own `Assets.car`. It checks the original vector image by SHA-256, then replaces that one data block in place in a copy. It confirms every other byte is unchanged and writes the result to `build/compact-menubar/`. The repository contains no Apple files, and the output stays local. The script uses macOS's built-in `compression_tool` for LZFSE.
+
+**On the Mac, while preparing the image (before writing the disk in step 4.2).** Attach the `build/mac.img` copy and mount its System volume read-write as in step 6.2, then run the commands below. You can share one mount point with step 6.2.
+
+```bash
+SYS="$PWD/build/menubar-system"
+mkdir -p "$SYS" &&
+sudo mount -t apfs -o rw,nobrowse /dev/diskXsY "$SYS" &&
+python3 tools/macos/compact_menubar.py --system "$SYS"
+```
+
+```bash
+car=System/Library/CoreServices/SystemAppearance.bundle/Contents/Resources/Assets.car
+sudo install -o root -g wheel -m 644 build/compact-menubar/Assets.car "${SYS:?}/$car" &&
+sudo umount "$SYS" && hdiutil detach /dev/diskN
+```
+
+**On an installed machine (in the Yoga's macOS Terminal).** This needs Python 3, which comes with the Command Line Tools. Build the output from the running system, back up the original, replace it and reboot.
+
+With this project's boot setup, `mount -uw /` makes the system volume writable until the next reboot (measured); it is read-only again after the reboot. If that command fails, use the image steps above instead.
+
+```bash
+python3 tools/macos/compact_menubar.py --system /
+```
+
+```bash
+car=/System/Library/CoreServices/SystemAppearance.bundle/Contents/Resources/Assets.car
+sudo mkdir -p /var/root/SystemAppearance-26C60-orig &&
+sudo cp -p "$car" /var/root/SystemAppearance-26C60-orig/ &&
+sudo mount -uw / &&
+sudo install -o root -g wheel -m 644 build/compact-menubar/Assets.car "$car" &&
+sudo reboot
+```
+
+**Check and roll back.**
+1. After the reboot, the menu bar should be visibly shorter.
+2. Start screen sharing or AirDrop and confirm the island's activity card still appears.
+3. Run `shasum -a 256` on `$car`. The hash should match the `Assets.car` line in `build/compact-menubar/SHA256SUMS`.
+
+Running the script again on a patched system reports `already patched` and changes nothing.
+
+To restore the original, copy the backup back and reboot:
+
+```bash
+car=/System/Library/CoreServices/SystemAppearance.bundle/Contents/Resources/Assets.car
+sudo mount -uw / &&
+sudo install -o root -g wheel -m 644 /var/root/SystemAppearance-26C60-orig/Assets.car "$car" &&
+sudo reboot
+```
+
+The restored hash should match the `original/Assets.car` line in `SHA256SUMS`. After a system upgrade the script refuses the new build, so do not reuse old output. Options such as `--island-scale` and `--depth` adjust the shape, but only the defaults have been tested. For `lenovo-83ed` OLED panels, an optional rounded-corner overlay is also available in [X1RoundedCorners](../../tools/macos/rounded-corners/README.en.md) (modifies no ADT, kernel, or system files).
 
 ## 7. Deploy and boot
+
+Deployment automatically checks each entry before writing to the ESP. [DarwinBoot](https://github.com/UniXNU/DarwinBoot/blob/5243c68/DarwinBootPkg/Driver/DarwinBoot.c) accepts up to **1,023 ASCII bytes** including spaces. Run `python3 tools/check-bootargs-len.py` to check ahead of time. In [config/unixnu.toml](../../config/unixnu.toml), the longest entry is `macos-usb4` (971/1,023 bytes, 52 bytes left), `macos-dp` is 961 bytes (62 bytes left), and `macos-x1407qa-wifi` is 715 bytes (308 bytes left). For APFS growth, append `x1-apfs-grow=1` to your regular boot entry for one boot and remove it afterward.
 
 ```bash
 sudo tools/deploy-esp.sh
@@ -262,17 +404,31 @@ The first boot prints a lot of verbose logging; that's expected. To boot macOS a
 
 | Item | How |
 | --- | --- |
-| **Grow APFS** | Add `x1-apfs-grow=1` to the boot args for one boot; the container grows to fill the partition |
-| **GPU acceleration** | On a Mac, run `MAC_HOST=<your Mac> tools/stage4-native-metal/prepare-sources-on-mac.sh` once (fetches NativeMetal `f884d7e` and Mesa `85fda3b`, applies the `v59` patches and builds Mesa), then `MAC_HOST=<your Mac> tools/stage4-native-metal/build-bundle-on-mac.sh` to build `NativeAdrenoMetalV2.bundle`, then install it with `TARGET=user@<Yoga IP> tools/macos/install-native-metal.sh` |
-| **External displays / touch monitors** | On a Mac, run `clang -O2 -arch arm64 -o x1-dp0d tools/stage1-kc/native-display/x1-dp0d.c`. Copy `x1-dp0d` and `x1-display-ready.sh` to `/usr/local/libexec/` on the Yoga and `org.x1.dp0.plist` and `org.x1.display-ready.plist` to `/Library/LaunchDaemons/` (owner `root:wheel`), then pick `macOS 27 (90 Hz, native GPU, USB-C displays)` in the boot menu. All 3 USB-C ports drive DP monitors; a touch monitor needs just one cable |
-| **Wi-Fi** | In Terminal on the Yoga: `sysctl -b debug.x1_wifi_install > /tmp/i.sh && sudo sh /tmp/i.sh`, then pick a network from the menu bar |
-| **Audio / sensor firmware** | Copy `/lib/firmware/qcom/x1e80100/LENOVO/83ED/` to `/private/var/firmware/qcom/x1e80100/LENOVO/83ED/` in macOS |
+| **Grow APFS** | Add `x1-apfs-grow=1` to the boot args for one boot; the container grows to fill the partition. **Remove `x1-apfs-grow=1` from `unixnu.toml` immediately afterward** |
+| **Boot-args length limit** | ASCII only, **≤ 1,023 usable bytes** (XNU `BOOT_LINE_LENGTH` = 1,024; `macos-usb4` uses 971 bytes, `macos-dp` uses 961 bytes). Run `python3 tools/check-bootargs-len.py` before appending flags such as `x1-camera=3`, `x1-apfs-grow=1`, or `x1-gpu-raw=1` |
+| **Disable macOS auto-updates** | To prevent an OS update from breaking your matched trustcache and drivers, set `AutomaticDownload`, `AutomaticallyInstallMacOSUpdates`, `ConfigDataInstall`, and `CriticalUpdateInstall` to `0` in `/Library/Preferences/com.apple.SoftwareUpdate.plist` |
+| **Fresh Data-volume checks** | When building a fresh disk via step 4.2, verify: (1) `com.apple.watchdogd` is disabled in launchd (missing this causes a `watchdogd exited` panic ~90 s after boot); (2) `CAEnableFramebufferCompression=0`, `CAEnableIOSurfaceCompression=0`, and `CAEnableDeepFramebuffer=0` are set in `/Library/Preferences/com.apple.windowserver.plist` and `.GlobalPreferences.plist` (avoids black screen with cursor only); (3) `x1-absentd` is installed and signed |
+| **GPU acceleration** | On a Mac (Apple Silicon or Intel `x86_64` cross-build), run `MAC_HOST=<your Mac> tools/stage4-native-metal/prepare-sources-on-mac.sh` once (fetches NativeMetal `f884d7e` and Mesa `85fda3b`, applies the `v59` + `compat` + `x145` patches and builds Mesa; pass `MAC_HOST=local` when running directly on a Mac), then `MAC_HOST=<your Mac> tools/stage4-native-metal/build-bundle-on-mac.sh` to build `NativeAdrenoMetalV2.bundle`, then install it with `TARGET=user@<target IP> tools/macos/install-native-metal.sh` |
+| **External displays / touch monitors** | On a Mac, run `clang -O2 -arch arm64 -o x1-dp0d tools/stage1-kc/native-display/x1-dp0d.c`. Copy `x1-dp0d` and `x1-display-ready.sh` to `/usr/local/libexec/` on the target and `org.x1.dp0.plist` and `org.x1.display-ready.plist` to `/Library/LaunchDaemons/` (owner `root:wheel`), then pick `macOS 27 (90 Hz, native GPU, USB-C displays)` in the boot menu (all 3 USB-C ports verified on `lenovo-83ed`) |
+| **Wi-Fi** | In Terminal on the target: `sysctl -b debug.x1_wifi_install > /tmp/i.sh && sudo sh /tmp/i.sh`, then pick a network from the menu bar |
+| **Bluetooth** | On a Mac or in macOS on the target, run `tools/stage5-bt/build-bluetool-macos.sh`, then on the target install `sudo install -o root -g wheel -m 755 build/stage5-bt/x1-bluetool /usr/local/libexec/x1-bluetool` (if cross-compiled on Linux, ad-hoc sign on the target with `sudo codesign -s - -f /usr/local/libexec/x1-bluetool`) and `sudo install -o root -g wheel -m 644 tools/stage5-bt/org.x1.bluetool.plist /Library/LaunchDaemons/org.x1.bluetool.plist`, then run `sudo launchctl disable system/com.apple.BlueTool && sudo launchctl bootout system /System/Library/LaunchDaemons/com.apple.BlueTool.plist 2>/dev/null; sudo launchctl enable system/org.x1.bluetool && sudo launchctl bootstrap system /Library/LaunchDaemons/org.x1.bluetool.plist && sudo launchctl kickstart -k system/com.apple.bluetoothd` (without this, stock `BlueTool` exits with code `1` and leaves Bluetooth stuck at `Address: NULL / State: Off`) |
+| **Audio / sensor firmware** | Copy `/lib/firmware/qcom/x1e80100/LENOVO/83ED/` (or `/lib/firmware/qcom/x126100/ASUSTeK/vivobook-16/` on `asus-x1407qa`) to the matching `/private/var/firmware/qcom/...` path in macOS |
 | **Audio HAL / video acceleration** | On a Mac, run `tools/stage1-kc/native-audio/hal/build-hal-on-mac.sh` and `tools/stage1-kc/native-video/daemon/build-daemon-on-mac.sh` |
+| **Stand-in daemon & Apple Account (`x1-absentd`)** | `k27-deny-exec` in `config/unixnu.toml` redirects `mobileactivationd`, `ospredictiond`, `dasd` and `watchdogd` to `/usr/local/libexec/x1-absentd` so their Mach service connections close immediately. Run `tools/stage4-absentd/build.sh` on a Mac or on the target and install the signed binary with `sudo install -o root -g wheel -m 755 build/stage4-absentd/x1-absentd /usr/local/libexec/x1-absentd`; if migrating an older system image where `com.apple.mobileactivationd`, `com.apple.apsd` or `com.apple.fairplayd` were disabled in `launchd`, re-enable them with `sudo launchctl enable` (otherwise `akd` blocks for 60s × 3 waiting on synchronous XPC to `mobileactivationd` during Apple Account sign-in) |
+| **Shared Metal shader / PCM cache** | Optional: run `sudo tools/stage4-native-metal/prewarm-ro-pcm-cache.sh` on macOS to pre-seed `/Library/GPUBundles/NativeAdrenoMetal.cache/msl-modules-<osversion>` for sandboxed apps (Chromium/WebKit), and `tools/stage4-native-metal/sync-shared-air-cache.sh` to share compiled IR3 shaders |
 
 ## 9. Recovery and troubleshooting
 
-- **Photos quits on launch ([community measurement #5](https://github.com/sqlsec/Snapdragon-Hackintosh/issues/5))**. For `unsupported extended range format`, temporarily switch the internal display from Color LCD to sRGB IEC61966-2.1, launch Photos and decline window restoration. This affects wide gamut in other apps. Select the previous profile to undo it. `tools/stage4-native-metal/probes/layer_formats.m` compares P3 and setter results for formats 80, 552 and 554.
-- **Other boards ([porting discussion #7](https://github.com/sqlsec/Snapdragon-Hackintosh/issues/7))**. Run `python3 tools/board-info.py` on Linux for board, CPU topology, NVMe controller and panel modes. The current ADT assumes the 12 cores, three clusters and DRAM layout of the 83ED. X1P-42-100 needs porting work.
+- **Metal shader or Clang PCM cache troubleshooting**: sandboxed browsers store compiled MSL/IR3 shaders inside `<app cache>/com.apple.metal/x1-nmv2-v1/` and reuse `/Library/GPUBundles/NativeAdrenoMetal.cache/msl-modules-<osversion>` read-only. Set `NATIVE_METAL_DISABLE_RO_PCM=1` to bypass the shared read-only PCM cache or `NATIVE_METAL_DISABLE_DISK_CACHE=1` to disable persistent shader caching for diagnostics.
+- **Parallel Metal AIR-to-IR3 shader compiler tuning**: `NativeAdrenoMetalV2` defaults to 4 parallel AIR-to-IR3 compiler workers (`NATIVE_METAL_AIR_COMPILER_WORKERS=1..8`) and overlaps cold vertex/fragment stage compilation. Set `NATIVE_METAL_AIR_COMPILER_WORKERS=1` to serialize compilation for debugging, or `NATIVE_METAL_AIR_COMPILER_IDLE_MS=<ms>` to tune idle worker teardown.
+- **Optional 3-port USB4 / Thunderbolt 4 (`X1_USB4=1`, `lenovo-83ed` / `26C60` only)**: `build-kc-x1.sh` only allows USB4 with `X1_BOARD=lenovo-83ed` (rejected on `asus-x1407qa`). From Linux, extract and verify the local uC firmware from a **read-only** Windows mount (never committed to git): `tools/usb4/extract-uc-fw.sh <readonly-mount>/Windows/System32/drivers/QcUsb4Filter8380.sys`. Build with `X1_BOARD=lenovo-83ed X1_KC_PROFILE=26C60 X1_USB4=1 bash tools/stage1-kc/build-kc-x1.sh`, and boot the `macos-usb4` entry with `x1-usb4=7` in `config/unixnu.toml` (bitmask for ports 0/1/2; `verify_26c60.py --usb4-u1` checks `com.x1.driver.Usb4`).
+- **Photos quits on launch or shows blank thumbnails ([community measurement #5](https://github.com/sqlsec/Snapdragon-Hackintosh/issues/5), Photos XR is `lenovo-83ed` / `26C60` opt-in)**. Mainline includes Photos/Color XR extended-range pixel fixes, and the opt-in `X1_PHOTOS_XR=1` build (verified upstream on `lenovo-83ed` `26C60` `[upstream docs]`; default remains `X1_PHOTOS_XR=0`) also fixes blank All Photos / Months / Years thumbnails and speeds up NEON 554 writeback under Color LCD (see [Photos XR notes](../../tools/stage4-native-metal/photos/README.en.md)). On older builds encountering `unsupported extended range format`, temporarily switch the internal display from Color LCD to sRGB IEC61966-2.1, launch Photos, and decline window restoration.
+- **16 GiB 83ED memory layout ([community measurement #9](https://github.com/sqlsec/Snapdragon-Hackintosh/issues/9))**. Upstream community measurement on a 16 GiB Yoga Slim 7x (83ED) shows the same `dram-base` (`0x880000000`) with physical DRAM spanning `0x800000000 .. 0xC00000000` (vs `0x800000000 .. 0x1000000000` on 32 GiB). Adjust the upper window bound accordingly and verify on hardware `[upstream docs]`.
+- **Other boards ([porting discussion #7](https://github.com/sqlsec/Snapdragon-Hackintosh/issues/7))**. This repository supports `asus-x1407qa` (default, 8-core X1-26-100 / 16 GB; see the [X1407QA porting guide](porting-x1407qa.md)) and `lenovo-83ed` (12-core X1E-78-100 / 32 GB). For other hardware, run `python3 tools/board-info.py` on Linux for board, CPU topology, NVMe controller and panel modes.
+
+- **Clock stays at `2026-12-02` after cold boot (`[upstream docs]`)**. Without hardware RTC readback, `ArmDTPlatform` boots with a `2026-12-02` floor until `timed` syncs via NTP. If a local proxy runs in **TUN + Fake-IP** mode, bypass UDP 123 (`DST-PORT,123,DIRECT`) and add `time.apple.com`, `time.asia.apple.com`, `time.euro.apple.com`, and `time*.g.aaplimg.com` to `fake-ip-filter`; otherwise NTP times out on Fake-IP addresses.
+- **Changing the login password in System Settings fails with error `5103` (`[upstream docs]`)**. Without an Apple SEP, `SecureToken` is unavailable; this is a known platform limitation rather than a broken install.
+- **Expected non-fatal boot behavior (`[upstream docs]`)**. On `lenovo-83ed`, cold-boot Wi-Fi auto-join takes ~90–100 s; an occasional `locationd` boot crash report (automatically restarted) and `MTLAssetUpgraderD` / `akd BAA failed` log entries are benign.
 
 - **macOS hangs or the screen stays black**: hold the power button to switch off. The next power-on follows your normal BootOrder back to Windows or Linux.
 - **Read the kernel log from the last boot**: the macOS drivers write their log into a 512 KiB ring at the end of the iSC partition. From Linux:
