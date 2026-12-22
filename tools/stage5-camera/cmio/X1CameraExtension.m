@@ -52,7 +52,7 @@ static NSDictionary *timeDict(CMTime t) { return CFBridgingRelease(CMTimeCopyAsD
     NSArray<CMIOExtensionStreamFormat *> *_formats;
     CMVideoFormatDescriptionRef _desc[NFORMATS];
     CVPixelBufferPoolRef _pool[NFORMATS];
-    NSUInteger _active;
+    _Atomic NSUInteger _active;
     CMTime _duration;
     NSThread *_worker;
     atomic_bool _running;
@@ -79,6 +79,7 @@ static NSDictionary *timeDict(CMTime t) { return CFBridgingRelease(CMTimeCopyAsD
                                                             validFrameDurations:nil]];
     }
     _formats = formats;
+    atomic_init(&_active, 0);
     _duration = CMTimeMake(1, 30);
     return self;
 }
@@ -96,7 +97,8 @@ static NSDictionary *timeDict(CMTime t) { return CFBridgingRelease(CMTimeCopyAsD
 {
     (void)outError;
     CMIOExtensionStreamProperties *p = [CMIOExtensionStreamProperties streamPropertiesWithDictionary:@{}];
-    if ([properties containsObject:CMIOExtensionPropertyStreamActiveFormatIndex]) p.activeFormatIndex = @(_active);
+    if ([properties containsObject:CMIOExtensionPropertyStreamActiveFormatIndex])
+        p.activeFormatIndex = @(atomic_load(&_active));
     if ([properties containsObject:CMIOExtensionPropertyStreamFrameDuration]) p.frameDuration = timeDict(_duration);
     if ([properties containsObject:CMIOExtensionPropertyStreamMaxFrameDuration])
         p.maxFrameDuration = timeDict(CMTimeMake(1, 15));
@@ -107,8 +109,9 @@ static NSDictionary *timeDict(CMTime t) { return CFBridgingRelease(CMTimeCopyAsD
 {
     (void)outError;
     if (p.activeFormatIndex && p.activeFormatIndex.unsignedIntegerValue < NFORMATS) {
-        _active = p.activeFormatIndex.unsignedIntegerValue;
-        os_log(gLog, "active format %lu (%dx%d)", (unsigned long)_active, kFormats[_active].w, kFormats[_active].h);
+        const NSUInteger idx = p.activeFormatIndex.unsignedIntegerValue;
+        atomic_store(&_active, idx);
+        os_log(gLog, "active format %lu (%dx%d)", (unsigned long)idx, kFormats[idx].w, kFormats[idx].h);
     }
     if (p.frameDuration) {
         CMTime t = CMTimeMakeFromDictionary((__bridge CFDictionaryRef)p.frameDuration);
@@ -138,7 +141,8 @@ static NSDictionary *timeDict(CMTime t) { return CFBridgingRelease(CMTimeCopyAsD
     _worker.qualityOfService = NSQualityOfServiceUserInteractive;
     _worker.name = @"x1-camera";
     [_worker start];
-    os_log(gLog, "stream started (%dx%d)", kFormats[_active].w, kFormats[_active].h);
+    const NSUInteger fi = atomic_load(&_active);
+    os_log(gLog, "stream started (%dx%d)", kFormats[fi].w, kFormats[fi].h);
     return YES;
 }
 
@@ -173,110 +177,127 @@ static void scaleInto(const uint8_t *scratch, CVPixelBufferRef pb)
 
 - (void)loop:(NSNumber *)genObj
 {
-    const uint64_t gen = genObj.unsignedLongLongValue;
-    size_t cap = 0;
-    if (sysctlbyname("debug.x1_camera_next", NULL, &cap, NULL, 0) != 0) {
-        os_log_error(gLog, "debug.x1_camera_next unavailable: %{public}s", strerror(errno));
-        return;
-    }
-    uint8_t *buf = malloc(cap);
-    uint8_t *scratch = malloc((size_t)SW * SH * 4u);
-    uint8_t *acc = calloc((size_t)SW * SH, 4u);
-    struct x1_isp *isp = calloc(1, sizeof(*isp));
-    x1_isp_init(isp, 64);
-    const struct x1_cam_live_header *hd = (const struct x1_cam_live_header *)buf;
-    uint32_t seq = 0, lastSeq = 0, frames = 0, fails = 0;  /* seq: the kernel's frame counter */
-    float boost = 1.0f;
-    BOOL first = YES;
-    BOOL shutterWasClosed = NO;
-    uint64_t tick = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-    while (atomic_load(&_running) && atomic_load(&_gen) == gen) {
-        size_t len = cap;
-        if (sysctlbyname("debug.x1_camera_next", buf, &len, NULL, 0) != 0) {
-            if (errno == EAGAIN) continue;
-            /* the next read restarts a stream that ended (stall, error) */
-            os_log(gLog, "frame read failed (%{public}s), retrying", strerror(errno));
-            if (++fails > 20) break;
-            usleep(300000);
-            continue;
+    @autoreleasepool {
+        const uint64_t gen = genObj.unsignedLongLongValue;
+        size_t cap = 0;
+        if (sysctlbyname("debug.x1_camera_next", NULL, &cap, NULL, 0) != 0) {
+            os_log_error(gLog, "debug.x1_camera_next unavailable: %{public}s", strerror(errno));
+            return;
         }
-        fails = 0;
-        if (hd->magic != X1_CAM_LIVE_MAGIC || hd->header_bytes + hd->frame_bytes > len) break;
-        seq = hd->seq;
-        const BOOL closed = (hd->shutter & X1_CAM_SHUTTER_CLOSED) != 0;
-        if (closed != shutterWasClosed) {
-            os_log(gLog, "camera shutter %{public}s", closed ? "closed: sending black" : "opened");
-            shutterWasClosed = closed;
-            first = YES;  /* white balance and smoothing start over when the picture comes back */
+        uint8_t *buf = malloc(cap);
+        uint8_t *scratch = malloc((size_t)SW * SH * 4u);
+        uint8_t *acc = calloc((size_t)SW * SH, 4u);
+        struct x1_isp *isp = calloc(1, sizeof(*isp));
+        if (!buf || !scratch || !acc || !isp) {
+            os_log_error(gLog, "out of memory allocating camera buffers");
+            if (atomic_load(&_gen) == gen) releaseStream();
+            free(isp);
+            free(acc);
+            free(scratch);
+            free(buf);
+            return;
         }
-        const uint8_t *raw = buf + hd->header_bytes;
-        float mean[3] = { 0, 0, 0 };
-        if (closed) {
-            /* the kext already blanks the frame; skip the ISP and send plain black */
-            for (size_t i = 0; i < (size_t)SW * SH; ++i) ((uint32_t *)acc)[i] = 0xFF000000u;
-            goto publish;
-        }
-        x1_isp_means(raw, hd->stride, hd->width, hd->height, hd->black_level, mean);
-        if (hd->mode == 1) {
-            x1_isp_gray_world(isp, mean, first ? 1.0f : 0.1f);
-            const float target = 0.18f * (1023.0f - (float)hd->black_level);
-            float want = mean[1] > 0.5f ? target / mean[1] : 8.0f;
-            want = want < 1.0f ? 1.0f : want > 6.0f ? 6.0f : want;
-            if (!(hd->again_x16 >= 0xF8u && hd->ae_converged == 0u)) want = 1.0f;  /* digital boost only at max gain */
-            boost += (want - boost) * 0.1f;
-            isp->exposure = boost;
-        } else {
-            isp->wb[0] = isp->wb[1] = isp->wb[2] = 1.0f;
-            isp->exposure = 1.0f;
-        }
-        /* not mirrored: CMIO clients (Photo Booth, FaceTime) mirror the preview themselves */
-        x1_isp_process(isp, raw, hd->stride, hd->width, hd->height, ((hd->width - SW) / 2u) & ~1u,
-                        ((hd->height - SH) / 2u) & ~1u, SW, SH, scratch, SW * 4u, X1_ISP_BGRA, 0);
-        const uint32_t weight = boost > 1.5f ? (uint32_t)(256.0f / (1.0f + (boost - 1.0f) * 0.6f)) : 256u;
-        x1_isp_temporal(acc, scratch, (size_t)SW * SH * 4u, first ? 256u : weight < 64u ? 64u : weight);
-        first = NO;
-    publish:;
-        const NSUInteger fi = _active;
-        CVPixelBufferRef pb = NULL;
-        if (CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, _pool[fi], &pb) != kCVReturnSuccess) continue;
-        scaleInto(acc, pb);
-        CVBufferSetAttachment(pb, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2,
-                              kCVAttachmentMode_ShouldPropagate);
-        CVBufferSetAttachment(pb, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_sRGB,
-                              kCVAttachmentMode_ShouldPropagate);
+        x1_isp_init(isp, 64);
+        const struct x1_cam_live_header *hd = (const struct x1_cam_live_header *)buf;
+        uint32_t seq = 0, lastSeq = 0, frames = 0, fails = 0;  /* seq: the kernel's frame counter */
+        float boost = 1.0f;
+        BOOL first = YES;
+        BOOL shutterWasClosed = NO;
+        uint64_t tick = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        while (atomic_load(&_running) && atomic_load(&_gen) == gen) {
+            @autoreleasepool {
+                size_t len = cap;
+                if (sysctlbyname("debug.x1_camera_next", buf, &len, NULL, 0) != 0) {
+                    if (errno == EAGAIN) continue;
+                    /* the next read restarts a stream that ended (stall, error) */
+                    os_log(gLog, "frame read failed (%{public}s), retrying", strerror(errno));
+                    if (++fails > 20) break;
+                    usleep(300000);
+                    continue;
+                }
+                fails = 0;
+                if (len < sizeof(*hd) || hd->magic != X1_CAM_LIVE_MAGIC || hd->header_bytes + hd->frame_bytes > len) break;
+                seq = hd->seq;
+                const BOOL closed = (hd->shutter & (X1_CAM_SHUTTER_VALID | X1_CAM_SHUTTER_CLOSED)) ==
+                                    (X1_CAM_SHUTTER_VALID | X1_CAM_SHUTTER_CLOSED);
+                if (closed != shutterWasClosed) {
+                    os_log(gLog, "camera shutter %{public}s", closed ? "closed: sending black" : "opened");
+                    shutterWasClosed = closed;
+                    first = YES;  /* white balance and smoothing start over when the picture comes back */
+                }
+                const uint8_t *raw = buf + hd->header_bytes;
+                float mean[3] = { 0, 0, 0 };
+                if (closed) {
+                    /* the kext already blanks the frame; skip the ISP and send plain black */
+                    for (size_t i = 0; i < (size_t)SW * SH; ++i) ((uint32_t *)acc)[i] = 0xFF000000u;
+                    goto publish;
+                }
+                if (hd->width < SW || hd->height < SH) continue;
+                const uint32_t black = (hd->black_level && hd->black_level < 1023u) ? hd->black_level : 64u;
+                isp->black = black;
+                x1_isp_means(raw, hd->stride, hd->width, hd->height, black, mean);
+                if (hd->mode == 1) {
+                    x1_isp_gray_world(isp, mean, first ? 1.0f : 0.1f);
+                    const float target = 0.18f * (1023.0f - (float)black);
+                    float want = mean[1] > 0.5f ? target / mean[1] : 8.0f;
+                    want = want < 1.0f ? 1.0f : want > 6.0f ? 6.0f : want;
+                    if (!(hd->again_x16 >= 0xF8u && hd->ae_converged == 0u)) want = 1.0f;  /* digital boost only at max gain */
+                    boost += (want - boost) * 0.1f;
+                    isp->exposure = boost;
+                } else {
+                    isp->wb[0] = isp->wb[1] = isp->wb[2] = 1.0f;
+                    isp->exposure = 1.0f;
+                }
+                /* not mirrored: CMIO clients (Photo Booth, FaceTime) mirror the preview themselves */
+                x1_isp_process(isp, raw, hd->stride, hd->width, hd->height, ((hd->width - SW) / 2u) & ~1u,
+                                ((hd->height - SH) / 2u) & ~1u, SW, SH, scratch, SW * 4u, X1_ISP_BGRA, 0);
+                const uint32_t weight = boost > 1.5f ? (uint32_t)(256.0f / (1.0f + (boost - 1.0f) * 0.6f)) : 256u;
+                x1_isp_temporal(acc, scratch, (size_t)SW * SH * 4u, first ? 256u : weight < 64u ? 64u : weight);
+                first = NO;
+            publish:;
+                const NSUInteger fi = atomic_load(&_active);
+                CVPixelBufferRef pb = NULL;
+                if (CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, _pool[fi], &pb) != kCVReturnSuccess) continue;
+                scaleInto(acc, pb);
+                CVBufferSetAttachment(pb, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2,
+                                      kCVAttachmentMode_ShouldPropagate);
+                CVBufferSetAttachment(pb, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_sRGB,
+                                      kCVAttachmentMode_ShouldPropagate);
 
-        const uint64_t hostNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-        CMSampleTimingInfo timing = { _duration, CMTimeMake((int64_t)hostNs, 1000000000), kCMTimeInvalid };
-        CMSampleBufferRef sb = NULL;
-        CMVideoFormatDescriptionRef desc = NULL;
-        CMVideoFormatDescriptionCreateForImageBuffer(kCFAllocatorDefault, pb, &desc);
-        const OSStatus st =
-            CMSampleBufferCreateReadyWithImageBuffer(kCFAllocatorDefault, pb, desc, &timing, &sb);
-        if (desc) CFRelease(desc);
-        CVPixelBufferRelease(pb);
-        if (st == noErr && sb) {
-            const BOOL gap = lastSeq && seq != lastSeq + 1u;
-            [self.stream sendSampleBuffer:sb
-                            discontinuity:gap ? CMIOExtensionStreamDiscontinuityFlagSampleDropped
-                                              : CMIOExtensionStreamDiscontinuityFlagNone
-                    hostTimeInNanoseconds:hostNs];
-            CFRelease(sb);
+                const uint64_t hostNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+                CMSampleTimingInfo timing = { _duration, CMTimeMake((int64_t)hostNs, 1000000000), kCMTimeInvalid };
+                CMSampleBufferRef sb = NULL;
+                CMVideoFormatDescriptionRef desc = NULL;
+                CMVideoFormatDescriptionCreateForImageBuffer(kCFAllocatorDefault, pb, &desc);
+                const OSStatus st =
+                    CMSampleBufferCreateReadyWithImageBuffer(kCFAllocatorDefault, pb, desc, &timing, &sb);
+                if (desc) CFRelease(desc);
+                CVPixelBufferRelease(pb);
+                if (st == noErr && sb) {
+                    const BOOL gap = lastSeq && seq != lastSeq + 1u;
+                    [self.stream sendSampleBuffer:sb
+                                    discontinuity:gap ? CMIOExtensionStreamDiscontinuityFlagSampleDropped
+                                                      : CMIOExtensionStreamDiscontinuityFlagNone
+                            hostTimeInNanoseconds:hostNs];
+                    CFRelease(sb);
+                }
+                lastSeq = seq;
+                ++frames;
+                if (hostNs - tick >= 5000000000ull) {
+                    os_log(gLog, "%u frames in 5 s, kernel fps %u.%02u, gain x%u/16, boost %.1f, format %lu", frames,
+                           hd->fps_x100 / 100u, hd->fps_x100 % 100u, hd->again_x16, (double)boost, (unsigned long)fi);
+                    frames = 0;
+                    tick = hostNs;
+                }
+            }
         }
-        lastSeq = seq;
-        ++frames;
-        if (hostNs - tick >= 5000000000ull) {
-            os_log(gLog, "%u frames in 5 s, kernel fps %u.%02u, gain x%u/16, boost %.1f, format %lu", frames,
-                   hd->fps_x100 / 100u, hd->fps_x100 % 100u, hd->again_x16, (double)boost, (unsigned long)fi);
-            frames = 0;
-            tick = hostNs;
-        }
+        if (atomic_load(&_gen) == gen) releaseStream();  /* not if a newer start owns the stream */
+        free(isp);
+        free(acc);
+        free(scratch);
+        free(buf);
+        os_log(gLog, "stream stopped");
     }
-    if (atomic_load(&_gen) == gen) releaseStream();  /* not if a newer start owns the stream */
-    free(isp);
-    free(acc);
-    free(scratch);
-    free(buf);
-    os_log(gLog, "stream stopped");
 }
 @end
 
@@ -322,7 +343,7 @@ static void scaleInto(const uint8_t *scratch, CVPixelBufferRef pb)
      * indicator (SIL, assets in the ExclaveOS cryptex), which this machine lacks; it threw in CASecureIndicatorLayer and
      * WindowServer aborted (measured, 27.3). As a USB camera the ordinary indicator is drawn. */
     if ([properties containsObject:CMIOExtensionPropertyDeviceTransportType]) p.transportType = @((uint32_t)'usb ');
-    if ([properties containsObject:CMIOExtensionPropertyDeviceModel]) p.model = @"OV02C10 (Yoga Slim 7x)";
+    if ([properties containsObject:CMIOExtensionPropertyDeviceModel]) p.model = @"OV02C10 (Snapdragon X)";
     return p;
 }
 

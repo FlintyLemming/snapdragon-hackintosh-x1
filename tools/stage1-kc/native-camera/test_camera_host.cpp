@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "X1CameraLadder.h"
+#include "../native-display/X1AppsSmmuAlloc.h"
 
 using namespace x1_cam;
 
@@ -31,6 +32,7 @@ struct Board {
     std::map<std::string, bool> arcMax;
     std::vector<std::string> violations;
     unsigned writes = 0;
+    unsigned pll8Reads = 0;
     bool unmapCci = false;
 
     /* knobs */
@@ -69,7 +71,11 @@ struct Board {
 
     Board()
     {
-        for (const char *n : { "ldom3", "ldob7", "ldom1", "ldoc2", "ldoc1", "mmcx.lvl", "mxc.lvl" })
+        for (const RailSpec &s : kSensorRails)
+            cmdDb[s.cmdDb] = 0x30000u + (uint32_t)cmdDb.size() * 0x100u;
+        for (const RailSpec &s : kCsiphyRails)
+            cmdDb[s.cmdDb] = 0x30000u + (uint32_t)cmdDb.size() * 0x100u;
+        for (const char *n : { "mmcx.lvl", "mxc.lvl" })
             cmdDb[n] = 0x30000u + (uint32_t)cmdDb.size() * 0x100u;
         auto &g = reg[(int)Blk::Gcc];
         g[kGccCameraAhbCbcr] = kCbcrEnable;            /* on, as Linux keeps it */
@@ -86,7 +92,8 @@ struct Board {
             c[off] = kRcgCmdRootOff;
             c[off + kRcgCfgOff] = (1u << 8) | 5u | (off == kCamMclk4Rcg ? (2u << 12) : 0u);
         }
-        c[kCamPll0Mode] = 0; c[kCamPll2Mode] = 0; c[kCamPll8Mode] = 0;
+        c[kCamPll0Mode] = 0; c[kCamPll2Mode] = 0;
+        if (kHasCamPll8) c[kCamPll8Mode] = 0;
         auto &t = reg[(int)Blk::Tlmm];
         for (uint32_t gpio : kPins) { t[tlmmPin(gpio)] = 1u; t[tlmmPin(gpio) + kTlmmIo] = 0u; } /* pulled down inputs */
         for (uint32_t gpio : { kGpioCciSda, kGpioCciScl, kGpioReset }) t[tlmmPin(gpio)] = 0x801u; /* as read on the lab machine */
@@ -154,6 +161,8 @@ struct Board {
     void check(Blk b, uint32_t off, const char *what)
     {
         if (b == Blk::Camcc && !gccAhbOn()) violations.push_back(std::string("camcc ") + what + " without gcc ahb");
+        if (b == Blk::Camcc && off == kCamPll8Mode && !kHasCamPll8)
+            violations.push_back(std::string("camcc ") + what + " pll8 on board without cam_cc_pll8");
         if (b == Blk::Cci1 && !cciAccessible()) {
             char m[96];
             snprintf(m, sizeof(m), "cci %s 0x%x while gated", what, off);
@@ -169,6 +178,7 @@ struct Board {
     uint32_t rd(Blk b, uint32_t off)
     {
         check(b, off, "read");
+        if (b == Blk::Camcc && off == kCamPll8Mode) ++pll8Reads;
         if (b == Blk::Camcc && off == kCamPll0Mode) {
             auto &c = reg[(int)Blk::Camcc];
             const bool lock = !pllDead && (c[kCamPll0Mode] & kPllModeResetN) && c[kCamPll0Mode + kPllOpmode] == kPllOpRun &&
@@ -518,7 +528,7 @@ static void testSurveyIsLoadsOnly()
     Run x(b, 1);
     assert(x.r == kOk && b.writes == 0);
     assert(x.lad.sv.camccReadable && !x.lad.sv.cciReadable);
-    assert(x.lad.sv.railMask == 0x1Fu);
+    assert(x.lad.sv.railMask == kAllRailMask);
     assert(strstr(x.lad.rep.text, "cci1 gated"));
     expectClean(b, "survey");
 }
@@ -645,6 +655,15 @@ static_assert(kPhySettleCnt == 31u, "settle count for 400 MHz link and timer");
 static_assert(kFrameStride == 2416u && kFrameBytes == 2416u * 1092u && kDmaBytes == 8u << 20, "frame geometry");
 static_assert(kFrameSlot == 0x290000u && kFrameSlot * kStreamSlots <= kDmaBytes && kDmaL3Tables == 4u, "stream slots");
 static_assert(kCsidRxCfg0Val == 0x00500101u, "2 lanes, lanes 0/1, PHY 4");
+#ifdef X1_BOARD_ASUS_X1407QA
+static_assert(!kHasCamPll8 && !kHasGpioShutter && kBoardRotate180, "X1407QA board capability flags");
+static_assert(kSensorRailCount == 2u && kCsiphyRailCount == 2u && kTotalRailCount == 4u, "X1407QA rail counts");
+static_assert(kSensorRailMask == 0x03u && kAllRailMask == 0x0Fu && kCamStreamCount == 1u, "X1407QA masks and SMMU stream");
+#else
+static_assert(kHasCamPll8 && kHasGpioShutter && !kBoardRotate180, "83ED board capability flags");
+static_assert(kSensorRailCount == 3u && kCsiphyRailCount == 2u && kTotalRailCount == 5u, "83ED rail counts");
+static_assert(kSensorRailMask == 0x07u && kAllRailMask == 0x1Fu && kCamStreamCount == 2u, "83ED masks and SMMU streams");
+#endif
 
 static void expectC3Restored(Board &b, const Board &before, const char *what)
 {
@@ -664,7 +683,11 @@ static void testFrameColourBars()
     assert(x.ops.kept.size() == kFrameBytes);
     assert(strstr(x.lad.rep.text, "c3 bands row546: 16/18 48/50"));      /* the model's bars: 0x10 + 0x20 per band */
     assert(b.ov[kOvRegTestPattern] == 0x80u && b.ov[0x0100] == 0u);       /* bars on; stream stopped */
-    assert((b.ov[kOvRegRotate] & 0x18u) == 0x08u);
+    const uint8_t wantRot = kBoardRotate180 ? 0x10u : 0x08u;
+    const uint8_t wantWin = kBoardRotate180 ? 2u : 1u;
+    assert((b.ov[kOvRegRotate] & 0x18u) == wantRot);
+    assert(b.ov[kOvRegXWin] == 0u && b.ov[kOvRegXWin + 1u] == wantWin);
+    assert(b.ov[kOvRegYWin] == 0u && b.ov[kOvRegYWin + 1u] == wantWin);
     for (const RailSpec &s : kCsiphyRails) assert(b.rails[s.cmdDb].mv == s.mv);
     expectC3Restored(b, before, "c3-bars");
 }
@@ -959,8 +982,312 @@ static void testStreamStartFails()
     expectClean(d, "c4-dma-fail");
 }
 
-int main()
+static void testBoardRailsAndSharedUntouched()
+{
+    Board b;
+    /* Shared CSIPHY J-rails exist in real cmd-db (used by USB-C/PCIe/eDP PHYs): camera must never touch or unvote them. */
+    b.cmdDb["ldoj2"] = 0x39000u;
+    b.cmdDb["ldoj3"] = 0x39100u;
+#ifdef X1_BOARD_ASUS_X1407QA
+    /* X1407QA has only 2 sensor rails (ldob7, ldom3); ldom1 is absent from cmd-db. */
+    assert(!b.cmdDb.count("ldom1"));
+#endif
+    const Board before = b;
+    { Run x(b, 1); assert(x.r == kOk && x.lad.sv.railMask == kAllRailMask && b.writes == 0u); }
+    { Run x(b, 2); assert(x.r == kOk && x.lad.chipId == kOvChipId && x.lad.undoLeft == 0u); }
+    expectRestored(b, before, "rails-l2");
+    { Run x(b, 3); assert(x.r == kOk && x.lad.undoLeft == 0u); }
+    expectC3Restored(b, before, "rails-l3");
+    {
+        Streamer s(b);
+        assert(s.lad.streamStart(false, s.ms) == kOk);
+        assert(s.pump(5, 100, true) == 5);
+        assert(s.lad.streamStop() == kOk && s.lad.undoLeft == 0u);
+    }
+    expectC3Restored(b, before, "rails-l4");
+    assert(!b.rails.count("ldoj2") && !b.rails.count("ldoj3"));
+#ifdef X1_BOARD_ASUS_X1407QA
+    assert(!b.rails.count("ldom1"));
+#endif
+}
 
+static void testFlipRotateOption()
+{
+    const uint8_t defRot = kBoardRotate180 ? 0x10u : 0x08u;
+    const uint8_t defWin = kBoardRotate180 ? 2u : 1u;
+    const uint8_t altRot = kBoardRotate180 ? 0x08u : 0x10u;
+    const uint8_t altWin = kBoardRotate180 ? 1u : 2u;
+
+    /* Level 3: default orientation vs kOptFlipRotate toggled */
+    {
+        Board b;
+        const Board before = b;
+        Run x(b, 3);
+        assert(x.r == kOk);
+        assert((b.ov[kOvRegRotate] & 0x18u) == defRot);
+        assert(b.ov[kOvRegXWin] == 0u && b.ov[kOvRegXWin + 1u] == defWin);
+        assert(b.ov[kOvRegYWin] == 0u && b.ov[kOvRegYWin + 1u] == defWin);
+        expectC3Restored(b, before, "c3-rot-default");
+
+        Run y(b, 3, kOptFlipRotate);
+        assert(y.r == kOk);
+        assert((b.ov[kOvRegRotate] & 0x18u) == altRot);
+        assert(b.ov[kOvRegXWin] == 0u && b.ov[kOvRegXWin + 1u] == altWin);
+        assert(b.ov[kOvRegYWin] == 0u && b.ov[kOvRegYWin + 1u] == altWin);
+        expectC3Restored(b, before, "c3-rot-flipped");
+    }
+
+    /* Level 4: default orientation, then kOptFlipRotate preserved across start/stop/re-start */
+    {
+        Board b;
+        const Board before = b;
+        Streamer s(b);
+        assert(s.lad.streamStart(false, s.ms) == kOk);
+        assert((b.ov[kOvRegRotate] & 0x18u) == defRot);
+        assert(b.ov[kOvRegXWin] == 0u && b.ov[kOvRegXWin + 1u] == defWin);
+        assert(b.ov[kOvRegYWin] == 0u && b.ov[kOvRegYWin + 1u] == defWin);
+        assert(s.lad.streamStop() == kOk);
+        expectC3Restored(b, before, "c4-rot-default");
+
+        s.lad.opts = kOptFlipRotate;
+        assert(s.lad.streamStart(false, s.ms) == kOk);
+        assert((s.lad.opts & kOptFlipRotate) != 0u);
+        assert((b.ov[kOvRegRotate] & 0x18u) == altRot);
+        assert(b.ov[kOvRegXWin] == 0u && b.ov[kOvRegXWin + 1u] == altWin);
+        assert(b.ov[kOvRegYWin] == 0u && b.ov[kOvRegYWin + 1u] == altWin);
+        assert(s.pump(3, 50, true) == 3);
+        assert(s.lad.streamStop() == kOk);
+        expectC3Restored(b, before, "c4-rot-flipped-1");
+
+        /* Unpark / re-entry preserves kOptFlipRotate even for colour-bars mode */
+        assert(s.lad.streamStart(true, s.ms) == kOk);
+        assert((s.lad.opts & kOptFlipRotate) != 0u);
+        assert((b.ov[kOvRegRotate] & 0x18u) == altRot);
+        assert(b.ov[kOvRegXWin] == 0u && b.ov[kOvRegXWin + 1u] == altWin);
+        assert(b.ov[kOvRegYWin] == 0u && b.ov[kOvRegYWin + 1u] == altWin);
+        assert(s.lad.streamStop() == kOk);
+        expectC3Restored(b, before, "c4-rot-flipped-2");
+    }
+}
+
+static void testPll8Guard()
+{
+    Board b;
+    if (kHasCamPll8) {
+        b.reg[(int)Blk::Camcc][kCamPll8Mode] = kPllLockDet;
+        Run x(b, 1);
+        assert(x.r == kOk && b.pll8Reads == 1u && x.lad.sv.pll8 == kPllLockDet);
+        expectClean(b, "pll8-present");
+    } else {
+        const Board before = b;
+        { Run x(b, 1); assert(x.r == kOk && x.lad.sv.pll8 == 0u); }
+        { Run x(b, 2); assert(x.r == kOk && x.lad.sv.pll8 == 0u); }
+        { Run x(b, 3); assert(x.r == kOk && x.lad.sv.pll8 == 0u); }
+        {
+            Streamer s(b);
+            assert(s.lad.streamStart(true, s.ms) == kOk && s.lad.sv.pll8 == 0u);
+            assert(s.lad.streamStop() == kOk);
+        }
+        assert(b.pll8Reads == 0u);
+        expectC3Restored(b, before, "pll8-absent");
+
+        /* Prove the mock guard actually flags any stray read of 0x8000 on Purwa. */
+        Board probe;
+        (void)probe.rd(Blk::Camcc, kCamPll8Mode);
+        assert(!probe.violations.empty());
+    }
+}
+
+static void testAppsSmmuCoexistence()
+{
+    struct MockSmmu {
+        uint32_t groups;
+        uint32_t banks;
+        uint32_t pages = 128u;
+        uint32_t pgSz  = 4096u;
+        std::map<uint32_t, uint32_t> reg;
+        std::vector<std::string> log;
+        uint32_t freeSlotS2crWrites = 0u;
+        int globalTlbiSeq = -1;
+        int cbDisableSeq  = -1;
+        int opSeq         = 0;
+
+        MockSmmu(uint32_t g, uint32_t b) : groups(g), banks(b)
+        {
+            reg[x1_smmu::kRegIdr0] = (1u << 30) | (groups & 0xFFu);
+            reg[x1_smmu::kRegIdr1] = (6u << 28) | (banks & 0xFFu); /* pages = 1 << (6+1) = 128, 4K stride */
+            reg[x1_smmu::kRegIdr2] = (1u << 12) | (2u << 4);       /* PTFS_V8_4K, OAS=40b */
+        }
+        uint32_t rd32(uint32_t off) const
+        {
+            auto it = reg.find(off);
+            return it == reg.end() ? 0u : it->second;
+        }
+        void wr32(uint32_t off, uint32_t v)
+        {
+            ++opSeq;
+            if (off == x1_smmu::kRegTlbGsync) {
+                globalTlbiSeq = opSeq;
+            } else if (off >= (pages * pgSz) && ((off - pages * pgSz) % pgSz) == x1_smmu::kCbSctlr && v == 0u) {
+                cbDisableSeq = opSeq;
+            }
+            if (off >= x1_smmu::kRegS2crBase && off < x1_smmu::kRegS2crBase + 4u * groups) {
+                const uint32_t slot = (off - x1_smmu::kRegS2crBase) / 4u;
+                if (!(rd32(x1_smmu::kRegSmrBase + 4u * slot) & x1_smmu::kSmrValid) && v == 0u)
+                    ++freeSlotS2crWrites;
+            }
+            reg[off] = v;
+        }
+        void udelay(uint32_t) {}
+        void seedFixed(uint32_t slot, uint16_t sid, uint16_t mask, uint32_t bank)
+        {
+            reg[x1_smmu::kRegS2crBase + 4u * slot] = bank & 0xFFu;
+            reg[x1_smmu::kRegSmrBase + 4u * slot]  = x1_smmu::makeSmr(sid, mask);
+            reg[(pages + bank) * pgSz + x1_smmu::kCbSctlr] = 0x00001027u;
+        }
+    };
+
+    /* 1. Pairwise SID non-overlap across every apps_smmu driver on both X1407QA and 83ED */
+    const x1_smmu::StreamSpec allStreams[] = {
+        { 0x1C00u, 0x00FFu }, /* MDSS display */
+        { 0x14E0u, 0x0000u }, { 0x1400u, 0x0000u }, { 0x1420u, 0x0000u }, { 0x1460u, 0x0000u }, { 0x14A0u, 0x0000u }, /* USB */
+        { 0x1440u, 0x0000u }, { 0x1480u, 0x0000u }, { 0x14C0u, 0x0000u },                                              /* USB4 */
+        { 0x1003u, 0x0080u }, { 0x1063u, 0x0000u }, /* ADSP FastRPC */
+        { 0x1001u, 0x0080u }, { 0x1061u, 0x0000u }, /* ADSP AudioReach */
+        { 0x1940u, 0x0000u }, { 0x1947u, 0x0000u }, /* VPU33 */
+        { 0x0C01u, 0x0020u }, { 0x0C02u, 0x0020u }, { 0x0C03u, 0x0020u }, { 0x0C04u, 0x0020u },
+        { 0x0C05u, 0x0020u }, { 0x0C06u, 0x0020u }, { 0x0C07u, 0x0020u }, { 0x0C08u, 0x0020u },
+        { 0x0C0Cu, 0x0020u }, { 0x0C0Du, 0x0020u }, { 0x0C0Eu, 0x0020u }, { 0x0C0Fu, 0x0020u }, /* CDSP */
+        { 0x0800u, 0x0060u }, { 0x18A0u, 0x0000u }, /* Camera */
+        { 0x0123u, 0x0000u },                       /* BT QUP1 */
+    };
+    const size_t nAll = sizeof(allStreams) / sizeof(allStreams[0]);
+    for (size_t i = 0; i < nAll; ++i)
+        for (size_t j = i + 1; j < nAll; ++j)
+            assert(!x1_smmu::streamsOverlap(allStreams[i].sid, allStreams[i].mask, allStreams[j].sid, allStreams[j].mask));
+
+    x1_smmu::StreamSpec camSpecs[kCamStreamCount];
+    for (uint32_t i = 0; i < kCamStreamCount; ++i)
+        camSpecs[i] = x1_smmu::StreamSpec{ kCamStreams[i].sid, kCamStreams[i].mask };
+
+    /* 2. Forward order (CDSP first -> Camera second) on X1407QA 74-CB/117-SMR geometry */
+    {
+        MockSmmu m(117u, 74u);
+        x1_smmu::Geometry geo{};
+        assert(x1_smmu::readGeometry(m, kAppsSmmuSize, geo));
+        assert(geo.groups == 117u && geo.banks == 74u && geo.pages == 128u && geo.pgSz == 4096u);
+        for (uint32_t s = 0; s < 5u; ++s) m.seedFixed(s, (uint16_t)(0x1C00u + s), 0u, 4u);
+        m.seedFixed(5u, 0x14E0u, 0u, 73u); m.seedFixed(6u, 0x1400u, 0u, 73u);
+        m.seedFixed(7u, 0x1420u, 0u, 73u); m.seedFixed(8u, 0x1460u, 0u, 73u);
+        m.seedFixed(9u, 0x1001u, 0x0080u, 72u); m.seedFixed(10u, 0x1061u, 0u, 72u);
+
+        /* CDSP Root PD claims CB[71], slot 11 */
+        const uint32_t cdspCb = x1_smmu::findFreeBank(m, geo);
+        assert(cdspCb == 71u);
+        m.wr32(geo.cbOffset(cdspCb) + x1_smmu::kCbSctlr, 0x00001027u);
+        const x1_smmu::StreamSpec cdspSpec{ 0x0C01u, 0x0020u };
+        x1_smmu::SavedSlot cdspSlot{};
+        uint32_t cdspClaimed = 0u;
+        assert(x1_smmu::claimStreams(m, geo, cdspCb, &cdspSpec, 1u, &cdspSlot, cdspClaimed));
+        assert(cdspClaimed == 1u && cdspSlot.idx == 11u);
+
+        /* Camera dynamically falls back to CB[70], slot 12 (+ slot 13 on 83ED) */
+        const uint32_t camCb = x1_smmu::findFreeBank(m, geo);
+        assert(camCb == 70u);
+        m.wr32(geo.cbOffset(camCb) + x1_smmu::kCbSctlr, 0x00001027u);
+        x1_smmu::SavedSlot camSlots[kCamStreamCount] = {};
+        uint32_t camClaimed = 0u;
+        assert(x1_smmu::claimStreams(m, geo, camCb, camSpecs, kCamStreamCount, camSlots, camClaimed));
+        assert(camClaimed == kCamStreamCount && camSlots[0].idx == 12u);
+
+        /* Camera release: SMR detached + global TLB sync strictly BEFORE CB disable; S2CR not written for free slot */
+        m.freeSlotS2crWrites = 0u;
+        m.globalTlbiSeq = -1;
+        m.cbDisableSeq = -1;
+        assert(x1_smmu::releaseStreamsAndBank(m, geo.cbOffset(camCb), true, camSlots, camClaimed));
+        assert(m.freeSlotS2crWrites == 0u);
+        assert(m.globalTlbiSeq > 0 && m.cbDisableSeq > m.globalTlbiSeq);
+        assert(m.rd32(x1_smmu::kRegSmrBase + 4u * 12u) == 0u);
+        assert((m.rd32(geo.cbOffset(camCb) + x1_smmu::kCbSctlr) & 1u) == 0u);
+        /* CDSP slot 11 and CB[71] remain 100% intact */
+        assert(m.rd32(x1_smmu::kRegSmrBase + 4u * 11u) == x1_smmu::makeSmr(0x0C01u, 0x0020u));
+        assert(m.rd32(x1_smmu::kRegS2crBase + 4u * 11u) == 71u);
+        assert((m.rd32(geo.cbOffset(71u) + x1_smmu::kCbSctlr) & 1u) == 1u);
+    }
+
+    /* 3. Reverse order (Camera first -> CDSP Root PD + UserClient -> Camera release -> Camera re-acquire) */
+    {
+        MockSmmu m(117u, 74u);
+        x1_smmu::Geometry geo{};
+        assert(x1_smmu::readGeometry(m, kAppsSmmuSize, geo));
+        for (uint32_t s = 0; s < 11u; ++s) m.seedFixed(s, (uint16_t)(0x1400u + s), 0u, (s < 9u) ? 73u : 72u);
+
+        const uint32_t camCb = x1_smmu::findFreeBank(m, geo);
+        assert(camCb == 71u);
+        m.wr32(geo.cbOffset(camCb) + x1_smmu::kCbSctlr, 0x00001027u);
+        x1_smmu::SavedSlot camSlots[kCamStreamCount] = {};
+        uint32_t camClaimed = 0u;
+        assert(x1_smmu::claimStreams(m, geo, camCb, camSpecs, kCamStreamCount, camSlots, camClaimed));
+        assert(camSlots[0].idx == 11u);
+
+        const uint32_t cdspCb = x1_smmu::findFreeBank(m, geo);
+        assert(cdspCb == 70u);
+        m.wr32(geo.cbOffset(cdspCb) + x1_smmu::kCbSctlr, 0x00001027u);
+        const x1_smmu::StreamSpec cdspSpec{ 0x0C01u, 0x0020u };
+        x1_smmu::SavedSlot cdspSlot{};
+        uint32_t cdspClaimed = 0u;
+        assert(x1_smmu::claimStreams(m, geo, cdspCb, &cdspSpec, 1u, &cdspSlot, cdspClaimed));
+        assert(cdspSlot.idx == 11u + kCamStreamCount);
+
+        /* Release Camera while CDSP stays active, then re-acquire Camera -> cleanly reuses CB[71]/slot 11 */
+        assert(x1_smmu::releaseStreamsAndBank(m, geo.cbOffset(camCb), true, camSlots, camClaimed));
+        assert(m.rd32(x1_smmu::kRegSmrBase + 4u * cdspSlot.idx) == x1_smmu::makeSmr(0x0C01u, 0x0020u));
+        assert(x1_smmu::findFreeBank(m, geo) == 71u);
+        assert(x1_smmu::findStreamSlot(m, geo, kCamStreams[0].sid, kCamStreams[0].mask) == 11u);
+    }
+
+    /* 4. Pre-existing valid SMR entry restore + slot exhaustion rollback (zero CB/SMR leak) */
+    {
+        MockSmmu m(16u, 8u);
+        x1_smmu::Geometry geo{};
+        assert(x1_smmu::readGeometry(m, kAppsSmmuSize, geo));
+        /* Pre-existing valid bypass entry for camera stream 0 at slot 3 */
+        const uint32_t origSmr  = x1_smmu::makeSmr(0x0800u, 0x0060u);
+        const uint32_t origS2cr = 0x00010000u; /* TYPE=1 bypass */
+        m.reg[x1_smmu::kRegSmrBase + 4u * 3u]  = origSmr;
+        m.reg[x1_smmu::kRegS2crBase + 4u * 3u] = origS2cr;
+
+        const uint32_t cb = x1_smmu::findFreeBank(m, geo);
+        assert(cb == 7u);
+        m.wr32(geo.cbOffset(cb) + x1_smmu::kCbSctlr, 0x00001027u);
+        x1_smmu::SavedSlot camSlots[kCamStreamCount] = {};
+        uint32_t claimed = 0u;
+        assert(x1_smmu::claimStreams(m, geo, cb, camSpecs, kCamStreamCount, camSlots, claimed));
+        assert(camSlots[0].idx == 3u && camSlots[0].oldSmr == origSmr && camSlots[0].oldS2cr == origS2cr);
+        assert(m.rd32(x1_smmu::kRegS2crBase + 4u * 3u) == 7u);
+        assert(x1_smmu::releaseStreamsAndBank(m, geo.cbOffset(cb), true, camSlots, claimed));
+        assert(m.rd32(x1_smmu::kRegSmrBase + 4u * 3u) == origSmr);
+        assert(m.rd32(x1_smmu::kRegS2crBase + 4u * 3u) == origS2cr);
+        assert((m.rd32(geo.cbOffset(cb) + x1_smmu::kCbSctlr) & 1u) == 0u);
+
+        /* Fill every remaining slot except (kCamStreamCount - 1) so claimStreams must fail and roll back cleanly */
+        for (uint32_t i = 0; i < 16u; ++i) {
+            m.reg[x1_smmu::kRegS2crBase + 4u * i] = 0x00010000u; /* bypass */
+            m.reg[x1_smmu::kRegSmrBase + 4u * i] = x1_smmu::makeSmr((uint16_t)(0x2000u + i), 0u);
+        }
+        if (kCamStreamCount > 1u) m.reg[x1_smmu::kRegSmrBase + 4u * 15u] = 0u; /* only 1 slot free, need 2 */
+        const uint32_t cb2 = x1_smmu::findFreeBank(m, geo);
+        assert(cb2 == 7u);
+        m.wr32(geo.cbOffset(cb2) + x1_smmu::kCbSctlr, 0x00001027u);
+        assert(!x1_smmu::claimStreams(m, geo, cb2, camSpecs, kCamStreamCount, camSlots, claimed));
+        assert(claimed == 0u);
+        if (kCamStreamCount > 1u) assert(m.rd32(x1_smmu::kRegSmrBase + 4u * 15u) == 0u);
+        assert(x1_smmu::releaseStreamsAndBank(m, geo.cbOffset(cb2), true, nullptr, 0u));
+        assert(x1_smmu::findFreeBank(m, geo) == 7u); /* no CB leak */
+    }
+}
+
+int main()
 {
     testSurveyIsLoadsOnly();
     testSurveyGccAhbOff();
@@ -992,6 +1319,14 @@ int main()
     testStreamStartFails();
     testStreamRearm();
     testStreamParkCycles();
-    printf("camera host tests: 30 passed\n");
+    testBoardRailsAndSharedUntouched();
+    testFlipRotateOption();
+    testPll8Guard();
+    testAppsSmmuCoexistence();
+#ifdef X1_BOARD_ASUS_X1407QA
+    printf("camera host tests (asus-x1407qa): 34 passed\n");
+#else
+    printf("camera host tests (lenovo-83ed): 34 passed\n");
+#endif
     return 0;
 }

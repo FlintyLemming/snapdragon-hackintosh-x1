@@ -82,7 +82,7 @@ enum Result : int {
     kErrStall = -18,       /* level 4: no buffer done for too long */
 };
 
-/* level 3 options (sysctl debug.x1_camera_opts) */
+/* level 3/4 options (sysctl debug.x1_camera_opts) */
 enum : uint32_t {
     kOptRealImage = 1u << 0,      /* sensor test pattern off */
     kOptWrapperPath = 1u << 1,    /* also write the CSID wrapper's IO_PATH_CFG0 for csid_lite0 (Linux csid-680 does) */
@@ -90,6 +90,7 @@ enum : uint32_t {
     kOptDmaOnly = 1u << 3,        /* the SMMU window and buffer only (set up, filled, read back, released); no camera */
     kOptHighGain = 1u << 6,       /* analogue and digital gain at Linux's maxima (0xf8, 0x3fff) */
     kOptLongExposure = 1u << 7,   /* VTS and exposure x4 (about 7.5 fps) */
+    kOptFlipRotate = 1u << 12,    /* toggle 180-deg HFLIP+VFLIP vs board default (L3 and L4) */
     kOptPatternShift = 4u,        /* bits 4-5: test pattern 0..3 (Linux menu entries 1..4), default 0 = colour bar */
     kOptSkipShift = 8u,           /* bits 8-11: frames to let pass (write master off) before the one that is written */
 };
@@ -137,8 +138,8 @@ struct SurveyData {
     bool cciReadable;
     uint32_t cciVersion;
     uint32_t pinCfg[5], pinIo[5];
-    uint32_t railAddr[5];
-    uint32_t railMask; /* bit i: rail i found (0..2 sensor, 3..4 CSIPHY) */
+    uint32_t railAddr[kTotalRailCount];
+    uint32_t railMask; /* bit i: rail i found (0..kSensorRailCount-1 sensor, then CSIPHY) */
     uint32_t mmcxAddr, mxcAddr;
 };
 
@@ -214,8 +215,8 @@ public:
         level_ = 4;
         int r = survey();
         if (r != kOk) { rep.add("result=%d\n", r); return r; }
-        if ((sv.railMask & 0x1Fu) != 0x1Fu) return fail(1, kErrCmdDb, "rails in cmd-db");
-        opts = bars ? 0u : kOptRealImage;
+        if ((sv.railMask & kAllRailMask) != kAllRailMask) return fail(1, kErrCmdDb, "rails in cmd-db");
+        opts = (opts & kOptFlipRotate) | (bars ? 0u : kOptRealImage);
         pinsSet = streaming = csidOn = wmOn = false;
         undoFull = false;
         wmSlot = 0;
@@ -363,7 +364,7 @@ private:
             sv.slowAhbCfg = o.rd(Blk::Camcc, kCamSlowAhbRcg + kRcgCfgOff);
             sv.pll0 = o.rd(Blk::Camcc, kCamPll0Mode);
             sv.pll2 = o.rd(Blk::Camcc, kCamPll2Mode);
-            sv.pll8 = o.rd(Blk::Camcc, kCamPll8Mode);
+            sv.pll8 = kHasCamPll8 ? o.rd(Blk::Camcc, kCamPll8Mode) : 0u;
             rep.add("camcc titan=%08x/%08x gdscclk=%08x core=%08x cpas=%08x nrt=%08x\n", sv.titan, sv.titanCfg, sv.gdscClk,
                     sv.coreAhb, sv.cpasAhb, sv.camnocNrt);
             rep.add("camcc cci1=%08x rcg=%08x/%08x mclk4=%08x rcg=%08x/%08x slowahb=%08x/%08x pll0=%08x pll2=%08x pll8=%08x\n",
@@ -391,8 +392,8 @@ private:
         rep.add("\n");
 
         rep.add("cmddb");
-        for (unsigned i = 0; i < 5u; ++i) {
-            const RailSpec &r = i < 3u ? kSensorRails[i] : kCsiphyRails[i - 3u];
+        for (unsigned i = 0; i < kTotalRailCount; ++i) {
+            const RailSpec &r = i < kSensorRailCount ? kSensorRails[i] : kCsiphyRails[i - kSensorRailCount];
             if (o.rpmhAddr(r.cmdDb, &sv.railAddr[i])) sv.railMask |= 1u << i;
             rep.add(" %s=%05x", r.cmdDb, sv.railAddr[i]);
         }
@@ -727,7 +728,7 @@ private:
 
     int chipIdLevel()
     {
-        if ((sv.railMask & 7u) != 7u) return fail(1, kErrCmdDb, "sensor rails in cmd-db");
+        if ((sv.railMask & kSensorRailMask) != kSensorRailMask) return fail(1, kErrCmdDb, "sensor rails in cmd-db");
         pinsSet = false;
         int r = powerUpAndRead();
         /* Power-down, whatever happened: reset asserted first (the sensor's power-off order), then the record backwards. */
@@ -817,7 +818,7 @@ private:
 
     int frameLevel()
     {
-        if ((sv.railMask & 0x1Fu) != 0x1Fu) return fail(1, kErrCmdDb, "rails in cmd-db");
+        if ((sv.railMask & kAllRailMask) != kAllRailMask) return fail(1, kErrCmdDb, "rails in cmd-db");
         pinsSet = streaming = csidOn = wmOn = false;
         undoFull = false;
         wmSlot = 0;
@@ -981,11 +982,18 @@ private:
         if (r == kOk) r = sensorWrite(kOvRegAGain, again << 4, 2u);
         if (r == kOk) r = sensorWrite(kOvRegDGain, dgain << 6, 3u);
         if (r == kOk) r = sensorWrite(kOvRegExposure, vts - kOvExposureMargin, 2u);
+        const bool rot180 = kBoardRotate180 ^ ((opts & kOptFlipRotate) != 0u);
+        const uint32_t win = rot180 ? 2u : 1u;
         uint8_t rot = 0;
-        if (r == kOk) r = sensorWrite(kOvRegXWin, 1u, 2u);
+        uint32_t rotVal = 0;
+        if (r == kOk) r = sensorWrite(kOvRegXWin, win, 2u);
         if (r == kOk) r = sensorRead8(kOvRegRotate, &rot);
-        if (r == kOk) r = sensorWrite(kOvRegRotate, (uint32_t)(rot | (1u << 3)) & ~(1u << 4), 1u);
-        if (r == kOk) r = sensorWrite(kOvRegYWin, 1u, 2u);
+        if (r == kOk) {
+            rotVal = rot180 ? (((uint32_t)rot & ~(1u << 3)) | (1u << 4))
+                            : (((uint32_t)rot | (1u << 3)) & ~(1u << 4));
+            r = sensorWrite(kOvRegRotate, rotVal, 1u);
+        }
+        if (r == kOk) r = sensorWrite(kOvRegYWin, win, 2u);
         uint8_t tp = 0;
         if (r == kOk) r = sensorRead8(kOvRegTestPattern, &tp);
         if (r == kOk) {
@@ -997,7 +1005,7 @@ private:
         r = sensorWrite(kOvRegStream, 1u, 1u);
         if (r != kOk) return fail(16, r, "sensor stream on");
         streaming = true;
-        rep.add("c3 sensor streaming (%u regs, rotate %02x)\n", kOvMode1928x1092Count, rot);
+        rep.add("c3 sensor streaming (%u regs, rotate %02x->%02x win=%u)\n", kOvMode1928x1092Count, (unsigned)rot, rotVal, win);
         /* read back what the sensor holds: exposure, gains, VTS, test pattern, stream */
         static constexpr uint16_t kBack[] = { 0x3501, 0x3502, 0x3508, 0x3509, 0x350A, 0x350B, 0x350C, 0x380E, 0x380F,
                                               kOvRegTestPattern, kOvRegStream };

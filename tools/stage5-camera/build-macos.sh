@@ -2,19 +2,29 @@
 # Cross-compile the camera user-space tools (arm64, macOS 15+ ABI) -> build/stage5-camera/
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-SDK="${MACOS_SDK:-$HOME/Documents/Github/xnulinux-dvm/toolchains/sdks/MacOSX26.1.sdk}"
-OUT="$ROOT/build/stage5-camera"
+if [[ -n "${MACOS_SDK:-}" ]]; then
+  SDK="$MACOS_SDK"
+elif [[ -d "$HOME/Documents/Github/xnulinux-dvm/toolchains/sdks/MacOSX26.1.sdk" ]]; then
+  SDK="$HOME/Documents/Github/xnulinux-dvm/toolchains/sdks/MacOSX26.1.sdk"
+elif command -v xcrun >/dev/null 2>&1; then
+  SDK="$(xcrun --show-sdk-path)"
+else
+  echo "error: set MACOS_SDK to a macOS SDK path" >&2
+  exit 1
+fi
+OUT="${OUT_DIR:-$ROOT/build/stage5-camera}"
+CC=(/usr/bin/clang -target arm64-apple-macos15.0 -isysroot "$SDK" -O2 -Wall -Wextra -Werror)
+[[ "$(uname -s)" == "Darwin" ]] || CC+=(-fuse-ld=lld)
 mkdir -p "$OUT"
-/usr/bin/clang -target arm64-apple-macos15.0 -isysroot "$SDK" -fuse-ld=lld -O2 -Wall -Wextra -Werror \
-  -I"$ROOT/tools/stage5-camera" -o "$OUT/x1-camsnap" "$ROOT/tools/stage5-camera/x1-camsnap.c"
+"${CC[@]}" -I"$ROOT/tools/stage5-camera" -o "$OUT/x1-camsnap" "$ROOT/tools/stage5-camera/x1-camsnap.c"
 file "$OUT/x1-camsnap"
 
 # X1 Camera.app: the live preview window
 APP="$OUT/X1 Camera.app"
 mkdir -p "$APP/Contents/MacOS"
-/usr/bin/clang -target arm64-apple-macos15.0 -isysroot "$SDK" -fuse-ld=lld -O2 -Wall -Wextra -Werror -fobjc-arc \
-  -Wno-deprecated-declarations -I"$ROOT/tools/stage5-camera" -framework AppKit -framework QuartzCore -framework ImageIO \
-  -framework CoreGraphics -o "$APP/Contents/MacOS/X1Camera" "$ROOT/tools/stage5-camera/X1CameraViewer.m"
+"${CC[@]}" -fobjc-arc -Wno-deprecated-declarations -I"$ROOT/tools/stage5-camera" \
+  -framework AppKit -framework QuartzCore -framework ImageIO -framework CoreGraphics \
+  -o "$APP/Contents/MacOS/X1Camera" "$ROOT/tools/stage5-camera/X1CameraViewer.m"
 cat > "$APP/Contents/Info.plist" <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

@@ -4,8 +4,17 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 SRC="$ROOT/tools/stage5-camera/cmio"
-SDK="${MACOS_SDK:-$HOME/Documents/Github/xnulinux-dvm/toolchains/sdks/MacOSX26.1.sdk}"
-OUT="$ROOT/build/stage5-camera"
+if [[ -n "${MACOS_SDK:-}" ]]; then
+  SDK="$MACOS_SDK"
+elif [[ -d "$HOME/Documents/Github/xnulinux-dvm/toolchains/sdks/MacOSX26.1.sdk" ]]; then
+  SDK="$HOME/Documents/Github/xnulinux-dvm/toolchains/sdks/MacOSX26.1.sdk"
+elif command -v xcrun >/dev/null 2>&1; then
+  SDK="$(xcrun --show-sdk-path)"
+else
+  echo "error: set MACOS_SDK to a macOS SDK path" >&2
+  exit 1
+fi
+OUT="${OUT_DIR:-$ROOT/build/stage5-camera}"
 APP="$OUT/X1 Camera Extension.app"
 EXT_ID=com.x1.camera.sysext.Extension
 EXT="$APP/Contents/Library/SystemExtensions/$EXT_ID.systemextension"
@@ -17,7 +26,8 @@ APP_GROUP=com.x1.camera
 SANDBOX="${C5_SANDBOX:-true}"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$EXT/Contents/MacOS"
-CC=(/usr/bin/clang -target arm64-apple-macos15.0 -isysroot "$SDK" -fuse-ld=lld -O2 -Wall -Wextra -Werror -fobjc-arc)
+CC=(/usr/bin/clang -target arm64-apple-macos15.0 -isysroot "$SDK" -O2 -Wall -Wextra -Werror -fobjc-arc)
+[[ "$(uname -s)" == "Darwin" ]] || CC+=(-fuse-ld=lld)
 "${CC[@]}" -framework Foundation -framework SystemExtensions -o "$APP/Contents/MacOS/X1CameraInstaller" "$SRC/installer.m"
 # Keep device and stream identities stable across local rebuilds.
 ids="$OUT/camera-ids.h"

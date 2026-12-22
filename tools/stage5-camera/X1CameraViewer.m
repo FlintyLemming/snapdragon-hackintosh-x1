@@ -24,6 +24,13 @@ static int setStream(int mode)
     return sysctlbyname("debug.x1_camera_stream", NULL, NULL, &mode, sizeof(mode)) == 0 ? 0 : errno;
 }
 
+static void releaseFree(void *info, const void *data, size_t size)
+{
+    (void)info;
+    (void)size;
+    free((void *)data);
+}
+
 @interface CamView : NSView
 @property(atomic) BOOL mirror, bars, snap;
 @property(atomic) BOOL running;
@@ -32,6 +39,7 @@ static int setStream(int mode)
 
 @implementation CamView {
     NSThread *_worker;
+    atomic_bool _framePending;
 }
 
 - (BOOL)acceptsFirstResponder { return YES; }
@@ -52,6 +60,7 @@ static int setStream(int mode)
     self.layer.contentsGravity = kCAGravityResizeAspect;
     self.mirror = YES;
     self.running = YES;
+    atomic_store(&_framePending, false);
     _worker = [[NSThread alloc] initWithTarget:self selector:@selector(loop) object:nil];
     _worker.qualityOfService = NSQualityOfServiceUserInteractive;
     [_worker start];
@@ -87,105 +96,142 @@ static int setStream(int mode)
 
 - (void)loop
 {
-    size_t cap = 0;
-    if (sysctlbyname("debug.x1_camera_live", NULL, &cap, NULL, 0) != 0) {
-        [self status:@"X1Camera kext not found (needs the 5.52e+ boot entry)"];
-        return;
-    }
-    uint8_t *buf = malloc(cap);
-    struct x1_isp *isp = calloc(1, sizeof(*isp));
-    x1_isp_init(isp, 64);
-    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-    const struct x1_cam_live_header *h = (const struct x1_cam_live_header *)buf;
-    uint32_t seq = 0, frames = 0;
-    int mode = 0;
-    float boost = 1.0f;
-    uint8_t *acc = calloc((size_t)OW * OH, 4u);
-    CFAbsoluteTime tick = CFAbsoluteTimeGetCurrent();
-    while (self.running) {
-        const int want = self.bars ? 2 : 1;
-        if (mode != want) {
-            if (mode) setStream(0);
-            const int err = setStream(want);
-            if (err) {
-                [self status:[NSString stringWithFormat:@"camera start failed: %s", strerror(err)]];
-                sleep(1);
-                continue;
+    @autoreleasepool {
+        size_t cap = 0;
+        if (sysctlbyname("debug.x1_camera_live", NULL, &cap, NULL, 0) != 0) {
+            [self status:@"X1Camera kext not found (needs X1Camera in KC and x1-camera=3)"];
+            return;
+        }
+        const size_t frameBytes = (size_t)OW * OH * 4u;
+        uint8_t *buf = malloc(cap);
+        struct x1_isp *isp = calloc(1, sizeof(*isp));
+        uint8_t *scratch = malloc(frameBytes);
+        uint8_t *acc = calloc(1, frameBytes);
+        CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        if (!buf || !isp || !scratch || !acc || !cs) {
+            [self status:@"camera viewer out of memory"];
+            if (cs) CGColorSpaceRelease(cs);
+            free(acc);
+            free(scratch);
+            free(isp);
+            free(buf);
+            return;
+        }
+        x1_isp_init(isp, 64);
+        const struct x1_cam_live_header *h = (const struct x1_cam_live_header *)buf;
+        uint32_t seq = 0, frames = 0;
+        int mode = 0;
+        float boost = 1.0f;
+        CFAbsoluteTime tick = CFAbsoluteTimeGetCurrent();
+        while (self.running) {
+            @autoreleasepool {
+                const int want = self.bars ? 2 : 1;
+                if (mode != want) {
+                    if (mode) setStream(0);
+                    const int err = setStream(want);
+                    if (err) {
+                        [self status:[NSString stringWithFormat:@"camera start failed: %s", strerror(err)]];
+                        sleep(1);
+                        continue;
+                    }
+                    mode = want;
+                    seq = 0;
+                }
+                size_t len = cap;
+                if (sysctlbyname("debug.x1_camera_live", buf, &len, &seq, sizeof(seq)) != 0) {
+                    if (errno == EAGAIN) continue;
+                    [self status:[NSString stringWithFormat:@"camera stopped (%s), restarting", strerror(errno)]];
+                    mode = 0;
+                    usleep(300000);
+                    continue;
+                }
+                if (len < sizeof(*h) || h->magic != X1_CAM_LIVE_MAGIC || h->header_bytes + h->frame_bytes > len) break;
+                seq = h->seq;
+                if (h->width < OW || h->height < OH) continue;
+                const uint8_t *raw = buf + h->header_bytes;
+                const uint32_t black = (h->black_level && h->black_level < 1023u) ? h->black_level : 64u;
+                isp->black = black;
+                float mean[3];
+                x1_isp_means(raw, h->stride, h->width, h->height, black, mean);
+                if (mode == 1) {
+                    x1_isp_gray_world(isp, mean, 0.1f);
+                    /* the sensor is at its limits in a dark room: a little digital gain after it, smoothed */
+                    const float target = 0.18f * (1023.0f - (float)black);
+                    float want = mean[1] > 0.5f ? target / mean[1] : 8.0f;
+                    if (want < 1.0f) want = 1.0f;
+                    if (want > 6.0f) want = 6.0f;
+                    const BOOL maxed = h->again_x16 >= 0xF8u && h->ae_converged == 0u;
+                    if (!maxed) want = 1.0f;
+                    boost += (want - boost) * 0.1f;
+                    isp->exposure = boost;
+                } else {
+                    isp->wb[0] = isp->wb[1] = isp->wb[2] = 1.0f;
+                    isp->exposure = 1.0f;
+                }
+                x1_isp_process(isp, raw, h->stride, h->width, h->height, ((h->width - OW) / 2u) & ~1u,
+                                ((h->height - OH) / 2u) & ~1u, OW, OH, scratch, OW * 4u, X1_ISP_BGRA, self.mirror);
+                /* dark scene (digital boost after the sensor's maxima): average over a few frames */
+                const uint32_t weight = boost > 1.5f ? (uint32_t)(256.0f / (1.0f + (boost - 1.0f) * 0.6f)) : 256u;
+                x1_isp_temporal(acc, scratch, frameBytes, weight < 64u ? 64u : weight);
+                const BOOL wantPhoto = self.snap;
+                const BOOL wantDraw = !atomic_exchange(&_framePending, true);
+                if (wantDraw || wantPhoto) {
+                    uint8_t *px = malloc(frameBytes);
+                    if (px) memcpy(px, acc, frameBytes);
+                    CGDataProviderRef dp =
+                        px ? CGDataProviderCreateWithData(NULL, px, frameBytes, releaseFree) : NULL;
+                    if (px && !dp) free(px);
+                    CGImageRef img =
+                        dp ? CGImageCreate(OW, OH, 8, 32, OW * 4u, cs,
+                                           kCGBitmapByteOrder32Little | (CGBitmapInfo)kCGImageAlphaNoneSkipFirst, dp,
+                                           NULL, false, kCGRenderingIntentDefault)
+                           : NULL;
+                    if (dp) CGDataProviderRelease(dp);
+                    if (img) {
+                        if (wantPhoto) {
+                            self.snap = NO;
+                            [self savePhoto:img];
+                        }
+                        if (wantDraw) {
+                            dispatch_async(dispatch_get_main_queue(), ^{
+                                [CATransaction begin];
+                                [CATransaction setDisableActions:YES];
+                                self.layer.contents = (__bridge id)img;
+                                [CATransaction commit];
+                                CGImageRelease(img);
+                                atomic_store(&_framePending, false);
+                            });
+                        } else {
+                            CGImageRelease(img);
+                        }
+                    } else if (wantDraw) {
+                        atomic_store(&_framePending, false);
+                    }
+                }
+                ++frames;
+                const CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+                if (now - tick >= 1.0) {
+                    if ((h->shutter & (X1_CAM_SHUTTER_VALID | X1_CAM_SHUTTER_CLOSED)) ==
+                        (X1_CAM_SHUTTER_VALID | X1_CAM_SHUTTER_CLOSED))
+                        [self status:@"camera shutter closed (open the privacy shutter to resume)"];
+                    else
+                        [self status:[NSString stringWithFormat:@"%.0f fps  exposure %u/%u  gain %.1fx%s  boost %.1fx  %@",
+                                                                frames / (now - tick), h->exposure_lines, h->vts,
+                                                                h->again_x16 / 16.0 * h->dgain_x1024 / 1024.0,
+                                                                h->ae_converged ? "" : " (adjusting)", boost,
+                                                                self.mirror ? @"mirrored" : @""]];
+                    frames = 0;
+                    tick = now;
+                }
             }
-            mode = want;
-            seq = 0;
         }
-        size_t len = cap;
-        if (sysctlbyname("debug.x1_camera_live", buf, &len, &seq, sizeof(seq)) != 0) {
-            if (errno == EAGAIN) continue;
-            [self status:[NSString stringWithFormat:@"camera stopped (%s), restarting", strerror(errno)]];
-            mode = 0;
-            usleep(300000);
-            continue;
-        }
-        if (h->magic != X1_CAM_LIVE_MAGIC) break;
-        seq = h->seq;
-        const uint8_t *raw = buf + h->header_bytes;
-        float mean[3];
-        x1_isp_means(raw, h->stride, h->width, h->height, h->black_level, mean);
-        if (mode == 1) {
-            x1_isp_gray_world(isp, mean, 0.1f);
-            /* the sensor is at its limits in a dark room: a little digital gain after it, smoothed */
-            const float target = 0.18f * (1023.0f - (float)h->black_level);
-            float want = mean[1] > 0.5f ? target / mean[1] : 8.0f;
-            if (want < 1.0f) want = 1.0f;
-            if (want > 6.0f) want = 6.0f;
-            const BOOL maxed = h->again_x16 >= 0xF8u && h->ae_converged == 0u;
-            if (!maxed) want = 1.0f;
-            boost += (want - boost) * 0.1f;
-            isp->exposure = boost;
-        } else {
-            isp->wb[0] = isp->wb[1] = isp->wb[2] = 1.0f;
-            isp->exposure = 1.0f;
-        }
-        NSMutableData *px = [NSMutableData dataWithLength:(size_t)OW * OH * 4u];
-        x1_isp_process(isp, raw, h->stride, h->width, h->height, (h->width - OW) / 2, (h->height - OH) / 2, OW, OH,
-                        px.mutableBytes, OW * 4u, X1_ISP_BGRA, self.mirror);
-        /* dark scene (digital boost after the sensor's maxima): average over a few frames */
-        const uint32_t weight = boost > 1.5f ? (uint32_t)(256.0f / (1.0f + (boost - 1.0f) * 0.6f)) : 256u;
-        x1_isp_temporal(acc, px.bytes, (size_t)OW * OH * 4u, weight < 64u ? 64u : weight);
-        memcpy(px.mutableBytes, acc, (size_t)OW * OH * 4u);
-        CGDataProviderRef dp = CGDataProviderCreateWithCFData((__bridge CFDataRef)px);
-        CGImageRef img = CGImageCreate(OW, OH, 8, 32, OW * 4u, cs,
-                                       kCGBitmapByteOrder32Little | (CGBitmapInfo)kCGImageAlphaNoneSkipFirst, dp, NULL,
-                                       false, kCGRenderingIntentDefault);
-        CGDataProviderRelease(dp);
-        if (self.snap) {
-            self.snap = NO;
-            [self savePhoto:img];
-        }
-        dispatch_async(dispatch_get_main_queue(), ^{
-            [CATransaction begin];
-            [CATransaction setDisableActions:YES];
-            self.layer.contents = (__bridge id)img;
-            [CATransaction commit];
-            CGImageRelease(img);
-        });
-        ++frames;
-        const CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-        if (now - tick >= 1.0) {
-            if (h->shutter & X1_CAM_SHUTTER_CLOSED)
-                [self status:@"camera shutter closed (slide the switch on the right edge to open it)"];
-            else
-            [self status:[NSString stringWithFormat:@"%.0f fps  exposure %u/%u  gain %.1fx%s  boost %.1fx  %@",
-                                                    frames / (now - tick), h->exposure_lines, h->vts,
-                                                    h->again_x16 / 16.0 * h->dgain_x1024 / 1024.0,
-                                                    h->ae_converged ? "" : " (adjusting)", boost,
-                                                    self.mirror ? @"mirrored" : @""]];
-            frames = 0;
-            tick = now;
-        }
+        setStream(0);
+        CGColorSpaceRelease(cs);
+        free(acc);
+        free(scratch);
+        free(isp);
+        free(buf);
     }
-    setStream(0);
-    CGColorSpaceRelease(cs);
-    free(acc);
-    free(isp);
-    free(buf);
 }
 @end
 

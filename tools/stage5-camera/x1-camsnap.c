@@ -79,7 +79,7 @@ int main(int argc, char **argv)
             rc = 1;
             break;
         }
-        if (h->magic != X1_CAM_LIVE_MAGIC || len != h->header_bytes + h->frame_bytes) {
+        if (len < sizeof(*h) || h->magic != X1_CAM_LIVE_MAGIC || len != h->header_bytes + h->frame_bytes) {
             fprintf(stderr, "bad live header (len %zu)\n", len);
             rc = 1;
             break;
@@ -88,24 +88,28 @@ int main(int argc, char **argv)
         seq = h->seq;
         ++got;
         const uint8_t *raw = buf + h->header_bytes;
-        if (every) {
+        if (every && h->width >= OW && h->height >= OH) {
             const double a = now_s();
+            const uint32_t black = (h->black_level && h->black_level < 1023u) ? h->black_level : 64u;
+            isp.black = black;
             float mean[3];
-            x1_isp_means(raw, h->stride, h->width, h->height, h->black_level, mean);
+            x1_isp_means(raw, h->stride, h->width, h->height, black, mean);
             x1_isp_gray_world(&isp, mean, 0.2f);
-            x1_isp_process(&isp, raw, h->stride, h->width, h->height, (h->width - OW) / 2, (h->height - OH) / 2, OW, OH, rgb,
-                            OW * 3, X1_ISP_RGB, mirror);
+            x1_isp_process(&isp, raw, h->stride, h->width, h->height, ((h->width - OW) / 2u) & ~1u,
+                            ((h->height - OH) / 2u) & ~1u, OW, OH, rgb, OW * 3, X1_ISP_RGB, mirror);
             ispMs += (now_s() - a) * 1e3;
             ++ispRuns;
         }
         const double t = now_s();
         if (t - tick >= 1.0) {
+            const int shutterClosed = (h->shutter & (X1_CAM_SHUTTER_VALID | X1_CAM_SHUTTER_CLOSED)) ==
+                                      (X1_CAM_SHUTTER_VALID | X1_CAM_SHUTTER_CLOSED);
             printf("t=%.1fs read=%.1f/s seq=%u sensor=%u.%02ufps exp=%u/%u ag=%.2fx dg=%.2fx rgb=%.1f/%.1f/%.1f clip=%u%% ae=%s "
                    "late=%u eagain=%u%s\n",
                    t - t0, (got - gotTick) / (t - tick), h->seq, h->fps_x100 / 100u, h->fps_x100 % 100u, h->exposure_lines,
                    h->vts, h->again_x16 / 16.0, h->dgain_x1024 / 1024.0, h->mean16_r / 16.0, h->mean16_g / 16.0,
                    h->mean16_b / 16.0, h->clip_permille / 10u, h->ae_converged ? "ok" : "..", h->late_frames, again,
-                   every ? "" : "");
+                   shutterClosed ? " shutter=closed" : "");
             if (every && ispRuns) printf("  isp %.1f ms/frame, wb r=%.2f b=%.2f\n", ispMs / ispRuns, isp.wb[0], isp.wb[2]);
             fflush(stdout);
             tick = t;
@@ -116,13 +120,15 @@ int main(int argc, char **argv)
         FILE *f = fopen(rawOut, "wb");
         if (f) { fwrite(buf + h->header_bytes, 1, h->frame_bytes, f); fclose(f); }
     }
-    if (got && ppm) {
+    if (got && ppm && h->width >= OW && h->height >= OH) {
         const uint8_t *raw = buf + h->header_bytes;
+        const uint32_t black = (h->black_level && h->black_level < 1023u) ? h->black_level : 64u;
+        isp.black = black;
         float mean[3];
-        x1_isp_means(raw, h->stride, h->width, h->height, h->black_level, mean);
+        x1_isp_means(raw, h->stride, h->width, h->height, black, mean);
         if (!bars) x1_isp_gray_world(&isp, mean, 1.0f);
-        x1_isp_process(&isp, raw, h->stride, h->width, h->height, (h->width - OW) / 2, (h->height - OH) / 2, OW, OH, rgb,
-                        OW * 3, X1_ISP_RGB, mirror);
+        x1_isp_process(&isp, raw, h->stride, h->width, h->height, ((h->width - OW) / 2u) & ~1u,
+                        ((h->height - OH) / 2u) & ~1u, OW, OH, rgb, OW * 3, X1_ISP_RGB, mirror);
         FILE *f = fopen(ppm, "wb");
         if (f) {
             fprintf(f, "P6\n%d %d\n255\n", OW, OH);

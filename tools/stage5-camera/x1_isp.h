@@ -111,7 +111,9 @@ static inline void x1_isp_process(struct x1_isp *isp, const uint8_t *raw, uint32
                                    uint32_t height, uint32_t x0, uint32_t y0, uint32_t outW, uint32_t outH, uint8_t *out,
                                    uint32_t pitch, int format, int mirror)
 {
-    if (width > X1_ISP_MAX_WIDTH || x0 + outW > width || y0 + outH > height || (x0 | y0) & 1u) return;
+    if (width < 4u || width > X1_ISP_MAX_WIDTH || height < 2u || isp->black >= 1023u || x0 + outW > width ||
+        y0 + outH > height || ((x0 | y0) & 1u))
+        return;
     /* scale 10-bit (minus black) to the LUT's 12 bits, with white balance and the matrix folded into one 3x3 */
     const float range = 1023.0f - (float)isp->black;
     const float k = 4095.0f / range * isp->exposure;

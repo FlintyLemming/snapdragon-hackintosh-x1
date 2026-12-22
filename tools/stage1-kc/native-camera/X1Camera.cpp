@@ -32,6 +32,7 @@
 #include <sys/errno.h>
 #include <sys/sysctl.h>
 
+#include "X1AppsSmmuAlloc.h"
 #include "X1CameraABI.h"
 #include "X1CameraLadder.h"
 #include "X1PlatformShared.h"
@@ -174,14 +175,20 @@ struct KernelOps {
     IOBufferMemoryDescriptor *buf = nullptr;
     IOBufferMemoryDescriptor *pt[2 + kDmaL3Tables] = {};   /* L1, L2, the L3 tables */
     Win smmu;
-    uint32_t bank = 0xFFFFFFFFu, cbOff = 0;
+    uint32_t bank = x1_smmu::kInvalidIdx, cbOff = 0;
     uint32_t oldCbar = 0, oldCba2r = 0;
-    struct Slot { uint32_t idx, smr, s2cr; };
-    Slot slots[2] = {};
+    x1_smmu::SavedSlot slots[kCamStreamCount] = {};
     uint32_t nSlots = 0;
     bool dmaActive = false;
     uint8_t *frame = nullptr;     /* the last frame, for sysctl debug.x1_camera_frame */
     uint32_t frameLen = 0;
+
+    struct SmmuOps {
+        Win &w;
+        uint32_t rd32(uint32_t off) const { return w.rd(off); }
+        void wr32(uint32_t off, uint32_t v) const { w.wr(off, v); }
+        void udelay(uint32_t us) const { IODelay(us); }
+    };
 
     static void cacheCleanInv(const void *p, size_t n)
     {
@@ -211,24 +218,12 @@ struct KernelOps {
 
     uint32_t srd(uint32_t off) { return smmu.rd(off); }
     void swr(uint32_t off, uint32_t v) { smmu.wr(off, v); }
-    void tlbSync()
-    {
-        swr(0x68u, 0xFFFFFFFFu); /* TLBIALLNSNH */
-        swr(0x70u, 0xFFFFFFFFu); /* TLBGSYNC */
-        for (int i = 0; i < 1000 && (srd(0x74u) & 1u); ++i) IODelay(1);
-    }
-    void cbTlbSync()
-    {
-        swr(cbOff + 0x618u, 0xFFFFFFFFu); /* TLBIALL */
-        swr(cbOff + 0x7F0u, 0xFFFFFFFFu); /* TLBSYNC */
-        for (int i = 0; i < 1000 && (srd(cbOff + 0x7F4u) & 1u); ++i) IODelay(1);
-    }
 
     bool dmaUp(Report &rep)
     {
         if (dmaActive) return true;
         if (!smmu.va && !smmu.open(kAppsSmmuPhys, kAppsSmmuSize)) { rep.add("dma: smmu unmapped\n"); return false; }
-        /* the buffer: 4 MiB, any pages below 64 GiB (the window's output size), wired */
+        /* the buffer: kDmaBytes, any pages below 64 GiB (the window's output size), wired */
         buf = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task, (IOOptionBits)kIODirectionInOut, kDmaBytes,
                                                                0x0000000FFFFFF000ULL);
         if (!buf || buf->prepare(kIODirectionInOut) != kIOReturnSuccess) {
@@ -259,116 +254,150 @@ struct KernelOps {
         for (auto *p : pt) cacheCleanInv(p->getBytesNoCopy(), 4096u);
         rep.add("dma: buffer and tables ready l1=%llx\n", (unsigned long long)l1Pa);
 
-        const uint32_t idr0 = srd(0x20u), idr1 = srd(0x24u), idr2 = srd(0x28u);
-        const uint32_t groups = idr0 & 0xFFu, banks = idr1 & 0xFFu;
-        const uint32_t pages = 1u << (((idr1 >> 28) & 7u) + 1u);
-        const uint32_t pgSz = (idr1 & (1u << 31)) ? 65536u : 4096u;
-        if (!(idr0 & (1u << 30)) || !(idr2 & (1u << 12)) || groups == 0u || groups > 128u || banks < 2u || banks > 128u ||
-            (uint64_t)(pages + banks) * pgSz > kAppsSmmuSize) {
+        /* Hold cross-kext APPS SMMU mutex strictly across MMIO scan/program/sync (no allocs or IOLog under lock). */
+        x1_smmu::Geometry geo{};
+        struct AsFound { uint32_t slot, smr, s2cr; uint16_t sid; };
+        AsFound found[8] = {};
+        uint32_t nFound = 0u;
+        uint32_t oldSctlr = 0u, newFsr = 0u;
+        uint32_t rbSmr[kCamStreamCount] = {}, rbS2cr[kCamStreamCount] = {};
+        int failReason = 0; /* 1=geo, 2=no bank, 3=no slot */
+        rep.add("dma: programming smmu\n"); /* before the first write, see dmaDown */
+
+        {
+            X1SmmuLockGuard smmuLock;
+            if (!smmuLock.held()) {
+                freeBuffers();
+                rep.add("dma: APPS SMMU lock unavailable, not touching the SMMU\n");
+                return false;
+            }
+            SmmuOps sops{ smmu };
+            if (!x1_smmu::readGeometry(sops, kAppsSmmuSize, geo)) {
+                failReason = 1;
+            } else {
+                for (uint32_t i = 0; i < geo.groups; ++i) {
+                    const uint32_t smr = srd(x1_smmu::kRegSmrBase + 4u * i);
+                    if (!(smr & x1_smmu::kSmrValid)) continue;
+                    const uint32_t s2cr = srd(x1_smmu::kRegS2crBase + 4u * i);
+                    for (const SmmuStream &st : kCamStreams) {
+                        if (x1_smmu::smrMatchesStream(smr, st.sid, st.mask) && nFound < 8u)
+                            found[nFound++] = AsFound{ i, smr, s2cr, st.sid };
+                    }
+                }
+                bank = x1_smmu::findFreeBank(sops, geo);
+                if (bank == x1_smmu::kInvalidIdx) {
+                    failReason = 2;
+                } else {
+                    cbOff = geo.cbOffset(bank);
+                    oldCbar = srd(x1_smmu::kRegCbarBase + 4u * bank);
+                    oldCba2r = srd(x1_smmu::kRegCba2rBase + 4u * bank);
+                    oldSctlr = srd(cbOff);
+                    const uint32_t asid = bank & 0xFFu;
+                    swr(x1_smmu::kRegCba2rBase + 4u * bank, 1u);          /* CBA2R: VA64 */
+                    swr(x1_smmu::kRegCbarBase + 4u * bank, 0x0001F300u);  /* CBAR: Stage-1, Stage-2 bypass */
+                    swr(cbOff + 0x00u, 0u);
+                    swr(cbOff + 0x38u, 0x000000FFu);       /* MAIR0[0] = WB-RWA */
+                    swr(cbOff + 0x3Cu, 0u);
+                    swr(cbOff + 0x10u, 0x00038001u);       /* TCR2: PASIZE 36-bit, SEP */
+                    swr(cbOff + 0x30u, 0x0080351Cu);       /* TCR: T0SZ 28, WB-RWA, IS, 4K, EPD1 */
+                    swr(cbOff + 0x20u, (uint32_t)(l1Pa & 0xFFFFFFFFu));
+                    swr(cbOff + 0x24u, (uint32_t)(l1Pa >> 32) | asid << 16);
+                    swr(cbOff + 0x28u, 0u);
+                    swr(cbOff + 0x2Cu, asid << 16);
+                    swr(cbOff + 0x34u, 0u);
+                    swr(cbOff + 0x58u, 0xFFFFFFFFu);       /* FSR clear */
+                    x1_smmu::tlbSyncCb(sops, cbOff);
+                    swr(cbOff + 0x00u, 0x00001027u);       /* SCTLR: M, TRE, AFE, CFRE */
+                    newFsr = srd(cbOff + 0x58u);
+
+                    x1_smmu::StreamSpec specs[kCamStreamCount];
+                    for (uint32_t s = 0; s < kCamStreamCount; ++s)
+                        specs[s] = x1_smmu::StreamSpec{ kCamStreams[s].sid, kCamStreams[s].mask };
+                    if (!x1_smmu::claimStreams(sops, geo, bank, specs, kCamStreamCount, slots, nSlots)) {
+                        (void)x1_smmu::releaseStreamsAndBank(sops, cbOff, true, nullptr, 0u);
+                        bank = x1_smmu::kInvalidIdx;
+                        cbOff = 0u;
+                        failReason = 3;
+                    } else {
+                        for (uint32_t i = 0; i < nSlots; ++i) {
+                            rbSmr[i] = srd(x1_smmu::kRegSmrBase + 4u * slots[i].idx);
+                            rbS2cr[i] = srd(x1_smmu::kRegS2crBase + 4u * slots[i].idx);
+                        }
+                        dmaActive = true;
+                    }
+                }
+            }
+        }
+
+        for (uint32_t i = 0; i < nFound; ++i)
+            rep.add("dma: as found slot %u smr=%08x s2cr=%08x matches sid %x\n", found[i].slot, found[i].smr,
+                    found[i].s2cr, found[i].sid);
+        if (failReason == 1) {
             freeBuffers();
-            rep.add("dma: smmu idr unexpected %08x %08x %08x\n", idr0, idr1, idr2);
+            rep.add("dma: smmu idr unexpected %08x %08x %08x\n", geo.idr0, geo.idr1, geo.idr2);
             return false;
         }
-        /* what already routes the camera's streams (survey) */
-        uint64_t used[2] = {};
-        for (uint32_t i = 0; i < groups; ++i) {
-            const uint32_t smr = srd(0x800u + 4u * i), s2cr = srd(0xC00u + 4u * i);
-            if (!(smr & 0x80000000u)) continue;
-            if ((s2cr & 0x30000u) == 0u && (s2cr & 0xFFu) < banks) used[(s2cr & 0xFFu) / 64u] |= 1ULL << ((s2cr & 0xFFu) % 64u);
-            const uint16_t id = (uint16_t)(smr & 0x7FFFu), mk = (uint16_t)((smr >> 16) & 0x7FFFu);
-            for (const SmmuStream &st : kCamStreams)
-                if (((id ^ st.sid) & (uint16_t)~(mk | st.mask)) == 0u)
-                    rep.add("dma: as found slot %u smr=%08x s2cr=%08x matches sid %x\n", i, smr, s2cr, st.sid);
+        if (failReason == 2) {
+            freeBuffers();
+            rep.add("dma: no free context bank\n");
+            return false;
         }
-        bank = 0xFFFFFFFFu;
-        for (int b = (int)banks - 1; b >= 1; --b) {
-            if ((used[b / 64] >> (b % 64)) & 1ULL) continue;
-            if (srd((pages + (uint32_t)b) * pgSz) & 1u) continue; /* SCTLR.M: someone's live bank */
-            bank = (uint32_t)b;
-            break;
+        if (failReason == 3) {
+            freeBuffers();
+            rep.add("dma: no stream slot for camera streams\n");
+            return false;
         }
-        if (bank == 0xFFFFFFFFu) { freeBuffers(); rep.add("dma: no free context bank\n"); return false; }
-        cbOff = (pages + bank) * pgSz;
-        oldCbar = srd(0x1000u + 4u * bank);
-        oldCba2r = srd(0x1800u + 4u * bank);
-        rep.add("dma: picked cb%u cbar=%08x cba2r=%08x sctlr=%08x\n", bank, oldCbar, oldCba2r, srd(cbOff));
-        const uint32_t asid = bank & 0xFFu;
-        swr(0x1800u + 4u * bank, 1u);          /* CBA2R: VA64 */
-        swr(0x1000u + 4u * bank, 0x0001F300u); /* CBAR: Stage-1, Stage-2 bypass */
-        swr(cbOff + 0x00u, 0u);
-        swr(cbOff + 0x38u, 0x000000FFu);       /* MAIR0[0] = WB-RWA */
-        swr(cbOff + 0x3Cu, 0u);
-        swr(cbOff + 0x10u, 0x00038001u);       /* TCR2: PASIZE 36-bit, SEP */
-        swr(cbOff + 0x30u, 0x0080351Cu);       /* TCR: T0SZ 28, WB-RWA, IS, 4K, EPD1 */
-        swr(cbOff + 0x20u, (uint32_t)(l1Pa & 0xFFFFFFFFu));
-        swr(cbOff + 0x24u, (uint32_t)(l1Pa >> 32) | asid << 16);
-        swr(cbOff + 0x28u, 0u);
-        swr(cbOff + 0x2Cu, asid << 16);
-        swr(cbOff + 0x34u, 0u);
-        swr(cbOff + 0x58u, 0xFFFFFFFFu);       /* FSR clear */
-        cbTlbSync();
-        swr(cbOff + 0x00u, 0x00001027u);       /* SCTLR: M, TRE, AFE, CFRE */
-        dmaActive = true;                       /* from here dmaDown undoes what was done */
-        rep.add("dma: cb%u enabled fsr=%08x\n", bank, srd(cbOff + 0x58u));
-        nSlots = 0;
-        for (const SmmuStream &st : kCamStreams) {
-            uint32_t slot = 0xFFFFFFFFu, freeSlot = 0xFFFFFFFFu;
-            for (uint32_t i = 0; i < groups; ++i) {
-                const uint32_t smr = srd(0x800u + 4u * i);
-                if (!(smr & 0x80000000u)) { if (freeSlot == 0xFFFFFFFFu) freeSlot = i; continue; }
-                const uint16_t id = (uint16_t)(smr & 0x7FFFu), mk = (uint16_t)((smr >> 16) & 0x7FFFu);
-                if (((id ^ st.sid) & (uint16_t)~(mk | st.mask)) == 0u) { slot = i; break; }
-            }
-            if (slot == 0xFFFFFFFFu) slot = freeSlot;
-            if (slot == 0xFFFFFFFFu) { rep.add("dma: no stream slot for sid %x\n", st.sid); continue; }
-            slots[nSlots++] = Slot{ slot, srd(0x800u + 4u * slot), srd(0xC00u + 4u * slot) };
-            swr(0xC00u + 4u * slot, bank & 0xFFu);
-            swr(0x800u + 4u * slot, 0x80000000u | (uint32_t)st.mask << 16 | st.sid);
-        }
-        tlbSync();
+        rep.add("dma: picked cb%u cbar=%08x cba2r=%08x sctlr=%08x\n", bank, oldCbar, oldCba2r, oldSctlr);
+        rep.add("dma: cb%u enabled fsr=%08x\n", bank, newFsr);
         rep.add("dma: cb%u iova %08x..%08x, %u stream slot(s):", bank, kDmaIova, kDmaIova + kDmaBytes, nSlots);
         for (uint32_t i = 0; i < nSlots; ++i)
-            rep.add(" %u=%08x/%08x", slots[i].idx, srd(0x800u + 4u * slots[i].idx), srd(0xC00u + 4u * slots[i].idx));
+            rep.add(" %u=%08x/%08x", slots[i].idx, rbSmr[i], rbS2cr[i]);
         rep.add("\n");
-        if (nSlots == 0u) { (void)dmaDown(rep); return false; }
         return true;
-    }
-
-    /* Writes as-found words back; a word that does not read back is reported and left as it is. */
-    bool restore(Report &rep, uint32_t off, uint32_t v, const char *what)
-    {
-        swr(off, v);
-        const uint32_t now = srd(off);
-        if (now == v) return true;
-        rep.add("dma: %s %x kept %08x (as found %08x)\n", what, off, now, v);
-        return false;
     }
 
     /* Release, the way Linux leaves an unused bank (SCTLR = 0 only). Measured on this machine (2026-12-14, 5.52d): writing
      * the as-found words back made Gunyah inject an SError; the as-found CBAR of a free bank is 0, i.e. a Stage-2 context,
      * which belongs to the hypervisor. So: each slot's SMR goes back to its as-found word (a free slot becomes invalid and
      * no longer matches); its S2CR only when the slot was someone's valid entry (otherwise it is unreachable and kept);
-     * the bank is disabled; CBAR/CBA2R keep our Stage-1 words (the next dmaUp finds the bank free again). */
+     * global TLB is synced before disabling the bank; CBAR/CBA2R keep our Stage-1 words (the next dmaUp finds the bank free). */
     bool dmaDown(Report &rep)
     {
         if (!dmaActive) return true;
-        rep.add("dma: releasing cb%u, %u slot(s)\n", bank, nSlots);
+        const uint32_t relBank = bank;
+        const uint32_t relCount = nSlots;
+        x1_smmu::SavedSlot relSlots[kCamStreamCount] = {};
+        x1_smmu::SlotReadback rb[kCamStreamCount] = {};
+        uint32_t finalSctlr = 0u, finalCbar = 0u, finalCba2r = 0u;
         bool ok = true;
-        for (uint32_t i = nSlots; i-- > 0;) {
-            const Slot &sl = slots[i];
-            ok = restore(rep, 0x800u + 4u * sl.idx, sl.smr, "smr") && ok;
-            if (sl.smr & 0x80000000u) ok = restore(rep, 0xC00u + 4u * sl.idx, sl.s2cr, "s2cr") && ok;
-            rep.add("dma: slot %u smr=%08x s2cr=%08x (as found %08x/%08x)\n", sl.idx, srd(0x800u + 4u * sl.idx),
-                    srd(0xC00u + 4u * sl.idx), sl.smr, sl.s2cr);
+
+        /* Before the first write: an SError in here must still leave this step in the kernel log. */
+        rep.add("dma: releasing cb%u, %u slot(s)\n", relBank, relCount);
+        {
+            X1SmmuLockGuard smmuLock;
+            SmmuOps sops{ smmu };
+            for (uint32_t i = 0; i < relCount; ++i) relSlots[i] = slots[i];
+            ok = x1_smmu::releaseStreamsAndBank(sops, cbOff, true, relSlots, relCount, rb);
+            finalSctlr = srd(cbOff);
+            finalCbar = srd(x1_smmu::kRegCbarBase + 4u * relBank);
+            finalCba2r = srd(x1_smmu::kRegCba2rBase + 4u * relBank);
+            nSlots = 0u;
+            bank = x1_smmu::kInvalidIdx;
+            cbOff = 0u;
+            dmaActive = false;
         }
-        tlbSync();
+
+        for (uint32_t i = relCount; i-- > 0u;) {
+            const auto &sl = relSlots[i];
+            if (rb[i].smrKept)
+                rep.add("dma: smr %x kept %08x (as found %08x)\n", x1_smmu::kRegSmrBase + 4u * sl.idx, rb[i].smr, sl.oldSmr);
+            if (rb[i].s2crKept)
+                rep.add("dma: s2cr %x kept %08x (as found %08x)\n", x1_smmu::kRegS2crBase + 4u * sl.idx, rb[i].s2cr, sl.oldS2cr);
+            rep.add("dma: slot %u smr=%08x s2cr=%08x (as found %08x/%08x)\n", sl.idx, rb[i].smr, rb[i].s2cr, sl.oldSmr, sl.oldS2cr);
+        }
         rep.add("dma: streams detached, tlb synced\n");
-        swr(cbOff + 0x00u, 0u);
-        cbTlbSync();
-        rep.add("dma: cb%u disabled sctlr=%08x; cbar/cba2r kept %08x/%08x (as found %08x/%08x)\n", bank, srd(cbOff),
-                srd(0x1000u + 4u * bank), srd(0x1800u + 4u * bank), oldCbar, oldCba2r);
-        nSlots = 0;
-        dmaActive = false;
+        rep.add("dma: cb%u disabled sctlr=%08x; cbar/cba2r kept %08x/%08x (as found %08x/%08x)\n", relBank, finalSctlr,
+                finalCbar, finalCba2r, oldCbar, oldCba2r);
         freeBuffers();
         rep.add("dma: window released%s\n", ok ? "" : " (some words kept)");
         return ok;
@@ -488,6 +517,7 @@ void streamThread(void *, wait_result_t)
         }
         if (gStream.parked) {
             if (sh == 0) {
+                gLadder->opts = gOpts & kOptFlipRotate;
                 const int ur = gLadder->streamStart(gStream.mode == 2, now);
                 if (ur != kOk) { gStream.lastError = ur; why = "unpark: power up failed"; break; }
                 gStream.seqBase = gStream.parkSeq;
@@ -571,6 +601,7 @@ int streamControl(int value)
     const uint32_t now = nowMs();
     /* shutter closed at start: do not power anything up; the thread unparks when it opens */
     const bool startParked = shutterClosed() == 1;
+    gLadder->opts = gOpts & kOptFlipRotate;
     int r = startParked ? (int)kOk : gLadder->streamStart(value == 2, now);
     const Report &rp = gLadder->rep;
     if (rp.lineStart < rp.len) liveLine(rp.text + rp.lineStart, (int)(rp.len - rp.lineStart));
@@ -663,7 +694,7 @@ int cameraOptsSysctl SYSCTL_HANDLER_ARGS
     int value = (int)gOpts;
     const int err = sysctl_handle_int(oidp, &value, 0, req);
     if (err || !req->newptr) return err;
-    if (value < 0 || value > 0xFFF) return EINVAL;
+    if (value < 0 || value > 0x1FFF) return EINVAL;
     gOpts = (uint32_t)value;
     return 0;
 }
@@ -744,13 +775,15 @@ int cameraReleaseSysctl SYSCTL_HANDLER_ARGS
 }
 
 /*
- * Shutter probe (read-only): input level of every TLMM pin Linux does not reserve (34-35, 44-47, 65 are secure-owned;
- * reading them can fault), as a hex bitmap gpio0 = bit 0 of the last digit, plus CFG/IO of gpio99 (DSDT CAMP: pull-up
- * shared input, the shutter candidate) and gpio110 (privacy LED). Toggle the shutter and diff two reads.
+ * Shutter probe (read-only): input level of every TLMM pin Linux does not reserve (34-35, 44-47, 65, 238 are
+ * secure-owned / UFS reset; reading them can fault), as a hex bitmap gpio0 = bit 0 of the last digit, plus CFG/IO
+ * of gpio99 (DSDT CAMP: pull-up shared input, the shutter candidate) and gpio110 (privacy LED). Toggle the shutter
+ * and diff two reads.
  */
-/* Shutter state from gpio99 (needs the TLMM window): 1 closed, 0 open, -1 unknown. */
+/* Shutter state from gpio99 (needs the TLMM window): 1 closed, 0 open, -1 unknown or unsupported. */
 int shutterClosed()
 {
+    if (!kHasGpioShutter) return -1;
     if (!gOps.mapped(Blk::Tlmm)) return -1;
     return (gOps.rd(Blk::Tlmm, tlmmPin(kGpioShutter) + kTlmmIo) & kTlmmIoIn) ? 0 : 1;
 }
@@ -779,7 +812,7 @@ int cameraShutterSysctl SYSCTL_HANDLER_ARGS
     return sysctl_handle_int(oidp, &value, 0, req);
 }
 
-bool tlmmReserved(uint32_t g) { return (g >= 34u && g <= 35u) || (g >= 44u && g <= 47u) || g == 65u; }
+bool tlmmReserved(uint32_t g) { return (g >= 34u && g <= 35u) || (g >= 44u && g <= 47u) || g == 65u || g == 238u; }
 
 int cameraPinsSysctl SYSCTL_HANDLER_ARGS
 {
@@ -898,7 +931,7 @@ SYSCTL_OID_MANUAL(_debug, OID_AUTO, x1_camera_status,
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, x1_camera_opts,
                   CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED,
                   nullptr, 0, cameraOptsSysctl, "I",
-                  "X1 camera level 3 options (1 real image, 2 wrapper path, 4 no write master, bits 4-5 pattern)");
+                  "X1 camera level 3/4 options (1 real image, 2 wrapper path, 4 no write master, bits 4-5 pattern, 0x1000 flip rotate)");
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, x1_camera_stream,
                   CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED,
                   nullptr, 0, cameraStreamSysctl, "I",

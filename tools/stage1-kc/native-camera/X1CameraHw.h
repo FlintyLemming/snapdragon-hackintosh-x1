@@ -1,11 +1,13 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /*
- * X1CameraHw.h: hardware facts for the Yoga Slim 7x (83ED) front camera on X1E80100.
+ * X1CameraHw.h: hardware facts for the front OV02C10 camera on Snapdragon X
+ * (Lenovo Yoga Slim 7x 83ED / X1E80100, and ASUS Vivobook 14 X1407QA / X1-26-100 Purwa
+ * under X1_BOARD_ASUS_X1407QA).
  *
  * Every number here is a hardware fact read from a specification, never code:
  *   [DT]     Linux v7.3.8 arch/arm64/boot/dts/qcom/x1e80100-lenovo-yoga-slim7x.dts and hamoa.dtsi
- *            (also checked against this machine's live device tree, docs/hardware/snapshot/devicetree-nodes.txt)
- *   [CAMCC]  Linux v7.3.8 drivers/clk/qcom/camcc-x1e80100.c (register offsets only)
+ *            (also checked against live device tree / X1407QA DSDT, IORT, and AeoB resource tables)
+ *   [CAMCC]  Linux v7.3.8 drivers/clk/qcom/camcc-x1e80100.c and camcc-x1p42100.c (register offsets only)
  *   [GCC]    Linux v7.3.8 drivers/clk/qcom/gcc-x1e80100.c (register offsets only)
  *   [TLMM]   Linux v7.3.8 drivers/pinctrl/qcom/pinctrl-x1e80100.c (pin functions, register layout)
  *   [CCI]    Linux v7.3.8 drivers/i2c/busses/i2c-qcom-cci.c (register map, command words, timing tables)
@@ -23,6 +25,21 @@
 #include <stdint.h>
 
 namespace x1_cam {
+
+/* ---------------- board capabilities ---------------- */
+#ifdef X1_BOARD_ASUS_X1407QA
+/* ASUS Vivobook 14 X1407QA (Purwa X1P42100 / X1-26-100):
+ *   - cam_cc_pll8 @ 0x8000 is removed on Purwa [CAMCC camcc-x1p42100.c].
+ *   - Privacy shutter is a mechanical bezel slider (ImageAnalysis on Windows, not TLMM GPIO 99).
+ *   - Front luxvision_ov02c10 module is mounted 180 deg rotated relative to 83ED (0x3820 = 0xb0). */
+static constexpr bool kHasCamPll8     = false;
+static constexpr bool kHasGpioShutter = false;
+static constexpr bool kBoardRotate180 = true;
+#else
+static constexpr bool kHasCamPll8     = true;
+static constexpr bool kHasGpioShutter = true;
+static constexpr bool kBoardRotate180 = false;
+#endif
 
 /* ---------------- physical windows ---------------- */
 static constexpr uint64_t kGccCamPagePhys = 0x00126000ULL; /* [GCC] GCC base 0x100000 + 0x26000 (camera block) */
@@ -175,19 +192,34 @@ static constexpr uint32_t kOvResetAssertUs  = 2000u; /* "at least 2 ms" before r
 static constexpr uint32_t kOvResetReleaseUs = 5000u; /* after release, before the first I2C access */
 
 /* ---------------- RPMh resources (cmd-db names) [DT] ---------------- */
-/* The sensor's three rails, in Linux's bulk order (dovdd, avdd, dvdd), and the CSIPHY's two for level 3. All five are used
- * by nothing else in the DT, so this driver may switch them off again. mx/mmcx are shared with display and video and are never
- * unvoted (the APPS DRV overwrites, it does not aggregate; X1Vpu33Engine.h follows the same rule). */
+/* Camera-exclusive sensor and CSIPHY rails that this driver may switch off again.
+ * Shared rails (mmcx/mxc, and on Purwa/Vivobook the CSIPHY J-rails ldoj2/ldoj3 shared with USB-C/PCIe/eDP PHYs)
+ * are never unvoted: the APPS DRV overwrites, it does not aggregate (X1Vpu33Engine.h follows the same rule). */
 struct RailSpec { const char *cmdDb; uint32_t mv; const char *dtName; };
+#ifdef X1_BOARD_ASUS_X1407QA
+/* X1407QA CAMF_RES_QRD votes only LDO7_B (2.8V AVDD) and LDO3_M (1.8V DOVDD); LDO1_M is omitted.
+ * Never touch or unvote shared ldoj2/ldoj3. */
+static constexpr RailSpec kSensorRails[2] = {
+    { "ldob7", 2800u, "vreg_l7b_2p8 avdd" },
+    { "ldom3", 1800u, "vreg_l3m_1p8 dovdd" },
+};
+#else
+/* Lenovo 83ED: three sensor rails in Linux's bulk order (dovdd, avdd, dvdd). */
 static constexpr RailSpec kSensorRails[3] = {
     { "ldom3", 1800u, "vreg_l3m_1p8 dovdd" },
     { "ldob7", 2800u, "vreg_l7b_2p8 avdd" },
     { "ldom1", 1200u, "vreg_l1m_1p2 dvdd" },
 };
+#endif
 static constexpr RailSpec kCsiphyRails[2] = {
     { "ldoc2",  880u, "vreg_l2c_0p8 vdd-csiphy-0p8" },
     { "ldoc1", 1200u, "vreg_l1c_1p2 vdd-csiphy-1p2" },
 };
+static constexpr uint32_t kSensorRailCount = (uint32_t)(sizeof(kSensorRails) / sizeof(kSensorRails[0]));
+static constexpr uint32_t kCsiphyRailCount = (uint32_t)(sizeof(kCsiphyRails) / sizeof(kCsiphyRails[0]));
+static constexpr uint32_t kTotalRailCount  = kSensorRailCount + kCsiphyRailCount;
+static constexpr uint32_t kSensorRailMask  = (1u << kSensorRailCount) - 1u;
+static constexpr uint32_t kAllRailMask     = (1u << kTotalRailCount) - 1u;
 static constexpr uint32_t kVrmVoltage = 0x0u; /* rpmh-regulator VRM register offsets, as X1AudioEngine.h uses them */
 static constexpr uint32_t kVrmEnable  = 0x4u;
 static constexpr uint32_t kVrmMode    = 0x8u;
@@ -354,7 +386,14 @@ static constexpr uint8_t  kDmaFill     = 0xA5u;
 
 /* ---- apps SMMU streams of the camss node [DT, live: iommus] ---- */
 struct SmmuStream { uint16_t sid; uint16_t mask; };
+#ifdef X1_BOARD_ASUS_X1407QA
+/* Purwa (qcom,x1p42100-camss.yaml & live X1407QA IORT): 0x0800 mask 0x0060 covers IFE/IFE_LITE rd (0x800) & wr (0x820);
+ * omit unused CDM stream 0x18A0. */
+static constexpr SmmuStream kCamStreams[1] = { { 0x0800u, 0x0060u } };
+#else
 static constexpr SmmuStream kCamStreams[2] = { { 0x0800u, 0x0060u }, { 0x18A0u, 0x0000u } };
+#endif
+static constexpr uint32_t kCamStreamCount = (uint32_t)(sizeof(kCamStreams) / sizeof(kCamStreams[0]));
 
 /* ---- OV02C10 stream controls [OV] ---- */
 static constexpr uint16_t kOvRegStream   = 0x0100u;
@@ -363,9 +402,9 @@ static constexpr uint16_t kOvRegVts      = 0x380Eu;     /* 16-bit */
 static constexpr uint16_t kOvRegExposure = 0x3501u;     /* 16-bit */
 static constexpr uint16_t kOvRegAGain    = 0x3508u;     /* 16-bit, gain << 4 */
 static constexpr uint16_t kOvRegDGain    = 0x350Au;     /* 24-bit, gain << 6 */
-static constexpr uint16_t kOvRegXWin     = 0x3810u;     /* 16-bit: 1 without hflip */
-static constexpr uint16_t kOvRegYWin     = 0x3812u;     /* 16-bit: 1 without vflip */
-static constexpr uint16_t kOvRegRotate   = 0x3820u;     /* bit3 set without hflip, bit4 clear without vflip */
+static constexpr uint16_t kOvRegXWin     = 0x3810u;     /* 16-bit: 1 without hflip, 2 with hflip */
+static constexpr uint16_t kOvRegYWin     = 0x3812u;     /* 16-bit: 1 without vflip, 2 with vflip */
+static constexpr uint16_t kOvRegRotate   = 0x3820u;     /* bit3 inverted HFLIP (1=off, 0=on), bit4 VFLIP (0=off, 1=on) */
 static constexpr uint32_t kOvVtsDefault  = 1164u * 2u;  /* vts_min * lanes */
 static constexpr uint32_t kOvExposureMargin = 8u;    /* [OV] OV02C10_EXPOSURE_MAX_MARGIN */
 static constexpr uint32_t kOvExposureDefault = kOvVtsDefault - kOvExposureMargin;

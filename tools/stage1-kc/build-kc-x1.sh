@@ -247,8 +247,13 @@ if [[ -n "${X1_CAMERA_LINUX:-}" ]]; then
   mkdir -p "$CAMERA_OUT"
   sensor="$X1_CAMERA_LINUX/drivers/media/i2c/ov02c10.c"
   phy="$X1_CAMERA_LINUX/drivers/media/platform/qcom/camss/camss-csiphy-3ph-1-0.c"
-  echo "dad178adde33b0c5f5e179830187e2a42bddb7fa40686ce1a7b906caf14346d3  $sensor" | sha256sum -c -
-  echo "7b1fc8f45d02bd861455ab90ca509e3a688e1714290121e6f7319c8a10091d71  $phy" | sha256sum -c -
+  if command -v sha256sum >/dev/null 2>&1; then
+    CAM_SHA_CHECK=(sha256sum -c -)
+  else
+    CAM_SHA_CHECK=(shasum -a 256 -c -)
+  fi
+  echo "dad178adde33b0c5f5e179830187e2a42bddb7fa40686ce1a7b906caf14346d3  $sensor" | "${CAM_SHA_CHECK[@]}"
+  echo "7b1fc8f45d02bd861455ab90ca509e3a688e1714290121e6f7319c8a10091d71  $phy" | "${CAM_SHA_CHECK[@]}"
   python3 "$CAMERA_DIR/gen-ov02c10-regs.py" "$sensor" "$CAMERA_OUT/X1CameraOv02c10Regs.h"
   python3 "$CAMERA_DIR/gen-csiphy-x1-lanes.py" "$phy" "$CAMERA_OUT/X1CameraCsiphyLanes.h"
 fi
