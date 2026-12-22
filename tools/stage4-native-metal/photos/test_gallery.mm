@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+#include <initializer_list>
 #include "Gallery.hpp"
 #include <cassert>
 #include <cstdio>
@@ -24,15 +25,38 @@ int main() {
     @autoreleasepool {
         using photos_policy::Mode;
         const char *path = "/System/Applications/Photos.app/Contents/MacOS/Photos";
-        assert(photos_policy::select("Photos", path, "com.apple.Photos", "26C60") == Mode::Photos);
-        assert(photos_policy::select("Photos", path, "com.apple.Photos", "other") == Mode::Original);
-        assert(photos_policy::select("Photos", path, "other", "26C60") == Mode::Original);
-        assert(photos_policy::select("Photos", "other", "com.apple.Photos", "26C60") == Mode::Original);
+        assert(photos_policy::select("Photos", path, "com.apple.Photos", "26C60", photos_policy::adrenoX185) == Mode::Photos);
+        assert(photos_policy::select("Photos", path, "com.apple.Photos", "other", photos_policy::adrenoX185) == Mode::Original);
+        assert(photos_policy::select("Photos", path, "other", "26C60", photos_policy::adrenoX185) == Mode::Original);
+        assert(photos_policy::select("Photos", "other", "com.apple.Photos", "26C60", photos_policy::adrenoX185) == Mode::Original);
         assert(photos_policy::mode() == Mode::Original);
+        {
+            using namespace photos_policy;
+            auto photos = [&](const char *b, uint32_t chip) { return select("Photos", path, "com.apple.Photos", b, chip); };
+            assert(photos("26C62", adrenoX145) == Mode::Photos);
+            assert(photos("26C60", adrenoX145) == Mode::Original && photos("26C62", adrenoX185) == Mode::Original);
+            assert(photos("26C61", adrenoX145) == Mode::Original);
+            for (uint32_t chip : {0u, 0x43050a01u, 0x43051401u})
+                assert(photos("26C60", chip) == Mode::Original && photos("26C62", chip) == Mode::Original);
+            for (const char *ws : {"/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer",
+                                   "/System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer"}) {
+                assert(select("WindowServer", ws, nullptr, "26C60", adrenoX185, false) == Mode::Consumer);
+                assert(select("WindowServer", ws, nullptr, "26C62", adrenoX145, false) == Mode::Original);
+                assert(select("WindowServer", ws, nullptr, "26C62", adrenoX145, true) == Mode::Consumer);
+            }
+            // The first real chip wins, and only that supported chip is allowed afterwards.
+            assert(!chipAllowed(adrenoX145) && !chipAllowed(0));
+            bindChip(0); assert(boundChip().load() == 0);
+            bindChip(adrenoX145); bindChip(adrenoX185);
+            assert(chipAllowed(adrenoX145) && !chipAllowed(adrenoX185) && !chipAllowed(0x43050a01u));
+            Capability limited; unsigned calls = 0;
+            for (int i = 0; i < 6; ++i) assert(!limited.query([&] { ++calls; return false; }, 3u));
+            assert(calls == 3);
+        }
         assert(photos_policy::select("Safari", "/Applications/Safari.app/Contents/MacOS/Safari",
-                                     "com.apple.Safari", "26C60") == Mode::Original);
+                                     "com.apple.Safari", "26C60", photos_policy::adrenoX185) == Mode::Original);
         assert(photos_policy::select("Preview", "/System/Applications/Preview.app/Contents/MacOS/Preview",
-                                     "com.apple.Preview", "26C60") == Mode::Original);
+                                     "com.apple.Preview", "26C60", photos_policy::adrenoX185) == Mode::Original);
         assert(!edr::chosen(@NO, @YES) && edr::chosen(nil, @YES));
 
         auto surface = IOSurfaceCreate((__bridge CFDictionaryRef)@{

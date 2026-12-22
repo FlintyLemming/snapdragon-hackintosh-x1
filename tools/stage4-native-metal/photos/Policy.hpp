@@ -11,51 +11,73 @@
 #include "Receipt.hpp"
 
 namespace photos_policy {
+#ifndef X1_PHOTOS_XR_X145_WS
+#define X1_PHOTOS_XR_X145_WS 0
+#endif
 constexpr uint32_t adrenoX185 = 0x43050c01u;
+constexpr uint32_t adrenoX145 = 0x43030c00u;
+
+static inline bool supportedPair(uint32_t chip, const char *build) {
+    return build && ((chip == adrenoX185 && !strcmp(build, "26C60")) ||
+                     (chip == adrenoX145 && !strcmp(build, "26C62")));
+}
+static inline std::atomic<uint32_t> &boundChip() {
+    static std::atomic<uint32_t> chip{0};
+    return chip;
+}
+// Called before the device class is registered. The first real chip wins.
+static inline void bindChip(uint32_t chip) {
+    uint32_t none = 0;
+    if (chip) boundChip().compare_exchange_strong(none, chip, std::memory_order_acq_rel);
+}
+static inline bool chipAllowed(uint32_t chip) {
+    return (chip == adrenoX185 || chip == adrenoX145) &&
+           chip == boundChip().load(std::memory_order_acquire);
+}
 enum class Mode { Original, Consumer, Photos };
 
 // Cache successful validation per device. Concurrent first callers use
 // independent scratch textures. A recursive query must not start another probe.
 class Capability {
     std::atomic<bool> verified{false};
+    std::atomic<unsigned> failures{0};
     static bool &probing() {
         static thread_local bool active = false;
         return active;
     }
 
   public:
-    template <class Probe> bool query(Probe probe) {
-        if (verified.load(std::memory_order_acquire))
-            return true;
-        if (probing())
+    template <class Probe> bool query(Probe probe, unsigned maxFailures = 0) {
+        if (verified.load(std::memory_order_acquire)) return true;
+        if (probing() || (maxFailures && failures.load(std::memory_order_acquire) >= maxFailures))
             return false;
-        struct Guard {
-            Guard() { probing() = true; }
-            ~Guard() { probing() = false; }
-        } guard;
-        if (probe())
-            verified.store(true, std::memory_order_release);
+        struct Guard { Guard() { probing() = true; } ~Guard() { probing() = false; } } guard;
+        if (probe()) verified.store(true, std::memory_order_release);
+        else failures.fetch_add(1u, std::memory_order_acq_rel);
         return verified.load(std::memory_order_acquire);
     }
 };
 
-// Permit a single known system build. No per-machine identity, global
+// Permit only measured chip and system build pairs. No per-machine identity, global
 // preferences, filesystem markers or process environment overrides.
-static inline Mode select(const char *process, const char *path, const char *bundle, const char *build) {
-    if (!process || !path || !build || strcmp(build, "26C60"))
-        return Mode::Original;
+static inline Mode select(const char *process, const char *path, const char *bundle,
+                          const char *build, uint32_t chip,
+                          bool x145Consumer = X1_PHOTOS_XR_X145_WS != 0) {
+    if (!process || !path || !supportedPair(chip, build)) return Mode::Original;
     if (!strcmp(process, "Photos") && bundle && !strcmp(bundle, "com.apple.Photos") &&
         !strcmp(path, "/System/Applications/Photos.app/Contents/MacOS/Photos"))
         return Mode::Photos;
-    if (!strcmp(process, "WindowServer") &&
-        (!strcmp(path,
-                 "/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer") ||
+    if (!strcmp(process, "WindowServer") && (chip != adrenoX145 || x145Consumer) &&
+        (!strcmp(path, "/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer") ||
          !strcmp(path, "/System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer")))
         return Mode::Consumer;
     return Mode::Original;
 }
 static inline Mode mode() {
-    static const Mode m = [] {
+    // Do not cache a decision made before a device has supplied its chip ID.
+    const uint32_t chip = boundChip().load(std::memory_order_acquire);
+    if (!chip) return Mode::Original;
+    static const Mode m = [chip] {
         const char *name = getprogname();
         if (!name || (strcmp(name, "Photos") && strcmp(name, "WindowServer")))
             return Mode::Original;
@@ -66,7 +88,7 @@ static inline Mode mode() {
             return Mode::Original;
         return select(name, path,
                       !strcmp(name, "Photos") ? NSBundle.mainBundle.bundleIdentifier.UTF8String : nullptr,
-                      build);
+                      build, chip);
     }();
     return m;
 }

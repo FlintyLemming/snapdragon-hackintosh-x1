@@ -1,0 +1,369 @@
+diff --git a/cpp/pm4-a740/include/pm4_a740/astc_a740.h b/cpp/pm4-a740/include/pm4_a740/astc_a740.h
+new file mode 100644
+index 0000000..efe673e
+--- /dev/null
++++ b/cpp/pm4-a740/include/pm4_a740/astc_a740.h
+@@ -0,0 +1,32 @@
++// SPDX-License-Identifier: MIT
++#pragma once
++
++#include <cstdint>
++
++// ASTC LDR and sRGB 2D block formats. The schema code is the MTLPixelFormat value: sRGB 186-190 and
++// 192-200, LDR 204-208 and 210-218, both in the order of FMT6_ASTC_4x4..12x12 (Mesa fd6_format_table.c).
++// Every block is 16 bytes. HDR formats (222-236) are not mapped.
++struct NmA740AstcFormat {
++    uint32_t block_width;
++    uint32_t block_height;
++    uint32_t hw_index; // offset from FMT6_ASTC_4x4
++    bool srgb;
++};
++
++inline bool nm_a740_astc_format(uint16_t fmt, NmA740AstcFormat &out) {
++    static constexpr uint8_t kBlocks[14][2] = {
++        {4, 4}, {5, 4}, {5, 5}, {6, 5}, {6, 6}, {8, 5}, {8, 6},
++        {8, 8}, {10, 5}, {10, 6}, {10, 8}, {10, 10}, {12, 10}, {12, 12}};
++    const bool srgb = fmt >= 186u && fmt <= 200u;
++    if (!srgb && !(fmt >= 204u && fmt <= 218u)) return false;
++    const uint32_t rel = fmt - (srgb ? 186u : 204u);
++    if (rel == 5u) return false; // 191 and 209 are unassigned
++    const uint32_t i = rel < 5u ? rel : rel - 1u;
++    out = {kBlocks[i][0], kBlocks[i][1], i, srgb};
++    return true;
++}
++
++inline bool nm_a740_is_astc(uint16_t fmt) {
++    NmA740AstcFormat f{};
++    return nm_a740_astc_format(fmt, f);
++}
+diff --git a/cpp/pm4-a740/src/descriptors_a740.cpp b/cpp/pm4-a740/src/descriptors_a740.cpp
+index 865e72e..49f1a32 100644
+--- a/cpp/pm4-a740/src/descriptors_a740.cpp
++++ b/cpp/pm4-a740/src/descriptors_a740.cpp
+@@ -4,6 +4,7 @@
+ // and Mesa 85fda3b36405 `fd6_view.cc` + `tu_sampler.cc`.
+ 
+ #include "pm4_a740/fail_site.hpp"
++#include "pm4_a740/astc_a740.h"
+ #include "pm4_a740/descriptors_a740.h"
+ #include "pm4_a740/mesa_a740_regs.hpp"
+ #include "pm4_a740/ubwc_a740.h"
+@@ -31,12 +32,16 @@ bool is_bc_compressed_format(uint16_t fmt) {
+         case NM_FMT_BC7_RGBA_UNORM_SRGB:
+             return true;
+         default:
+-            return false;
++            return nm_a740_is_astc(fmt);
+     }
+ }
+ 
+ void tex_format_block_dim(uint16_t fmt, uint32_t &bw_out, uint32_t &bh_out) {
+-    if (is_bc_compressed_format(fmt)) {
++    NmA740AstcFormat astc{};
++    if (nm_a740_astc_format(fmt, astc)) {
++        bw_out = astc.block_width;
++        bh_out = astc.block_height;
++    } else if (is_bc_compressed_format(fmt)) {
+         bw_out = 4u;
+         bh_out = 4u;
+     } else {
+@@ -50,6 +55,12 @@ bool map_tex_format(uint16_t fmt, uint16_t layout, enum a6xx_format &hw_fmt,
+     swap = WZYX;
+     srgb = false;
+     is_ycbcr_2plane = false;
++    NmA740AstcFormat astc{};
++    if (nm_a740_astc_format(fmt, astc)) {
++        hw_fmt = static_cast<enum a6xx_format>(FMT6_ASTC_4x4 + astc.hw_index);
++        srgb = astc.srgb;
++        return true;
++    }
+     switch (fmt) {
+         case NM_FMT_A8_UNORM:
+             hw_fmt = FMT6_A8_UNORM;
+@@ -402,29 +413,7 @@ uint32_t tex_format_cpp(uint16_t fmt) {
+         case NM_FMT_BC6H_RGB_UFLOAT:
+         case NM_FMT_BC7_RGBA_UNORM:
+         case NM_FMT_BC7_RGBA_UNORM_SRGB:   return 16u;
+-        default:                           return 0u;
+-    }
+-}
+-
+-bool is_bc_tex_format(uint16_t fmt) {
+-    switch (fmt) {
+-        case NM_FMT_BC1_RGBA:
+-        case NM_FMT_BC1_RGBA_SRGB:
+-        case NM_FMT_BC2_RGBA:
+-        case NM_FMT_BC2_RGBA_SRGB:
+-        case NM_FMT_BC3_RGBA:
+-        case NM_FMT_BC3_RGBA_SRGB:
+-        case NM_FMT_BC4_R_UNORM:
+-        case NM_FMT_BC4_R_SNORM:
+-        case NM_FMT_BC5_RG_UNORM:
+-        case NM_FMT_BC5_RG_SNORM:
+-        case NM_FMT_BC6H_RGB_FLOAT:
+-        case NM_FMT_BC6H_RGB_UFLOAT:
+-        case NM_FMT_BC7_RGBA_UNORM:
+-        case NM_FMT_BC7_RGBA_UNORM_SRGB:
+-            return true;
+-        default:
+-            return false;
++        default:                           return nm_a740_is_astc(fmt) ? 16u : 0u;
+     }
+ }
+ 
+@@ -546,9 +535,8 @@ NmEmitStatus nm_a740_compute_linear_mip_layout_ex(uint32_t width0, uint32_t heig
+         array_layers == 0 || array_layers > 2048u) {
+         return NM_EMIT_ERR_INVALID_ARGUMENT;
+     }
+-    const bool is_bc = is_bc_tex_format(pixel_format);
+-    const uint32_t bw = is_bc ? 4u : 1u;
+-    const uint32_t bh = is_bc ? 4u : 1u;
++    uint32_t bw = 1u, bh = 1u;
++    tex_format_block_dim(pixel_format, bw, bh);
+     const uint32_t cpp = tex_format_block_bytes(pixel_format);
+     if (cpp == 0) {
+         return NM_EMIT_FAIL(NM_EMIT_ERR_UNSUPPORTED_FEATURE);
+@@ -986,9 +974,6 @@ NmEmitStatus nm_a740_pack_texture_descriptor_ex(const NmA740TextureDescParams *p
+     if (params->tex_type == NM_A740_TEX_3D) {
+         // Mesa fd6_view.cc:341-344 + fd6_layout.c:291-324: Adreno A6xx/A7xx TPL1 requires
+         // TEX_MEMOBJ_3_MIN_LAYERSZ to match the last mip level's 4 KiB-aligned 3D slice stride.
+-        const bool is_bc = is_bc_tex_format(params->pixel_format);
+-        const uint32_t bw = is_bc ? 4u : 1u;
+-        const uint32_t bh = is_bc ? 4u : 1u;
+         const uint32_t cpp = tex_format_block_bytes(params->pixel_format);
+         uint64_t slice0 = array_pitch;
+         uint64_t min_3d_layer_size = 0;
+diff --git a/cpp/pm4-a740/src/emitter.cpp b/cpp/pm4-a740/src/emitter.cpp
+index 6eb0b5a..27a9b59 100644
+--- a/cpp/pm4-a740/src/emitter.cpp
++++ b/cpp/pm4-a740/src/emitter.cpp
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: MIT
+ #include "pm4_a740/fail_site.hpp"
++#include "pm4_a740/astc_a740.h"
+ #include "pm4_a740/descriptors_a740.h"
+ #include "pm4_a740/ib_writer.hpp"
+ #include "pm4_a740/pm4_a740_cabi.h"
+@@ -242,6 +243,12 @@ bool pack_fb_fetch_descriptors(const NmRenderPassBeginPayload &rp,
+ // block-compressed BC1-BC7 textures reinterpret each block as an uncompressed integer texel
+ // of matching byte width (8B -> RG32_UINT, 16B -> RGBA32_UINT) in block coordinates.
+ uint16_t compressed_raw_copy_format(uint16_t fmt, uint32_t &bw_out, uint32_t &bh_out) {
++    NmA740AstcFormat astc{};
++    if (nm_a740_astc_format(fmt, astc)) {
++        bw_out = astc.block_width;
++        bh_out = astc.block_height;
++        return NM_FMT_RGBA32_UINT;
++    }
+     switch (fmt) {
+         case NM_FMT_BC1_RGBA:
+         case NM_FMT_BC1_RGBA_SRGB:
+diff --git a/cpp/pm4-a740/src/ubwc_a740.cpp b/cpp/pm4-a740/src/ubwc_a740.cpp
+index dd35eef..2b7958d 100644
+--- a/cpp/pm4-a740/src/ubwc_a740.cpp
++++ b/cpp/pm4-a740/src/ubwc_a740.cpp
+@@ -4,6 +4,7 @@
+ // and golden A740 captures (`01_desktop_idle__pid169__sub1.txt:804,995`).
+ 
+ #include "pm4_a740/fail_site.hpp"
++#include "pm4_a740/astc_a740.h"
+ #include "pm4_a740/ubwc_a740.h"
+ #include "pm4_a740/mesa_a740_regs.hpp"
+ 
+@@ -67,7 +68,7 @@ bool is_bc_compressed_format(uint16_t fmt) {
+         case NM_FMT_BC7_RGBA_UNORM_SRGB:
+             return true;
+         default:
+-            return false;
++            return nm_a740_is_astc(fmt);
+     }
+ }
+ 
+@@ -142,7 +143,7 @@ uint32_t base_cpp_tiled63(uint16_t fmt) {
+         case NM_FMT_BC6H_RGB_UFLOAT:
+         case NM_FMT_BC7_RGBA_UNORM:
+         case NM_FMT_BC7_RGBA_UNORM_SRGB:    return 16u;
+-        default:                            return 0u;
++        default:                            return nm_a740_is_astc(fmt) ? 16u : 0u;
+     }
+ }
+ 
+@@ -442,8 +443,10 @@ NmEmitStatus nm_a740_compute_tiled63_layout(uint32_t width,
+         pitchalign_rel = 2u;
+     }
+     const uint32_t pitch_align_bytes = 1u << (pitchalign_rel + 6u);
+-    const uint32_t nblocksx = is_bc ? ceil_div_u32(width, 4u) : width;
+-    const uint32_t nblocksy = is_bc ? ceil_div_u32(height, 4u) : height;
++    NmA740AstcFormat astc{};
++    const bool is_astc = nm_a740_astc_format(pixel_format, astc);
++    const uint32_t nblocksx = is_bc ? ceil_div_u32(width, is_astc ? astc.block_width : 4u) : width;
++    const uint32_t nblocksy = is_bc ? ceil_div_u32(height, is_astc ? astc.block_height : 4u) : height;
+     const uint64_t raw_row = static_cast<uint64_t>(nblocksx) * static_cast<uint64_t>(cpp);
+     const uint64_t pitch_64 = align_up_u64(raw_row, pitch_align_bytes);
+     if (pitch_64 > 0x3FFFC0ULL) {
+diff --git a/cpp/pm4-a740/tests/pm4_a740_test.cpp b/cpp/pm4-a740/tests/pm4_a740_test.cpp
+index 080b778..0b1d9fc 100644
+--- a/cpp/pm4-a740/tests/pm4_a740_test.cpp
++++ b/cpp/pm4-a740/tests/pm4_a740_test.cpp
+@@ -11335,6 +11335,46 @@ void test_ib1_close_clean_stencil_guard_and_unaligned_cs() {
+         assert(nm_pm4_a740_emit_batch(b_bad2.data(), b_bad2.size(), as_gen, &cfg, &bad_res2) == NM_EMIT_ERR_INVALID_ARGUMENT);
+     }
+ }
++void test_astc_descriptors_and_layout() {
++    const uint32_t kDims[14][2] = {{4, 4}, {5, 4}, {5, 5}, {6, 5}, {6, 6}, {8, 5}, {8, 6},
++                                   {8, 8}, {10, 5}, {10, 6}, {10, 8}, {10, 10}, {12, 10}, {12, 12}};
++    const uint32_t kHw[14] = {FMT6_ASTC_4x4, FMT6_ASTC_5x4, FMT6_ASTC_5x5, FMT6_ASTC_6x5, FMT6_ASTC_6x6,
++                              FMT6_ASTC_8x5, FMT6_ASTC_8x6, FMT6_ASTC_8x8, FMT6_ASTC_10x5, FMT6_ASTC_10x6,
++                              FMT6_ASTC_10x8, FMT6_ASTC_10x10, FMT6_ASTC_12x10, FMT6_ASTC_12x12};
++    for (uint32_t s = 0; s < 2u; ++s) for (uint32_t i = 0; i < 14u; ++i) {
++        const uint16_t fmt = static_cast<uint16_t>((s ? 186u : 204u) + i + (i >= 5u ? 1u : 0u));
++        NmA740LinearMipLayout ml{};
++        assert(nm_a740_compute_linear_mip_layout(512u, 512u, fmt, 4u, 1u, &ml) == NM_EMIT_OK);
++        const uint32_t pitch = (((512u + kDims[i][0] - 1u) / kDims[i][0]) * 16u + 63u) & ~63u;
++        assert(ml.cpp == 16u && ml.level_pitch[0] == pitch);
++        assert(ml.level_size[0] == pitch * ((512u + kDims[i][1] - 1u) / kDims[i][1]));
++        NmA740TextureDescParams td{};
++        td.gpu_va = 0x00000001A0000000ULL;
++        td.width = 512u; td.height = 512u; td.depth_or_layers = 1u;
++        td.stride_bytes = pitch; td.mip_levels = 4u; td.sample_count = 1u;
++        td.pixel_format = fmt; td.layout = NM_LAYOUT_LINEAR; td.tex_type = NM_A740_TEX_2D;
++        uint32_t dw[16]{};
++        assert(nm_a740_pack_texture_descriptor(&td, dw) == NM_EMIT_OK);
++        assert(((dw[0] & A6XX_TEX_MEMOBJ_0_FMT__MASK) >> A6XX_TEX_MEMOBJ_0_FMT__SHIFT) == kHw[i]);
++        assert(((dw[0] & A6XX_TEX_MEMOBJ_0_SRGB) != 0u) == (s != 0u));
++        assert(((dw[0] & A6XX_TEX_MEMOBJ_0_SWIZ_W__MASK) >> A6XX_TEX_MEMOBJ_0_SWIZ_W__SHIFT) == A6XX_TEX_W);
++        assert(((dw[1] & A6XX_TEX_MEMOBJ_1_WIDTH__MASK) >> A6XX_TEX_MEMOBJ_1_WIDTH__SHIFT) == 512u);
++        td.sample_count = 4u;
++        assert(nm_a740_pack_texture_descriptor(&td, dw) == NM_EMIT_ERR_UNSUPPORTED_FEATURE);
++        td.sample_count = 1u; td.stride_bytes = 64u;
++        assert(nm_a740_pack_texture_descriptor(&td, dw) == NM_EMIT_ERR_INVALID_ALIGNMENT);
++        NmA740Ubwc4Layout ub{};
++        assert(nm_a740_compute_ubwc4_layout(512u, 512u, fmt, 1u, 1u, 1u, &ub) == NM_EMIT_ERR_UNSUPPORTED_FEATURE);
++        NmA740Tiled63Layout t63{};
++        assert(nm_a740_compute_tiled63_layout(512u, 512u, fmt, 1u, 1u, &t63) == NM_EMIT_OK);
++        assert(t63.cpp == 16u && t63.pixel_pitch >= pitch);
++    }
++    NmA740LinearMipLayout ml{};
++    for (const uint16_t bad : {uint16_t{191}, uint16_t{209}, uint16_t{222}, uint16_t{230}})
++        assert(nm_a740_compute_linear_mip_layout(16u, 16u, bad, 1u, 1u, &ml) == NM_EMIT_ERR_UNSUPPORTED_FEATURE);
++    std::printf("PASS: ASTC descriptors and layout\n");
++}
++
+ void test_bc1_to_bc7_descriptors_layout_and_blits() {
+     struct BcExpect {
+         uint16_t fmt;
+@@ -13712,6 +13752,7 @@ int main(int argc, char **argv) {
+     test_bo_ref_index_dedup_and_segment_reset();
+     test_packet_capacity_is_checked_per_packet();
+     test_ib1_close_clean_stencil_guard_and_unaligned_cs();
++    test_astc_descriptors_and_layout();
+     test_bc1_to_bc7_descriptors_layout_and_blits();
+     test_fs_prefetch_reemitted_after_pipeline_bind();
+     test_r1c_a2d_blit_regs_and_gmem_memoryless_ds_fb_fetch();
+diff --git a/rust/metal-plan/src/layout.rs b/rust/metal-plan/src/layout.rs
+index 7e9a880..a90bc3b 100644
+--- a/rust/metal-plan/src/layout.rs
++++ b/rust/metal-plan/src/layout.rs
+@@ -374,6 +374,7 @@ const fn base_cpp_tiled63(pixel_format: u16) -> u32 {
+         || pixel_format == PixelFormat::Bc6hRgbUfloat as u16
+         || pixel_format == PixelFormat::Bc7RgbaUnorm as u16
+         || pixel_format == PixelFormat::Bc7RgbaUnormSrgb as u16
++        || astc_block_dim(pixel_format).is_some()
+     {
+         16
+     } else {
+@@ -1286,13 +1287,39 @@ pub const fn bytes_per_pixel(pixel_format: u16) -> u32 {
+     }
+ }
+ 
++/// Block dimensions of an ASTC LDR or sRGB format, or `None`. The schema code is the
++/// `MTLPixelFormat` value (sRGB 186..=200, LDR 204..=218; 191 and 209 are unassigned).
++/// Keep in step with `nm_a740_astc_format` in `astc_a740.h`. Every block is 16 bytes.
++pub const fn astc_block_dim(pixel_format: u16) -> Option<(u32, u32)> {
++    Some(match pixel_format {
++        186 | 204 => (4, 4),
++        187 | 205 => (5, 4),
++        188 | 206 => (5, 5),
++        189 | 207 => (6, 5),
++        190 | 208 => (6, 6),
++        192 | 210 => (8, 5),
++        193 | 211 => (8, 6),
++        194 | 212 => (8, 8),
++        195 | 213 => (10, 5),
++        196 | 214 => (10, 6),
++        197 | 215 => (10, 8),
++        198 | 216 => (10, 10),
++        199 | 217 => (12, 10),
++        200 | 218 => (12, 12),
++        _ => return None,
++    })
++}
++
+ /// Returns `(block_width, block_height, bytes_per_block)` for any known single-plane `PixelFormat`.
++/// - ASTC LDR / sRGB: `(w, h, 16)`
+ /// - Uncompressed formats: `(1, 1, bytes_per_pixel(fmt))`
+ /// - `BC1` / `BC4`: `(4, 4, 8)`
+ /// - `BC2` / `BC3` / `BC5` / `BC6H` / `BC7`: `(4, 4, 16)`
+ /// - `None`, multi-plane YCbCr, or unknown formats: `(0, 0, 0)`.
+ pub const fn format_block_info(pixel_format: u16) -> (u32, u32, u32) {
+-    if pixel_format == PixelFormat::Bc1Rgba as u16
++    if let Some((bw, bh)) = astc_block_dim(pixel_format) {
++        (bw, bh, 16)
++    } else if pixel_format == PixelFormat::Bc1Rgba as u16
+         || pixel_format == PixelFormat::Bc1RgbaSrgb as u16
+         || pixel_format == PixelFormat::Bc4RUnorm as u16
+         || pixel_format == PixelFormat::Bc4RSnorm as u16
+diff --git a/rust/metal-plan/src/lib.rs b/rust/metal-plan/src/lib.rs
+index a42c2ec..5a614c5 100644
+--- a/rust/metal-plan/src/lib.rs
++++ b/rust/metal-plan/src/lib.rs
+@@ -4868,6 +4868,37 @@ mod tests {
+         assert_eq!(dispatches[1].inline_args[3], 1u64);
+     }
+ 
++    #[test]
++    fn astc_block_layouts() {
++        let mut n = 0;
++        for code in 180u16..=240 {
++            let Some((bw, bh)) = crate::layout::astc_block_dim(code) else {
++                assert!(!is_compressed_format(code), "{code}");
++                continue;
++            };
++            n += 1;
++            assert_eq!(format_block_info(code), (bw, bh, 16));
++            assert_eq!(bytes_per_pixel(code), 0);
++            assert_eq!(required_linear_bytes_per_row_msaa(code, 256, 4), 0);
++            assert!(compute_ubwc4_layout(256, 256, code, 1, 1, 1).is_none());
++            assert!(compute_tiled63_layout(256, 256, code, 4, 1).is_none());
++            assert_eq!(compute_tiled63_layout(256, 256, code, 1, 1).unwrap().cpp, 16);
++            for w in 1u32..=1300 {
++                let mips = 32 - w.leading_zeros();
++                let m = compute_linear_mip_layout(w, w, code, mips, 1).unwrap();
++                for l in 0..mips {
++                    let lw = (w >> l).max(1);
++                    assert!(m.level_pitch[l as usize] >= lw.div_ceil(bw) * 16, "{code} {w} {l}");
++                    assert!(m.level_size[l as usize] >= m.level_pitch[l as usize] * lw.div_ceil(bh));
++                }
++            }
++        }
++        assert_eq!(n, 28);
++        // The Weather map overlay: 512x512 8x8 LDR.
++        assert_eq!(required_linear_bytes_per_row_msaa(212, 512, 1), 1024);
++        assert_eq!(format_block_rows(212, 512), 64);
++    }
++
+     #[test]
+     fn bc1_to_bc7_block_layouts_and_blit_validation() {
+         let all_bc: &[(PixelFormat, u32)] = &[
+diff --git a/rust/native-metal-v2-ffi/src/lib.rs b/rust/native-metal-v2-ffi/src/lib.rs
+index 6bb7022..c20397d 100644
+--- a/rust/native-metal-v2-ffi/src/lib.rs
++++ b/rust/native-metal-v2-ffi/src/lib.rs
+@@ -8938,6 +8938,8 @@ pub extern "C" fn nm_v2_map_mtl_pixel_format(mtl_fmt: u64) -> u16 {
+         151 => PixelFormat::Bc6hRgbUfloat as u16,       // MTLPixelFormatBC6H_RGBUfloat
+         152 => PixelFormat::Bc7RgbaUnorm as u16,        // MTLPixelFormatBC7_RGBAUnorm
+         153 => PixelFormat::Bc7RgbaUnormSrgb as u16,    // MTLPixelFormatBC7_RGBAUnorm_sRGB
++        // ASTC sRGB / LDR 4x4..12x12: the schema code is the MTLPixelFormat value.
++        186..=190 | 192..=200 | 204..=208 | 210..=218 => mtl_fmt as u16,
+         240 => PixelFormat::Gbgr422 as u16,             // MTLPixelFormatGBGR422 ('yuvs' / YUYV)
+         241 => PixelFormat::Bgrg422 as u16,             // MTLPixelFormatBGRG422 ('2vuy' / UYVY)
+         250 => PixelFormat::Depth16Unorm as u16,        // MTLPixelFormatDepth16Unorm

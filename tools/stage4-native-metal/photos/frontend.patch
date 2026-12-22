@@ -83,6 +83,14 @@
                       selfDirectLeaseId:(uint64_t)selfDirectLeaseId
                                outError:(NSError **)outErr;
  - (BOOL)_finalizeShadowEntriesAfterRetire:(NSArray<NMV2ShadowSyncEntry *> *)entries
+@@ -2782,6 +2803,7 @@
+     _acceleratorPort = _backendBox->_acceleratorPort;
+     _dev = _backendBox->_dev;
+     nm_v2_device_get_info(_dev, &_devInfo);
++    photos_policy::bindChip(_devInfo.chip_id);
+     if (!port || IORegistryEntryGetRegistryEntryID(port, &_registryID) != KERN_SUCCESS) {
+         _registryID = _devInfo.chip_id ? (uint64_t)_devInfo.chip_id : (uint64_t)NM_ADRENO740_CHIP_ID;
+     }
 @@ -6333,6 +6354,8 @@
                                                     plane:(NSUInteger)plane
                                                     slice:(NSUInteger)slice
@@ -534,7 +542,7 @@
 +        // The Photos renderer passes GPU resource IDs in argument buffers.
 +        // Leave the publicly advertised feature tier unchanged.
 +        // Do not switch an already compiled pipeline when the gallery comes and goes.
-+        const bool photosHandles = st->_devInfo.chip_id==photos_policy::adrenoX185 &&
++        const bool photosHandles = photos_policy::chipAllowed(st->_devInfo.chip_id) &&
 +                                   !fn->_isOpenCL && photos_policy::permitted();
 +        if (photosHandles || sTier2ArgbufEnv ||
 +            (airDev && [airDev argumentBuffersSupport] == MTLArgumentBuffersTier2)) {
@@ -603,7 +611,7 @@
      NMV2Function *proto = _functions[functionName];
 -    if (!proto && _appleLibrary && [_appleLibrary respondsToSelector:@selector(newFunctionWithName:)]) {
 +    if (!proto && photos_policy::permitted() && photos_policy::coreImageName(functionName) &&
-+        nm_v2_state(_device) && nm_v2_state(_device)->_devInfo.chip_id==photos_policy::adrenoX185) {
++        nm_v2_state(_device) && photos_policy::chipAllowed(nm_v2_state(_device)->_devInfo.chip_id)) {
 +        proto=photos_policy::lookupFunction(self,functionName);
 +    }else if (!proto && _appleLibrary && [_appleLibrary respondsToSelector:@selector(newFunctionWithName:)]) {
          id appleFn = ((id (*)(id, SEL, NSString *))objc_msgSend)(_appleLibrary, @selector(newFunctionWithName:), functionName);
@@ -1182,7 +1190,7 @@
 +    NMV2DeviceState *st=nm_v2_state((id<MTLDevice>)self);
 +    if (!photos_policy::localXR() || !st || !st->_dev) return NO;
 +#if !defined(NM_V2_HOST_TEST)
-+    if (st->_devInfo.chip_id!=0x43050c01u) return NO;
++    if (!photos_policy::chipAllowed(st->_devInfo.chip_id)) return NO;
 +#endif
 +    return st->_photosXR.query([&]() -> bool {
 +        bool ok=true;
@@ -1225,7 +1233,7 @@
 +            }
 +        } @catch (NSException *) {ok=false;}
 +        return ok;
-+    });
++    }, (photos_policy::wsEnabled() && st->_devInfo.chip_id == photos_policy::adrenoX145) ? 3u : 0u);
 +}
  - (BOOL)supportsBCTextureCompression { return YES; }
  - (BOOL)isBCTextureCompressionSupported { return YES; }
@@ -1236,7 +1244,7 @@
 
 -    const uint16_t fmt = nm_v2_map_mtl_pixel_format((uint64_t)desc.pixelFormat);
 +    const uint64_t external = (uint64_t)desc.pixelFormat;
-+    const bool useXR = external>=552 && external<=555 && photos_policy::localXR() && st->_devInfo.chip_id==0x43050c01u;
++    const bool useXR = external>=552 && external<=555 && photos_policy::localXR() && photos_policy::chipAllowed(st->_devInfo.chip_id);
 +    if (useXR) {
 +        if (desc.textureType!=MTLTextureType2D || reqSampleCount!=1 || desc.mipmapLevelCount!=1 ||
 +            desc.width>4096 || desc.height>4096 || desc.depth!=1 || desc.arrayLength!=1 ||
@@ -1284,7 +1292,7 @@
 +                 IOSurfaceGetID(iosurface),surfFourCC,rawMtlFmt,planeCount,desc.usage,desc.storageMode);
 +    }
 +#endif
-+    const bool galleryOpaque=rawMtlFmt==115 && !createdHere && st->_devInfo.chip_id==0x43050c01u &&
++    const bool galleryOpaque=rawMtlFmt==115 && !createdHere && photos_policy::chipAllowed(st->_devInfo.chip_id) &&
 +        (photos_gallery::phase.load()==photos_gallery::Changed || photos_gallery::phase.load()==photos_gallery::Changing) &&
 +        photos_gallery::candidate(self,iosurface,desc,plane,photos_policy::fromCoreAnimation(callerPC));
      // Detect explicit bi-planar YCbCr request (invalid/Apple private YCbCr 500..505) vs explicit
@@ -1299,7 +1307,7 @@
 +    const bool packedSurface = rawMtlFmt>=552 && rawMtlFmt<=555 && photos_policy::permitted() && photos_policy::isPacked(surfFourCC);
 +    // Gate the layer write at commit, with no upload.
 +    const bool isolatedPackedXR = packedSurface && photos_receipt::known(rawMtlFmt) &&
-+        photos_policy::permitted() && st->_devInfo.chip_id==0x43050c01u &&
++        photos_policy::permitted() && photos_policy::chipAllowed(st->_devInfo.chip_id) &&
 +        !plane && !planeRelToSurf && planeCount==1 &&
 +        desc.usage==MTLTextureUsageRenderTarget && desc.storageMode==MTLStorageModeManaged &&
 +        bpr%16u==0 && photos_receipt::geometry(iosurface,bpr/16u,rawMtlFmt);
@@ -1310,7 +1318,7 @@
 +    }
 +    bool xrReceiptRead=false;
 +    uint32_t receiptFormat=0;
-+    if (photos_policy::isPacked(surfFourCC) && st->_devInfo.chip_id==photos_policy::adrenoX185 &&
++    if (photos_policy::isPacked(surfFourCC) && photos_policy::chipAllowed(st->_devInfo.chip_id) &&
 +        photos_policy::mode()==photos_policy::Mode::Consumer) {
 +        const size_t linear=bpr/16u;
 +        uint32_t seed=0;
@@ -1356,13 +1364,13 @@
 +    // Limited to full 2D views, exactly matching XR storage. No global feature claim.
 +    const bool xrRead = xrReceiptRead ||
 +        (rawMtlFmt>=552 && rawMtlFmt<=555 && desc.usage==MTLTextureUsageShaderRead &&
-+         st->_devInfo.chip_id==0x43050c01u && photos_policy::canRead(iosurface,(uint32_t)rawMtlFmt));
++         photos_policy::chipAllowed(st->_devInfo.chip_id) && photos_policy::canRead(iosurface,(uint32_t)rawMtlFmt));
 +#if X1_PHOTOS_XR_TRACE
 +    if (photos_policy::wsEnabled() && desc.width>16 && (surfFourCC=='w30r' || surfFourCC=='w40a')) {
 +        XR_EVENT("surface", xrRead ? "ws-linear-read" : "ws-linear-not-read", IOSurfaceGetID(iosurface),IOSurfaceGetSeed(iosurface),rawMtlFmt,desc.usage,desc.width,desc.height);
 +    }
 +#endif
-+    const uint32_t xrFmt = (st->_devInfo.chip_id==photos_policy::adrenoX185 && rawMtlFmt>=552 && rawMtlFmt<=555 &&
++    const uint32_t xrFmt = (photos_policy::chipAllowed(st->_devInfo.chip_id) && rawMtlFmt>=552 && rawMtlFmt<=555 &&
 +        (photos_policy::permitted() || xrRead || (createdHere && photos_policy::wsEnabled()))) ?
 +            (xrReceiptRead?receiptFormat:(uint32_t)rawMtlFmt):0;
 +    if (xrFmt && (plane || planeCount > 1 || desc.textureType != MTLTextureType2D ||
@@ -1502,7 +1510,7 @@
 -        const uint16_t mapped = nm_v2_map_mtl_pixel_format((uint64_t)ca.pixelFormat);
 +        const uint64_t targetFormat = (uint64_t)ca.pixelFormat;
 +        const bool xrTarget = photos_receipt::known(targetFormat) &&
-+                              st->_devInfo.chip_id==photos_policy::adrenoX185 && photos_policy::localXR();
++                              photos_policy::chipAllowed(st->_devInfo.chip_id) && photos_policy::localXR();
 +        if (xrTarget &&
 +            (descriptor.rasterSampleCount!=1 || descriptor.alphaToCoverageEnabled ||
 +             descriptor.alphaToOneEnabled || (ca.blendingEnabled && (

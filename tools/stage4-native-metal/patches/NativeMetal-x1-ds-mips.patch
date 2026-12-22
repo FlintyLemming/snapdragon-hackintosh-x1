@@ -1,0 +1,880 @@
+diff --git a/cpp/pm4-a740/include/pm4_a740/ubwc_a740.h b/cpp/pm4-a740/include/pm4_a740/ubwc_a740.h
+index 14f596c..2e050c5 100644
+--- a/cpp/pm4-a740/include/pm4_a740/ubwc_a740.h
++++ b/cpp/pm4-a740/include/pm4_a740/ubwc_a740.h
+@@ -116,6 +116,29 @@ NmEmitStatus nm_a740_compute_d32s8_stencil_plane(uint32_t width,
+                                                  uint64_t *out_stencil_offset,
+                                                  NmA740Tiled63Layout *out_stencil_layout);
+ 
++/* Mipped D32F_S8 slice: [D0..Dn][S0..Sn], each plane packed as Mesa fdl/fd6_layout.c. */
++#define NM_A740_DS_MAX_MIPS 15u
++/* depth_stencil.clear_value[0] is the depth clear. Both words 0 = stencil adjacent to depth. */
++#define NM_ATT_DS_STENCIL_OFFSET_4K 1u
++#define NM_ATT_DS_STENCIL_PITCH     2u
++
++typedef struct NmA740DsMipLayout {
++    uint32_t mip_levels;
++    uint32_t slice_bytes;
++    uint32_t depth_offset[NM_A740_DS_MAX_MIPS];
++    uint32_t depth_pitch[NM_A740_DS_MAX_MIPS];
++    uint32_t depth_size[NM_A740_DS_MAX_MIPS];
++    uint32_t stencil_offset[NM_A740_DS_MAX_MIPS]; /* slice-relative */
++    uint32_t stencil_pitch[NM_A740_DS_MAX_MIPS];
++    uint32_t stencil_size[NM_A740_DS_MAX_MIPS];
++} NmA740DsMipLayout;
++
++NmEmitStatus nm_a740_compute_d32s8_mip_layout(uint32_t width, uint32_t height,
++                                              uint32_t mips, NmA740DsMipLayout *out);
++NmEmitStatus nm_a740_attachment_stencil_plane(const NmRenderPassAttachmentDesc *att,
++                                              uint32_t samples, uint64_t *out_offset,
++                                              NmA740Tiled63Layout *out_layout);
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/cpp/pm4-a740/src/descriptors_a740.cpp b/cpp/pm4-a740/src/descriptors_a740.cpp
+index 067417d..865e72e 100644
+--- a/cpp/pm4-a740/src/descriptors_a740.cpp
++++ b/cpp/pm4-a740/src/descriptors_a740.cpp
+@@ -889,9 +889,15 @@ NmEmitStatus nm_a740_pack_texture_descriptor_ex(const NmA740TextureDescParams *p
+         pitchalign_rel = ubwc.pitchalign_rel;
+         pixel_va = params->gpu_va + ubwc.pixel_offset;
+     } else if (is_tiled63) {
+-        if (params->tex_type == NM_A740_TEX_1D ||
+-            params->tex_type == NM_A740_TEX_3D ||
+-            params->tex_type == NM_A740_TEX_BUFFER || mips > 1u) {
++        const bool ds_fmt = params->pixel_format == NM_FMT_DEPTH32_FLOAT ||
++                            params->pixel_format == NM_FMT_STENCIL8 ||
++                            params->pixel_format == NM_FMT_DEPTH32_FLOAT_STENCIL8;
++        const bool ds_chain = mips > 1u && ds_fmt && samples == 1u && total_layers == 1u &&
++            params->tex_type == NM_A740_TEX_2D && params->array_pitch_bytes != 0u &&
++            (params->array_pitch_bytes & 0xFFFu) == 0u &&
++            (std::max(params->width, params->height) >> (mips - 1u)) != 0u;
++        if (params->tex_type == NM_A740_TEX_1D || params->tex_type == NM_A740_TEX_3D ||
++            params->tex_type == NM_A740_TEX_BUFFER || (mips > 1u && !ds_chain)) {
+             return NM_EMIT_FAIL(NM_EMIT_ERR_UNSUPPORTED_FEATURE);
+         }
+         NmEmitStatus tst = nm_a740_validate_tiled63_surface(
+diff --git a/cpp/pm4-a740/src/gmem_a740.cpp b/cpp/pm4-a740/src/gmem_a740.cpp
+index aa12a0e..9584032 100644
+--- a/cpp/pm4-a740/src/gmem_a740.cpp
++++ b/cpp/pm4-a740/src/gmem_a740.cpp
+@@ -665,8 +665,7 @@ bool attachment_safe_for_fast_gmem_resolve(const NmRenderPassAttachmentDesc &att
+         if (!is_s8_only) {
+             uint64_t st_off = 0ULL;
+             NmA740Tiled63Layout st_layout{};
+-            if (nm_a740_compute_d32s8_stencil_plane(
+-                    att.width, att.height, att.stride_bytes, eff_samples, &st_off, &st_layout) != NM_EMIT_OK) {
++            if (nm_a740_attachment_stencil_plane(&att, eff_samples, &st_off, &st_layout) != NM_EMIT_OK) {
+                 return false;
+             }
+             if (st_layout.pixel_pitch < static_cast<uint64_t>(aligned_w) * static_cast<uint64_t>(st_layout.cpp) ||
+@@ -907,8 +906,7 @@ NmEmitStatus emit_resolve_mem_blit(nm::pm4::IbWriter &writer,
+             if (tst != NM_EMIT_OK) return tst;
+             uint64_t st_off = 0ULL;
+             NmA740Tiled63Layout st_layout{};
+-            NmEmitStatus sst = nm_a740_compute_d32s8_stencil_plane(
+-                att.width, att.height, att.stride_bytes, eff_sys_samples, &st_off, &st_layout);
++            NmEmitStatus sst = nm_a740_attachment_stencil_plane(&att, eff_sys_samples, &st_off, &st_layout);
+             if (sst != NM_EMIT_OK) return sst;
+             pixel_va = att.va + st_off;
+             eff_pitch = st_layout.pixel_pitch;
+@@ -1961,14 +1959,18 @@ NmEmitStatus emit_gmem_pass_preamble(IbWriter &writer,
+             if (is_tiled63) {
+                 uint64_t st_off = 0ULL;
+                 NmA740Tiled63Layout st_layout{};
+-                if (nm_a740_compute_d32s8_stencil_plane(
+-                        ds.width, ds.height, ds.stride_bytes, samples, &st_off, &st_layout) == NM_EMIT_OK &&
+-                    ds.size_bytes >= st_off + st_layout.layer_size) {
++                const NmEmitStatus sst =
++                    nm_a740_attachment_stencil_plane(&ds, samples, &st_off, &st_layout);
++                if (sst == NM_EMIT_OK && ds.size_bytes >= st_off + st_layout.layer_size) {
+                     st_va = ds.va + st_off;
+                     st_pitch_val = st_layout.pixel_pitch;
+                     // ubwc_a740.cpp:404-418 interleaves multi-slice D32S8 as [D0 S0][D1 S1],
+                     // so slice-to-slice stencil array pitch equals the full slice stride `tiled.layer_size`.
+                     st_apitch_val = tiled.layer_size;
++                } else if (ds.clear_value[NM_ATT_DS_STENCIL_OFFSET_4K] != 0u ||
++                           ds.clear_value[NM_ATT_DS_STENCIL_PITCH] != 0u) {
++                    // An explicit mip-chain location must never degrade to a null stencil base.
++                    return sst != NM_EMIT_OK ? sst : NM_EMIT_ERR_BOUNDS_OVERFLOW;
+                 }
+             }
+             const auto st_info = RB_STENCIL_BUFFER_INFO(
+diff --git a/cpp/pm4-a740/src/sysmem_3d.cpp b/cpp/pm4-a740/src/sysmem_3d.cpp
+index 1954a16..2f12cf8 100644
+--- a/cpp/pm4-a740/src/sysmem_3d.cpp
++++ b/cpp/pm4-a740/src/sysmem_3d.cpp
+@@ -835,8 +835,7 @@ NmEmitStatus emit_sysmem_render_pass_begin_mrt(IbWriter &writer, const NmRenderP
+                 ds_stencil_tiled = ds_tiled;
+             } else if (ds.pixel_format == NM_FMT_DEPTH32_FLOAT_STENCIL8) {
+                 uint64_t st_off = 0ULL;
+-                NmEmitStatus sst = nm_a740_compute_d32s8_stencil_plane(
+-                    ds.width, ds.height, ds.stride_bytes, samples, &st_off, &ds_stencil_tiled);
++                NmEmitStatus sst = nm_a740_attachment_stencil_plane(&ds, samples, &st_off, &ds_stencil_tiled);
+                 if (sst != NM_EMIT_OK) {
+                     return sst;
+                 }
+diff --git a/cpp/pm4-a740/src/ubwc_a740.cpp b/cpp/pm4-a740/src/ubwc_a740.cpp
+index ab74794..dd35eef 100644
+--- a/cpp/pm4-a740/src/ubwc_a740.cpp
++++ b/cpp/pm4-a740/src/ubwc_a740.cpp
+@@ -559,4 +559,77 @@ NmEmitStatus nm_a740_compute_d32s8_stencil_plane(uint32_t width,
+     return NM_EMIT_OK;
+ }
+ 
++NmEmitStatus nm_a740_compute_d32s8_mip_layout(uint32_t width, uint32_t height,
++                                              uint32_t mips, NmA740DsMipLayout *out) {
++    if (!out) return NM_EMIT_ERR_INVALID_ARGUMENT;
++    std::memset(out, 0, sizeof(*out));
++    const uint32_t max_dim = std::max(width, height);
++    if (width == 0u || height == 0u || max_dim > 16384u || mips == 0u ||
++        mips > NM_A740_DS_MAX_MIPS || (max_dim >> (mips - 1u)) == 0u) {
++        return NM_EMIT_ERR_INVALID_ARGUMENT;
++    }
++    uint64_t cursor = 0u;
++    for (uint32_t plane = 0u; plane < 2u; ++plane) {
++        NmA740Tiled63Layout p0{};
++        const NmEmitStatus st = nm_a740_compute_tiled63_layout(
++            width, height, plane ? NM_FMT_STENCIL8 : NM_FMT_DEPTH32_FLOAT, 1u, 1u, &p0);
++        if (st != NM_EMIT_OK) return st;
++        uint32_t *off = plane ? out->stencil_offset : out->depth_offset;
++        uint32_t *pit = plane ? out->stencil_pitch : out->depth_pitch;
++        uint32_t *siz = plane ? out->stencil_size : out->depth_size;
++        for (uint32_t l = 0u; l < mips; ++l) {
++            // fdl_pitch(): derive from pitch0, never from the level width.
++            const uint32_t pitch =
++                align_up_u32(std::max(1u, p0.pixel_pitch >> l), p0.pitch_align_bytes);
++            const uint32_t rows = align_up_u32(std::max(1u, height >> l), p0.height_align);
++            const uint64_t bytes = static_cast<uint64_t>(rows) * pitch;
++            if (cursor + bytes > UINT32_MAX) return NM_EMIT_ERR_BOUNDS_OVERFLOW;
++            off[l] = static_cast<uint32_t>(cursor);
++            pit[l] = pitch;
++            siz[l] = static_cast<uint32_t>(bytes);
++            cursor += bytes;
++        }
++        cursor = align_up_u64(cursor, NM_A740_UBWC_BASE_ALIGN);
++    }
++    if (cursor > UINT32_MAX) return NM_EMIT_ERR_BOUNDS_OVERFLOW;
++    out->mip_levels = mips;
++    out->slice_bytes = static_cast<uint32_t>(cursor);
++    return NM_EMIT_OK;
++}
++
++NmEmitStatus nm_a740_attachment_stencil_plane(const NmRenderPassAttachmentDesc *att,
++                                              uint32_t samples, uint64_t *out_offset,
++                                              NmA740Tiled63Layout *out_layout) {
++    if (!att || !out_offset || !out_layout) return NM_EMIT_ERR_INVALID_ARGUMENT;
++    const uint32_t off4k = att->clear_value[NM_ATT_DS_STENCIL_OFFSET_4K];
++    const uint32_t pitch = att->clear_value[NM_ATT_DS_STENCIL_PITCH];
++    if (off4k == 0u && pitch == 0u) {
++        return nm_a740_compute_d32s8_stencil_plane(
++            att->width, att->height, att->stride_bytes, samples, out_offset, out_layout);
++    }
++    if (att->pixel_format != NM_FMT_DEPTH32_FLOAT_STENCIL8 ||
++        att->layout != NM_LAYOUT_TILED_6_3 || samples > 1u) {
++        return NM_EMIT_FAIL(NM_EMIT_ERR_UNSUPPORTED_FEATURE);
++    }
++    uint64_t depth_end = 0u;
++    const NmEmitStatus st = nm_a740_compute_d32s8_stencil_plane(
++        att->width, att->height, att->stride_bytes, 1u, &depth_end, out_layout);
++    if (st != NM_EMIT_OK) return st;
++    const uint64_t offset = static_cast<uint64_t>(off4k) << 12u;
++    if (offset < depth_end || pitch < out_layout->pixel_pitch ||
++        (pitch % out_layout->pitch_align_bytes) != 0u) {
++        return NM_EMIT_ERR_INVALID_ALIGNMENT;
++    }
++    const uint64_t bytes = align_up_u64(
++        static_cast<uint64_t>(out_layout->pixel_height_aligned) * pitch, NM_A740_UBWC_BASE_ALIGN);
++    if (bytes > UINT32_MAX || offset > att->size_bytes || bytes > att->size_bytes - offset) {
++        return NM_EMIT_ERR_BOUNDS_OVERFLOW;
++    }
++    out_layout->pixel_pitch = pitch;
++    out_layout->layer_size = static_cast<uint32_t>(bytes);
++    out_layout->total_bo_bytes = bytes;
++    *out_offset = offset;
++    return NM_EMIT_OK;
++}
++
+ } // extern "C"
+diff --git a/cpp/pm4-a740/tests/pm4_a740_test.cpp b/cpp/pm4-a740/tests/pm4_a740_test.cpp
+index dc5e106..080b778 100644
+--- a/cpp/pm4-a740/tests/pm4_a740_test.cpp
++++ b/cpp/pm4-a740/tests/pm4_a740_test.cpp
+@@ -14170,6 +14170,154 @@ int main(int argc, char **argv) {
+                u1920.pixel_pitch >= 1920u * 4u && u1920.flag_pitch > 0u);
+         std::printf("PASS: Adreno X1-45 (0x43030c00) GMEM 0x17A000 / SYSMEM 0x0C0000 / 4 magic regs / UBWC4 1920x1200+2944x1840\n");
+     }
++    {
++        // Mipped D32F_S8: [D0..Dn][S0..Sn], Mesa fdl/fd6_layout.c packing.
++        struct Want { uint32_t w, h, n, slice, doff[4], dpit[4], soff[4], spit[4]; };
++        const Want wants[] = {
++            {16, 16, 1, 8192, {0}, {256}, {4096}, {128}},
++            {16, 16, 4, 32768, {0, 4096, 8192, 12288}, {256, 256, 256, 256},
++             {16384, 20480, 24576, 28672}, {128, 128, 128, 128}},
++            {256, 256, 4, 446464, {0, 262144, 327680, 344064}, {1024, 512, 256, 256},
++             {352256, 417792, 434176, 442368}, {256, 128, 128, 128}},
++            {257, 257, 4, 643072, {0, 348160, 446464, 479232}, {1280, 768, 512, 256},
++             {487424, 598016, 630784, 638976}, {384, 256, 128, 128}},
++            {100, 40, 3, 53248, {0, 24576, 32768}, {512, 256, 256}, {36864, 45056, 49152}, {128, 128, 128}},
++        };
++        NmA740DsMipLayout ml{};
++        for (const Want &w : wants) {
++            assert(nm_a740_compute_d32s8_mip_layout(w.w, w.h, w.n, &ml) == NM_EMIT_OK);
++            assert(ml.slice_bytes == w.slice && ml.mip_levels == w.n);
++            for (uint32_t l = 0; l < w.n; ++l) {
++                assert(ml.depth_offset[l] == w.doff[l] && ml.depth_pitch[l] == w.dpit[l]);
++                assert(ml.stencil_offset[l] == w.soff[l] && ml.stencil_pitch[l] == w.spit[l]);
++            }
++        }
++        assert(nm_a740_compute_d32s8_mip_layout(16, 16, 6, &ml) != NM_EMIT_OK);
++        for (uint32_t w = 1; w <= 1100; w += 13) for (uint32_t h = 1; h <= 1100; h += 17) {
++            uint32_t n = 1; while ((std::max(w, h) >> n) != 0u) ++n;
++            assert(nm_a740_compute_d32s8_mip_layout(w, h, n, &ml) == NM_EMIT_OK);
++            uint64_t end = 0;
++            for (uint32_t l = 0; l < n; ++l) {
++                assert(ml.depth_offset[l] == end && ml.depth_pitch[l] >= std::max(1u, w >> l) * 4u);
++                end += ml.depth_size[l];
++            }
++            end = (end + 4095u) & ~4095ull;
++            for (uint32_t l = 0; l < n; ++l) {
++                assert(ml.stencil_offset[l] == end && ml.stencil_pitch[l] >= std::max(1u, w >> l));
++                assert(((ml.stencil_offset[l] | ml.depth_offset[l]) & 4095u) == 0u);
++                end += ml.stencil_size[l];
++            }
++            assert(((end + 4095u) & ~4095ull) == ml.slice_bytes);
++            NmA740Tiled63Layout one{};
++            assert(nm_a740_compute_tiled63_layout(w, h, NM_FMT_DEPTH32_FLOAT_STENCIL8, 1, 1, &one) == NM_EMIT_OK);
++            assert(nm_a740_compute_d32s8_mip_layout(w, h, 1, &ml) == NM_EMIT_OK);
++            assert(ml.slice_bytes == one.total_bo_bytes && ml.depth_pitch[0] == one.pixel_pitch);
++        }
++
++        const uint32_t gen = 1u;
++        const uint64_t base = 0x0000000190000000ULL;
++        auto emit = [&](NmRenderPassAttachmentDesc ds, uint32_t mode, uint32_t load, uint32_t samples,
++                        std::vector<uint32_t> &words) {
++            std::vector<NmResourceDescriptor> ress = {
++                make_res(910, NM_RES_TEXTURE_2D, ds.va, ds.size_bytes, gen, NM_FMT_DEPTH32_FLOAT_STENCIL8,
++                         ds.width, ds.height, ds.stride_bytes, NM_LAYOUT_TILED_6_3)};
++            NmRenderPassBeginPayload rp{};
++            rp.render_width = ds.width; rp.render_height = ds.height;
++            rp.has_depth_stencil = 1; rp.sample_count = samples; rp.render_mode = mode;
++            rp.stencil_clear_value = 0x5Au;
++            ds.load_action = load; ds.store_action = NM_STORE_ACTION_STORE;
++            ds.clear_value[0] = 0x3F800000u;
++            ds.flags = NM_ATT_FLAG_HAS_STENCIL_ACTIONS | (load << NM_ATT_FLAG_STENCIL_LOAD_SHIFT) |
++                       (NM_STORE_ACTION_STORE << NM_ATT_FLAG_STENCIL_STORE_SHIFT);
++            rp.depth_stencil = ds;
++            std::vector<uint8_t> pl(sizeof(rp));
++            std::memcpy(pl.data(), &rp, sizeof(rp));
++            NmCommandRecord bp{};
++            bp.opcode = NM_CMD_BEGIN_PASS; bp.flags = NM_CMD_FLAG_IN_UNSPLITTABLE_PASS; bp.pass_id = 1;
++            bp.resource_count = 1; bp.payload_bytes = static_cast<uint32_t>(pl.size());
++            bp.inline_args[0] = 1; bp.inline_args[1] = 1;
++            NmCommandRecord ep{};
++            ep.opcode = NM_CMD_END_PASS; ep.flags = NM_CMD_FLAG_SAFE_SPLIT_POINT; ep.pass_id = 1;
++            ep.inline_args[0] = 1;
++            auto b = build_batch(gen, {bp, ep}, ress, {}, {}, pl);
++            NmPm4SegmentedResult res{};
++            NmPm4EmitConfig cfg{16384, 256, 1024, 128};
++            const NmEmitStatus st = nm_pm4_a740_emit_batch(b.data(), b.size(), gen, &cfg, &res);
++            words.clear();
++            if (st == NM_EMIT_OK) { words.assign(res.words, res.words + res.word_count); nm_pm4_a740_result_free(&res); }
++            return st;
++        };
++        // Every non-zero write to `reg` must carry `want`, and at least one must exist.
++        auto only = [](const std::vector<uint32_t> &w, uint32_t reg, uint32_t want) {
++            bool seen = false;
++            for (size_t i = 0; i < w.size();) {
++                const uint32_t type = w[i] >> 28u, cnt = type == 4u ? (w[i] & 0x7Fu) : (w[i] & 0x7FFFu);
++                if (type == 4u) for (uint32_t k = 0; k < cnt; ++k)
++                    if (((w[i] >> 8u) & 0x3FFFFu) + k == reg && w[i + 1u + k] != 0u) {
++                        if (w[i + 1u + k] != want) return false;
++                        seen = true;
++                    }
++                i += 1u + cnt;
++            }
++            return seen;
++        };
++        struct Case { uint32_t w, h, n, level; };
++        for (const Case &c : {Case{16, 16, 4, 0}, Case{16, 16, 4, 2}, Case{256, 256, 4, 1}, Case{257, 257, 4, 1}}) {
++            assert(nm_a740_compute_d32s8_mip_layout(c.w, c.h, c.n, &ml) == NM_EMIT_OK);
++            NmRenderPassAttachmentDesc ds{};
++            ds.va = base + ml.depth_offset[c.level];
++            ds.size_bytes = ml.stencil_offset[c.level] + ml.stencil_size[c.level] - ml.depth_offset[c.level];
++            ds.width = std::max(1u, c.w >> c.level); ds.height = std::max(1u, c.h >> c.level);
++            ds.stride_bytes = ml.depth_pitch[c.level];
++            ds.pixel_format = NM_FMT_DEPTH32_FLOAT_STENCIL8; ds.layout = NM_LAYOUT_TILED_6_3;
++            ds.clear_value[NM_ATT_DS_STENCIL_OFFSET_4K] =
++                (ml.stencil_offset[c.level] - ml.depth_offset[c.level]) >> 12u;
++            ds.clear_value[NM_ATT_DS_STENCIL_PITCH] = ml.stencil_pitch[c.level];
++            std::vector<uint32_t> w;
++            for (uint32_t mode : {NM_RENDER_MODE_GMEM, NM_RENDER_MODE_SYSMEM})
++                for (uint32_t load : {NM_LOAD_ACTION_CLEAR, NM_LOAD_ACTION_LOAD}) {
++                    assert(emit(ds, mode, load, 1u, w) == NM_EMIT_OK);
++                    assert(only(w, REG_A6XX_RB_DEPTH_BUFFER_BASE, static_cast<uint32_t>(ds.va)));
++                    assert(only(w, REG_A6XX_RB_STENCIL_BUFFER_BASE,
++                                static_cast<uint32_t>(base + ml.stencil_offset[c.level])));
++                    assert(only(w, REG_A6XX_RB_DEPTH_BUFFER_PITCH, static_cast<uint32_t>(
++                        A6XX_RB_DEPTH_BUFFER_PITCH(.rb_depth_buffer_pitch = ml.depth_pitch[c.level]).value)));
++                    assert(only(w, REG_A6XX_RB_STENCIL_BUFFER_PITCH, static_cast<uint32_t>(
++                        A6XX_RB_STENCIL_BUFFER_PITCH(.rb_stencil_buffer_pitch = ml.stencil_pitch[c.level]).value)));
++                    for (int bad = 0; bad < 5; ++bad) {
++                        NmRenderPassAttachmentDesc x = ds;
++                        if (bad == 0) x.clear_value[NM_ATT_DS_STENCIL_OFFSET_4K] = 0u;
++                        if (bad == 1) x.clear_value[NM_ATT_DS_STENCIL_PITCH] = 0u;
++                        if (bad == 2) x.clear_value[NM_ATT_DS_STENCIL_PITCH] += 64u;
++                        if (bad == 3) x.clear_value[NM_ATT_DS_STENCIL_OFFSET_4K] += 4096u;
++                        assert(emit(x, mode, load, bad == 4 ? 4u : 1u, w) != NM_EMIT_OK);
++                    }
++                }
++        }
++
++        assert(nm_a740_compute_d32s8_mip_layout(16, 16, 4, &ml) == NM_EMIT_OK);
++        NmA740TextureDescParams tp{};
++        tp.gpu_va = base; tp.width = 16; tp.height = 16; tp.depth_or_layers = 1; tp.mip_levels = 4;
++        tp.stride_bytes = ml.depth_pitch[0]; tp.array_pitch_bytes = ml.slice_bytes;
++        tp.pixel_format = NM_FMT_DEPTH32_FLOAT; tp.layout = NM_LAYOUT_TILED_6_3;
++        tp.tex_type = NM_A740_TEX_2D; tp.sample_count = 1;
++        uint32_t dw[16]{};
++        assert(nm_a740_pack_texture_descriptor(&tp, dw) == NM_EMIT_OK);
++        assert((dw[0] & A6XX_TEX_MEMOBJ_0_MIPLVLS__MASK) == A6XX_TEX_MEMOBJ_0_MIPLVLS(3u));
++        assert((dw[2] & A6XX_TEX_MEMOBJ_2_PITCHALIGN__MASK) == A6XX_TEX_MEMOBJ_2_PITCHALIGN(2u));
++        assert((dw[3] & A6XX_TEX_MEMOBJ_3_TILE_ALL) != 0u && dw[4] == static_cast<uint32_t>(base));
++        NmA740TextureDescParams sp = tp;
++        sp.gpu_va = base + ml.stencil_offset[0]; sp.stride_bytes = ml.stencil_pitch[0];
++        sp.pixel_format = NM_FMT_STENCIL8;
++        assert(nm_a740_pack_texture_descriptor(&sp, dw) == NM_EMIT_OK);
++        assert((dw[2] & A6XX_TEX_MEMOBJ_2_PITCHALIGN__MASK) == A6XX_TEX_MEMOBJ_2_PITCHALIGN(1u));
++        NmA740TextureDescParams no = tp;
++        no.pixel_format = NM_FMT_RGBA8_UNORM;
++        assert(nm_a740_pack_texture_descriptor(&no, dw) != NM_EMIT_OK);
++        no = tp; no.depth_or_layers = 2; no.tex_type = NM_A740_TEX_2D_ARRAY;
++        assert(nm_a740_pack_texture_descriptor(&no, dw) != NM_EMIT_OK);
++        std::printf("PASS: D32F_S8 mip pyramid layout / GMEM+SYSMEM bases / descriptors\n");
++    }
+     std::printf("PASS: pm4_a740_test (Compute/Blit/Sysmem3D/BindlessDesc/GMEM-L2/UBWC4-L3/MSAA4x-VP16-L5/L67/L8A/Phase5A-GmemFusion/P0-1-LinkageSysvals/Run3-BlendVtx/Run4-BR-Init-BGR10A2/Run5-Frame2/AuditV6-PassA/Run7-HighDrawPassSplit/Run8-Stencil8-D32S8-BFStencil/InProcessEmitParity/RG11B10ClearRNE/Run18-PrimRestart-GmemTileReset-DescSwiz/MesaFlushOrder/NM02-GmemIB2/NM04a-UnalignedPreload-SDS-NoReloc/FbFetchFsTexOrder-FusedSdsSeam/Packed16Formats/Rgb9e5Snorm16Clear/GmemScissorClip/BoRefIndex/PacketCapacity/BC1toBC7-BlockDescLayoutBlit/FsPrefetchAfterPipeBind/#164+#179+#199+#214+#225+#228+#237+#240+#546, ASan/UBSan clean)\n");
+     return 0;
+ }
+diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+index 82d0eea..49646e0 100644
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -8567,6 +8567,9 @@ @interface NMV2Texture : NMV2Object <MTLTexture> {
+     uint8_t _swizzle[4];
+     NmV2LinearMipLayout _mipLayout;
+     BOOL _hasMipLayout;
++    NmA740DsMipLayout _dsMip;
++    BOOL _hasDsMip;
++    uint32_t _dsPlane; // 0 combined, 1 depth, 2 stencil
+     uint16_t _nmPixelFormat;
+     uint16_t _layout;
+     uint32_t _hwSampleCount;
+@@ -8608,6 +8611,29 @@ static inline uint32_t nm_v2_tex_hw_sample_count(NMV2Texture *tex) {
+     return (tex->_desc && tex->_desc.sampleCount) ? (uint32_t)tex->_desc.sampleCount : 1u;
+ }
+ 
++static inline void nm_v2_set_ds_mip_attachment(NMV2Texture *t, NmV2RenderAttachmentDesc *a) {
++    if (!t || !t->_hasDsMip || t->_dsPlane != 0u || t->_baseMipLevel >= t->_dsMip.mip_levels) return;
++    const NSUInteger l = t->_baseMipLevel;
++    a->clear_value[NM_ATT_DS_STENCIL_OFFSET_4K] =
++        (t->_dsMip.stencil_offset[l] - t->_dsMip.depth_offset[l]) >> 12u;
++    a->clear_value[NM_ATT_DS_STENCIL_PITCH] = t->_dsMip.stencil_pitch[l];
++}
++// The C++ and Rust tables must agree before a view is usable.
++static int32_t nm_v2_create_ds_mip_view(NmV2Device *dev, const NmV2ResourceInfo &root,
++                                        uint32_t mips, uint32_t level, uint32_t count, uint32_t plane,
++                                        uint64_t off, uint64_t bytes, uint32_t stride,
++                                        NmV2ResourceInfo *out) {
++    const int32_t rc = nm_v2_resource_create_ds_mip_view(
++        dev, root.token_id, root.token_generation, root.token_kind, root.token_flags,
++        NM_RES_TEXTURE_VIEW, mips, level, count, plane, out);
++    if (rc != NM_V2_OK) return rc;
++    if (out->gpu_va == root.gpu_va + off && out->size_bytes == bytes && out->stride_bytes == stride)
++        return NM_V2_OK;
++    nm_v2_resource_destroy(dev, out->token_id, out->token_generation, out->token_kind, out->token_flags);
++    *out = NmV2ResourceInfo{};
++    return NM_V2_ERR_UNSUPPORTED;
++}
++
+ @interface NMV2Heap : NMV2Object <MTLHeap> {
+ @public
+     NMV2Lock _lock;
+@@ -13165,7 +13191,7 @@ - (void)getBytes:(void *)pixelBytes
+     const BOOL isX32Stencil8View =
+         (sEnableD32FS8Views &&
+          (uint64_t)pixelFormat == 261ULL /* MTLPixelFormatX32_Stencil8 */ &&
+-         parentFmt == NM_FMT_DEPTH32_FLOAT_STENCIL8 &&
++         (parentFmt == NM_FMT_DEPTH32_FLOAT_STENCIL8 || (_hasDsMip && _dsPlane == 2u)) &&
+          _layout == NM_LAYOUT_TILED_6_3);
+     const BOOL isD32PlaneView =
+         (sEnableD32FS8Views &&
+@@ -13224,6 +13250,40 @@ - (void)getBytes:(void *)pixelBytes
+     const NSUInteger viewW = (_desc.width >> levelRange.location) ? (_desc.width >> levelRange.location) : 1;
+     const NSUInteger viewH = (_desc.height >> levelRange.location) ? (_desc.height >> levelRange.location) : 1;
+ 
++    const BOOL dsMipView = _hasDsMip;
++    uint32_t dsPlane = 0u;
++    uint64_t dsRootOffset = 0ULL;
++    NmV2ResourceInfo dsRoot{};
++    if (dsMipView) {
++        const NSUInteger first = _baseMipLevel + levelRange.location;
++        const NSUInteger last = first + levelRange.length - 1u;
++        BOOL ok = textureType == MTLTextureType2D && sliceRange.location == 0 &&
++                  sliceRange.length == 1 && last < _dsMip.mip_levels;
++        if (viewFmt == NM_FMT_DEPTH32_FLOAT_STENCIL8 && _dsPlane == 0u) dsPlane = 0u;
++        else if (viewFmt == NM_FMT_DEPTH32_FLOAT && _dsPlane != 2u) dsPlane = 1u;
++        else if (viewFmt == NM_FMT_STENCIL8 && _dsPlane != 1u) dsPlane = 2u;
++        else ok = NO;
++        NMV2Texture *root = self;
++        while (root->_parentTexture) root = root->_parentTexture;
++        NMV2_LOCK_RAW(root->_purgeLock) { dsRoot = root->_res; }
++        if (!ok || !root->_hasDsMip || dsRoot.token_id == 0) {
++            nm_v2_oslog_err("newTextureView:%lu -> nil (ds_mip_view_unsupported type=%lu level=%lu+%lu)",
++                            (unsigned long)pixelFormat, (unsigned long)textureType,
++                            (unsigned long)first, (unsigned long)levelRange.length);
++            return nil;
++        }
++        const BOOL s = (dsPlane == 2u);
++        dsRootOffset = s ? _dsMip.stencil_offset[first] : _dsMip.depth_offset[first];
++        const uint64_t end = (dsPlane == 1u)
++            ? (uint64_t)_dsMip.depth_offset[last] + _dsMip.depth_size[last]
++            : (uint64_t)_dsMip.stencil_offset[last] + _dsMip.stencil_size[last];
++        viewBytes = end - dsRootOffset;
++        viewOffset = dsRoot.gpu_va + dsRootOffset - parentRes.gpu_va;
++        hwW = (uint32_t)viewW;
++        hwH = (uint32_t)viewH;
++        hwStride = s ? _dsMip.stencil_pitch[first] : _dsMip.depth_pitch[first];
++        minLod = 0.0f;
++    } else
+     if (_layout == NM_LAYOUT_UBWC_4) {
+         // Contract 7: UBWC_4 views only allow full-surface format/swizzle reinterpret.
+         if (levelRange.location != 0 || levelRange.length != parentMips ||
+@@ -13301,7 +13361,12 @@ - (void)getBytes:(void *)pixelBytes
+     }
+ 
+     NmV2ResourceInfo viewInfo{};
+-    const int32_t vrc = nm_v2_resource_create_view_with_layout(
++    const int32_t vrc = dsMipView
++        ? nm_v2_create_ds_mip_view(dev, dsRoot, _dsMip.mip_levels,
++                                   (uint32_t)(_baseMipLevel + levelRange.location),
++                                   (uint32_t)levelRange.length, dsPlane,
++                                   dsRootOffset, viewBytes, hwStride, &viewInfo)
++        : nm_v2_resource_create_view_with_layout(
+             dev, parentRes.token_id, parentRes.token_generation, parentRes.token_kind, parentRes.token_flags,
+             NM_RES_TEXTURE_VIEW, _layout, viewOffset, viewBytes,
+             viewFmt, (uint32_t)viewW, (uint32_t)viewH, hwStride, &viewInfo);
+@@ -13373,6 +13438,9 @@ - (void)getBytes:(void *)pixelBytes
+     view->_hwDescMips = hwMips;
+     view->_minLodClamp = minLod;
+     view->_mipLayout = _mipLayout;
++    view->_dsMip = _dsMip;
++    view->_hasDsMip = _hasDsMip;
++    view->_dsPlane = dsPlane;
+     view->_hasMipLayout = (_hasMipLayout && (levelRange.length > 1 || sliceRange.length > 1 || textureType == MTLTextureType3D));
+     view->_nmPixelFormat = viewFmt;
+     view->_layout = _layout;
+@@ -13385,6 +13453,10 @@ - (void)getBytes:(void *)pixelBytes
+     for (int c = 0; c < 4; ++c) {
+         view->_swizzle[c] = nm_v2_compose_tex_swizzle(childSwiz[c], _swizzle);
+     }
++    if (dsMipView) {
++        uint32_t words[16];
++        if (![view _packA740Descriptor:words]) return nil;
++    }
+     return view;
+ }
+ - (id<MTLTexture>)newTextureViewWithPixelFormat:(MTLPixelFormat)pixelFormat
+@@ -22962,6 +23034,7 @@ - (void)waitUntilCompleted {
+         rp.depth_stencil.load_action = nm_v2_map_load_action(depthAtt.loadAction);
+         rp.depth_stencil.store_action = dStore;
+         rp.depth_stencil.clear_value[0] = nm_v2_f32_bits(depthAtt.clearDepth);
++        nm_v2_set_ds_mip_attachment(dtex, &rp.depth_stencil);
+         depth0Tex = dtex;
+         if (passTextureCount < 20u) passTextures[passTextureCount++] = dtex;
+     }
+@@ -23196,6 +23269,7 @@ - (void)waitUntilCompleted {
+             rp.depth_stencil.load_action = NM_LOAD_ACTION_DONT_CARE;
+             rp.depth_stencil.store_action = NM_STORE_ACTION_DONT_CARE;
+             rp.depth_stencil.clear_value[0] = nm_v2_f32_bits(1.0);
++            nm_v2_set_ds_mip_attachment(stex, &rp.depth_stencil);
+             stencil0Tex = stex;
+             stencil0Stores = (sStore != NM_STORE_ACTION_DONT_CARE);
+             if (passTextureCount < 20u) passTextures[passTextureCount++] = stex;
+@@ -23231,6 +23305,15 @@ - (void)waitUntilCompleted {
+     rp.render_width = derivedWidth;
+     rp.render_height = derivedHeight;
+     rp.sample_count = passSampleCount ? passSampleCount : 1u;
++    NMV2Texture *dsPass = depth0Tex ? depth0Tex : stencil0Tex;
++    if (dsPass && dsPass->_hasDsMip &&
++        (renderArrayLen > 1u || derivedWidth > dsPass->_desc.width || derivedHeight > dsPass->_desc.height)) {
++        NMV2_LOCK(self) {
++            _error = nm_make_error(NM_V2_ERR_UNSUPPORTED,
++                                   @"render area or array length exceeds the depth/stencil mip level");
++        }
++        return nil;
++    }
+ 
+     NMV2Buffer *visBuf = nil;
+     NmV2VisibilityPassDesc visDesc{};
+@@ -30033,6 +30116,11 @@ - (void)endEncoding {
+                      c.src->_layout == NM_LAYOUT_TILED_6_3 && c.dst->_layout == NM_LAYOUT_TILED_6_3 &&
+                      (c.aspectMask == 1u || c.aspectMask == 2u));
+                 if (singlePlaneD32S8) {
++                    if (c.src->_hasDsMip || c.dst->_hasDsMip) {
++                        [self _recordError:NM_V2_ERR_UNSUPPORTED
++                                   message:@"single-plane resolve of mipped D32S8 is unsupported"];
++                        continue;
++                    }
+                     if (blit) {
+                         [blit endEncoding];
+                         blit = nil;
+@@ -32027,8 +32115,21 @@ static void nm_v2_log_nil_tex(const char *method, const char *reason,
+     }
+ 
+     if (isDepthStencil) {
+-        // D1-P0.3: Tiled 6_3 depth/stencil mip pyramids are not yet implemented; reject mips > 1 honestly.
+-        if (mips > 1 || is3D) {
++        // Only 1x 2D Private D32F_S8 pyramids are implemented; reject the rest honestly.
++        // The mip rule is measured on X1-45 only; other chips keep rejecting the pyramid.
++#if defined(NM_V2_HOST_TEST)
++        const BOOL dsMipChip = YES;
++#else
++        const BOOL dsMipChip = (st->_devInfo.chip_id == NM_ADRENO_X1_45_CHIP_ID);
++#endif
++        NmA740DsMipLayout dsMip{};
++        const BOOL dsPyramid =
++            dsMipChip && mips > 1 && !is3D && fmt == NM_FMT_DEPTH32_FLOAT_STENCIL8 &&
++            reqSampleCount == 1 && sampleCount == 1 && layers == 1 &&
++            desc.textureType == MTLTextureType2D && desc.storageMode == MTLStorageModePrivate &&
++            nm_a740_compute_d32s8_mip_layout((uint32_t)desc.width, (uint32_t)desc.height,
++                                             (uint32_t)mips, &dsMip) == NM_EMIT_OK;
++        if ((mips > 1 && !dsPyramid) || is3D) {
+             nm_v2_log_nil_tex("newTextureWithDescriptor:", "tiled63_depth_mips_unsupported", desc, fmt, 0);
+             return nil;
+         }
+@@ -32039,6 +32140,11 @@ static void nm_v2_log_nil_tex(const char *method, const char *reason,
+             nm_v2_log_nil_tex("newTextureWithDescriptor:", "tiled63_layout_err", desc, fmt, (int32_t)tst);
+             return nil;
+         }
++        if (dsPyramid) {
++            tiled.pixel_pitch = dsMip.depth_pitch[0];
++            tiled.layer_size = dsMip.slice_bytes;
++            tiled.total_bo_bytes = dsMip.slice_bytes;
++        }
+         NmV2ResourceInfo info{};
+         uint64_t poolEpoch = 0ULL;
+         const BOOL poolEligible = (layers == 1 &&
+@@ -32121,6 +32227,15 @@ static void nm_v2_log_nil_tex(const char *method, const char *reason,
+             tex->_ownedPoolAllocBytes = tiled.total_bo_bytes;
+         }
+         nm_v2_init_swizzle_from_channels(desc.swizzle, tex->_swizzle);
++        if (dsPyramid) {
++            tex->_dsMip = dsMip;
++            tex->_hasDsMip = YES;
++            uint32_t words[16];
++            if (![tex _packA740Descriptor:words]) {
++                nm_v2_log_nil_tex("newTextureWithDescriptor:", "ds_mip_descriptor_err", desc, fmt, 0);
++                return nil;
++            }
++        }
+         return tex;
+     }
+ 
+diff --git a/objc/NativeAdrenoMetalV2/NativeMetalV2FFI.h b/objc/NativeAdrenoMetalV2/NativeMetalV2FFI.h
+index 79c7b5e..65b9547 100644
+--- a/objc/NativeAdrenoMetalV2/NativeMetalV2FFI.h
++++ b/objc/NativeAdrenoMetalV2/NativeMetalV2FFI.h
+@@ -132,6 +132,9 @@ int32_t nm_v2_resource_create_view_with_layout(NmV2Device *dev,
+                                                uint16_t pixel_format, uint32_t width,
+                                                uint32_t height, uint32_t stride_bytes,
+                                                NmV2ResourceInfo *out_res);
++int32_t nm_v2_resource_create_ds_mip_view(NmV2Device *dev, uint64_t root_id, uint32_t root_gen,
++    uint16_t root_kind, uint16_t root_flags, uint16_t view_kind, uint32_t mips,
++    uint32_t level, uint32_t count, uint32_t plane, NmV2ResourceInfo *out_res);
+ int32_t nm_v2_resource_alloc_in_heap(NmV2Device *dev,
+                                      uint64_t heap_id, uint32_t heap_gen,
+                                      uint16_t heap_kind, uint16_t heap_flags,
+diff --git a/objc/NativeAdrenoMetalV2/tests/nmv2_objc_runtime_test.mm b/objc/NativeAdrenoMetalV2/tests/nmv2_objc_runtime_test.mm
+index 514192c..7fa8427 100644
+--- a/objc/NativeAdrenoMetalV2/tests/nmv2_objc_runtime_test.mm
++++ b/objc/NativeAdrenoMetalV2/tests/nmv2_objc_runtime_test.mm
+@@ -766,6 +766,83 @@ static void test_windowserver_linear_textures_all_geometries(id<MTLDevice> dev)
+ // registry ID of the host's own GPU device; on the tablet the ID is this driver's accelerator.
+ extern "C" void nm_v2_host_test_set_registry_id(id<MTLDevice> device, uint64_t registryID);
+ 
++static NmV2ResourceInfo ds_mip_res(id tex) {
++    NmV2ResourceInfo r{};
++    Ivar iv = class_getInstanceVariable([tex class], "_res");
++    assert(iv != nullptr);
++    memcpy(&r, (const uint8_t *)(__bridge const void *)tex + ivar_getOffset(iv), sizeof(r));
++    return r;
++}
++static bool ds_mip_reg_only(const std::vector<uint32_t> &w, uint32_t n, uint32_t reg, uint32_t want) {
++    bool seen = false;
++    for (uint32_t i = 0; i < n;) {
++        const uint32_t type = w[i] >> 28u, cnt = type == 4u ? (w[i] & 0x7Fu) : (w[i] & 0x7FFFu);
++        if (type == 4u) for (uint32_t k = 0; k < cnt; ++k)
++            if (((w[i] >> 8u) & 0x3FFFFu) + k == reg) {
++                const uint32_t v = w[i + 1u + k];
++                if (v != 0u && v != want) return false; // zero = unused reset value
++                seen = seen || v == want;
++            }
++        i += 1u + cnt;
++    }
++    return seen;
++}
++// The texture Weather's VFX render target pool asks for.
++static void test_depth_stencil_mip_pyramid(id<MTLDevice> dev) {
++    MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float_Stencil8
++                                                                                width:16 height:16 mipmapped:NO];
++    d.mipmapLevelCount = 4;
++    d.storageMode = MTLStorageModePrivate;
++    d.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
++    id<MTLTexture> t = [dev newTextureWithDescriptor:d];
++    assert(t != nil && t.mipmapLevelCount == 4);
++    const uint64_t va = ds_mip_res(t).gpu_va;
++    struct V { MTLPixelFormat f; NSUInteger l, n; uint64_t off, bytes; };
++    const V vs[] = {{MTLPixelFormatDepth32Float_Stencil8, 1, 1, 0x1000, 0x5000},
++                    {MTLPixelFormatDepth32Float, 0, 4, 0, 0x4000},
++                    {MTLPixelFormatX32_Stencil8, 0, 4, 0x4000, 0x4000},
++                    {MTLPixelFormatX32_Stencil8, 2, 1, 0x6000, 0x1000}};
++    for (const V &v : vs) {
++        id<MTLTexture> x = [t newTextureViewWithPixelFormat:v.f textureType:MTLTextureType2D
++                                                     levels:NSMakeRange(v.l, v.n) slices:NSMakeRange(0, 1)];
++        assert(x != nil && x.width == (16u >> v.l));
++        assert(ds_mip_res(x).gpu_va == va + v.off && ds_mip_res(x).size_bytes == v.bytes);
++    }
++    id<MTLTexture> s = [t newTextureViewWithPixelFormat:MTLPixelFormatX32_Stencil8 textureType:MTLTextureType2D
++                                                levels:NSMakeRange(0, 4) slices:NSMakeRange(0, 1)];
++    id<MTLTexture> s1 = [s newTextureViewWithPixelFormat:MTLPixelFormatX32_Stencil8 textureType:MTLTextureType2D
++                                                 levels:NSMakeRange(1, 1) slices:NSMakeRange(0, 1)];
++    assert(s1 != nil && ds_mip_res(s1).gpu_va == va + 0x5000);
++
++    id<MTLCommandQueue> q = [dev newCommandQueue];
++    for (NSUInteger l = 0; l < 4; ++l) {
++        MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
++        rp.depthAttachment.texture = t; rp.depthAttachment.level = l;
++        rp.depthAttachment.loadAction = MTLLoadActionClear; rp.depthAttachment.storeAction = MTLStoreActionStore;
++        rp.stencilAttachment.texture = t; rp.stencilAttachment.level = l;
++        rp.stencilAttachment.loadAction = MTLLoadActionClear; rp.stencilAttachment.storeAction = MTLStoreActionStore;
++        id<MTLCommandBuffer> cb = [q commandBuffer];
++        id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:rp];
++        assert(e != nil);
++        [e endEncoding]; [cb commit]; [cb waitUntilCompleted];
++        assert(cb.status == MTLCommandBufferStatusCompleted && cb.error == nil);
++        std::vector<uint32_t> w(16384, 0u);
++        uint32_t n = 0u;
++        assert(nm_v2_host_test_emit_last_batch_pm4(dev, w.data(), (uint32_t)w.size(), &n) && n <= w.size());
++        // RB_DEPTH_BUFFER_BASE / RB_STENCIL_BUFFER_BASE (low words).
++        assert(ds_mip_reg_only(w, n, 0x8875u, (uint32_t)(va + 0x1000u * l)));
++        assert(ds_mip_reg_only(w, n, 0x8884u, (uint32_t)(va + 0x4000u + 0x1000u * l)));
++    }
++    MTLRenderPassDescriptor *big = [MTLRenderPassDescriptor renderPassDescriptor];
++    big.depthAttachment.texture = t; big.depthAttachment.level = 2;
++    big.renderTargetWidth = 16; big.renderTargetHeight = 16;
++    assert([[q commandBuffer] renderCommandEncoderWithDescriptor:big] == nil);
++
++    MTLTextureDescriptor *n1 = [d copy]; n1.pixelFormat = MTLPixelFormatDepth32Float;
++    MTLTextureDescriptor *n2 = [d copy]; n2.storageMode = MTLStorageModeShared;
++    MTLTextureDescriptor *n3 = [d copy]; n3.textureType = MTLTextureType2DArray; n3.arrayLength = 2;
++    for (MTLTextureDescriptor *bad in @[n1, n2, n3]) assert([dev newTextureWithDescriptor:bad] == nil);
++}
+ static void test_shared_texture_handle_roundtrip(id<MTLDevice> dev) {
+     assert(((BOOL (*)(id, SEL))objc_msgSend)(dev, sel_registerName("supportsSharedTextureHandles")));
+     id<MTLDevice> hostGpu = MTLCreateSystemDefaultDevice();
+@@ -4627,6 +4704,7 @@ int main() {
+         NMV2_RUN_TEST(test_r9_air_compiler_idle_teardown);
+ #endif
+         NMV2_RUN_TEST(test_depth_stencil_buffer_texture_copies, dev);
++        NMV2_RUN_TEST(test_depth_stencil_mip_pyramid, dev);
+         NMV2_RUN_TEST(test_argument_encoder_tier2_encoding, dev);
+         NMV2_RUN_TEST(test_r11_gl_drawable_vendor_and_spi_surface, dev);
+         NMV2_RUN_TEST(test_r11b_mtlb_wrap_reflection_and_glir_path, dev);
+diff --git a/rust/metal-plan/src/layout.rs b/rust/metal-plan/src/layout.rs
+index ceecef7..7e9a880 100644
+--- a/rust/metal-plan/src/layout.rs
++++ b/rust/metal-plan/src/layout.rs
+@@ -502,6 +502,43 @@ pub fn validate_tiled63_surface(
+     Some(tiled)
+ }
+ 
++pub const D32S8_MAX_MIPS: usize = 15;
++#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
++pub struct D32S8MipLayout {
++    pub mip_levels: u32,
++    pub slice_bytes: u32,
++    pub offset: [[u32; D32S8_MAX_MIPS]; 2], // [0] depth, [1] stencil
++    pub pitch: [[u32; D32S8_MAX_MIPS]; 2],
++    pub size: [[u32; D32S8_MAX_MIPS]; 2],
++}
++
++/// Bit-exact mirror of `nm_a740_compute_d32s8_mip_layout`.
++pub fn compute_d32s8_mip_layout(width: u32, height: u32, mips: u32) -> Option<D32S8MipLayout> {
++    let max_dim = width.max(height);
++    if width == 0 || height == 0 || max_dim > 16384 || mips == 0
++        || mips as usize > D32S8_MAX_MIPS || (max_dim >> (mips - 1)) == 0
++    {
++        return None;
++    }
++    let mut out = D32S8MipLayout { mip_levels: mips, ..Default::default() };
++    let mut cursor = 0u64;
++    for (p, fmt) in [PixelFormat::Depth32Float, PixelFormat::Stencil8].into_iter().enumerate() {
++        let p0 = compute_tiled63_layout(width, height, fmt as u16, 1, 1)?;
++        for l in 0..mips as usize {
++            let pitch = align_up_u32((p0.pixel_pitch >> l).max(1), p0.pitch_align_bytes);
++            let rows = align_up_u32((height >> l).max(1), p0.height_align);
++            let bytes = u64::from(rows) * u64::from(pitch);
++            out.offset[p][l] = u32::try_from(cursor).ok()?;
++            out.pitch[p][l] = pitch;
++            out.size[p][l] = u32::try_from(bytes).ok()?;
++            cursor += bytes;
++        }
++        cursor = align_up_u64(cursor, ADRENO740_UBWC_BASE_ALIGN);
++    }
++    out.slice_bytes = u32::try_from(cursor).ok()?;
++    Some(out)
++}
++
+ pub const ADRENO740_MAX_MIP_LEVELS: usize = 15;
+ 
+ /// Exact Adreno 740 linear mipmap + array-layer layout matching `nm_a740_compute_linear_mip_layout`
+@@ -1527,6 +1564,18 @@ mod x1_45_tests {
+     use super::*;
+     use native_metal_schema::ADRENO_X1_85_CHIP_ID;
+ 
++    #[test]
++    fn d32s8_mip_layout_matches_mesa_numbers() {
++        let l = compute_d32s8_mip_layout(257, 257, 4).unwrap();
++        assert_eq!(l.offset[0][..4], [0, 348160, 446464, 479232]);
++        assert_eq!(l.pitch[0][..4], [1280, 768, 512, 256]);
++        assert_eq!(l.offset[1][..4], [487424, 598016, 630784, 638976]);
++        assert_eq!(l.pitch[1][..4], [384, 256, 128, 128]);
++        assert_eq!(l.slice_bytes, 643072);
++        assert_eq!(compute_d32s8_mip_layout(16, 16, 4).unwrap().slice_bytes, 32768);
++        assert!(compute_d32s8_mip_layout(16, 16, 6).is_none());
++    }
++
+     #[test]
+     fn gmem_usable_bytes_by_chip_id() {
+         assert_eq!(gmem_usable_bytes_for_chip(ADRENO740_CHIP_ID), 0x002F_4000);
+diff --git a/rust/native-metal-v2-ffi/src/lib.rs b/rust/native-metal-v2-ffi/src/lib.rs
+index 545d490..6bb7022 100644
+--- a/rust/native-metal-v2-ffi/src/lib.rs
++++ b/rust/native-metal-v2-ffi/src/lib.rs
+@@ -1813,6 +1813,39 @@ pub extern "C" fn nm_v2_resource_alloc_ex(
+     })
+ }
+ 
++#[derive(Clone, Copy)]
++struct DsMipView { mips: u32, level: u32, count: u32, plane: u32 } // 0 both, 1 depth, 2 stencil
++
++fn resolve_ds_mip_view(p: &NmResourceDescriptor, samples: u32, v: DsMipView)
++    -> Option<(u64, u64, u16, u32, u32, u32)> {
++    if p.layout != ImageLayout::Tiled6_3 as u16
++        || p.pixel_format != PixelFormat::Depth32FloatStencil8 as u16
++        || samples != 1 || v.count == 0 || v.plane > 2
++    {
++        return None;
++    }
++    let t = metal_plan::compute_d32s8_mip_layout(p.width, p.height, v.mips)?;
++    let end = v.level.checked_add(v.count)?;
++    if end > v.mips || p.stride_bytes != t.pitch[0][0]
++        || p.gpu_addr.size_bytes < u64::from(t.slice_bytes)
++    {
++        return None;
++    }
++    let (k, last) = (v.level as usize, end as usize - 1);
++    let first_plane = usize::from(v.plane == 2);
++    let last_plane = usize::from(v.plane != 1);
++    let start = u64::from(t.offset[first_plane][k]);
++    let stop = u64::from(t.offset[last_plane][last]) + u64::from(t.size[last_plane][last]);
++    let fmt = match v.plane {
++        1 => PixelFormat::Depth32Float,
++        2 => PixelFormat::Stencil8,
++        _ => PixelFormat::Depth32FloatStencil8,
++    };
++    Some((start, stop - start, fmt as u16, (p.width >> v.level).max(1),
++          (p.height >> v.level).max(1), t.pitch[first_plane][k]))
++}
++
++#[allow(clippy::too_many_arguments)]
+ fn resource_create_view_impl(
+     dev: *mut NmV2Device,
+     parent_id: u64,
+@@ -1828,6 +1861,7 @@ fn resource_create_view_impl(
+     height: u32,
+     stride_bytes: u32,
+     out_res: *mut NmV2ResourceInfo,
++    ds_mip: Option<DsMipView>,
+ ) -> i32 {
+     if dev.is_null() || out_res.is_null() || parent_id == 0 || view_size_bytes == 0 {
+         return NM_V2_ERR_INVALID_ARG;
+@@ -1859,11 +1893,32 @@ fn resource_create_view_impl(
+         );
+         return NM_V2_ERR_FAULT;
+     }
++    let ds_sel = match ds_mip {
++        None => None,
++        Some(v) => {
++            let samples = g.tiled_sample_counts.get(&parent_desc.token.id).copied().unwrap_or(1);
++            let sel = if g.root_bo_token(parent_tok) == parent_tok {
++                resolve_ds_mip_view(&parent_desc, samples, v)
++            } else {
++                None
++            };
++            if sel.is_none() {
++                g.last_error = format!("invalid D32S8 mip view level={} count={} mips={} plane={}",
++                                       v.level, v.count, v.mips, v.plane);
++                return NM_V2_ERR_UNSUPPORTED;
++            }
++            sel
++        }
++    };
++    let (byte_offset, view_size_bytes, pixel_format, width, height, stride_bytes) = ds_sel
++        .unwrap_or((byte_offset, view_size_bytes, pixel_format, width, height, stride_bytes));
+     // Contract 7: UBWC_4 parents only allow full-surface same-layout views (format/swizzle
+     // reinterpret); TILE6_3 parents allow full-surface views OR level-0 slice views aligned to
+     // the A740 macrotile `layer_size` (e.g. RenderBox/QuartzCore multi-slice Stencil8/D32S8).
+     // Linear or arbitrary sub-range views over tiled/UBWC backing are strictly rejected.
+-    if parent_desc.layout == ImageLayout::Ubwc4 as u16
++    if ds_sel.is_some() {
++        // resolve_ds_mip_view already derived and bounded every field from the root.
++    } else if parent_desc.layout == ImageLayout::Ubwc4 as u16
+         || parent_desc.layout == ImageLayout::Tiled6_3 as u16
+     {
+         let parent_blk = metal_plan::format_block_info(parent_desc.pixel_format);
+@@ -2096,10 +2151,25 @@ pub extern "C" fn nm_v2_resource_create_view(
+             height,
+             stride_bytes,
+             out_res,
++            None,
+         )
+     })
+ }
+ 
++/// View of a mipped D32F_S8 root. Offsets come from the shared layout, never from the caller.
++#[unsafe(no_mangle)]
++#[allow(clippy::too_many_arguments)]
++pub extern "C" fn nm_v2_resource_create_ds_mip_view(
++    dev: *mut NmV2Device, root_id: u64, root_gen: u32, root_kind: u16, root_flags: u16,
++    view_kind: u16, mips: u32, level: u32, count: u32, plane: u32,
++    out_res: *mut NmV2ResourceInfo,
++) -> i32 {
++    guard_ffi(|| resource_create_view_impl(
++        dev, root_id, root_gen, root_kind, root_flags, view_kind,
++        ImageLayout::Tiled6_3 as u16, 0, 1, 0, 0, 0, 0, out_res,
++        Some(DsMipView { mips, level, count, plane })))
++}
++
+ /// Phase 3 Layer 6: Creates a zero-copy texture view with explicit layout preservation
+ /// (enabling sRGB/swizzle views over UBWC_4 / TILE6_3 surfaces as well as Linear mip/slice views).
+ #[unsafe(no_mangle)]
+@@ -2136,6 +2206,7 @@ pub extern "C" fn nm_v2_resource_create_view_with_layout(
+             height,
+             stride_bytes,
+             out_res,
++            None,
+         )
+     })
+ }

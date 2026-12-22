@@ -11,13 +11,19 @@ MAC_HOST="${MAC_HOST:-mac-builder}"  # SSH alias of a Mac (Apple Silicon or Inte
 WORK_DIR="${X1_NM_WORK:-${X1E_NM_WORK:-x1-native-metal}}"
 X1_PHOTOS_XR="${X1_PHOTOS_XR:-${X1E_PHOTOS_XR:-0}}"
 X1_PHOTOS_XR_TRACE="${X1_PHOTOS_XR_TRACE:-${X1E_PHOTOS_XR_TRACE:-0}}"
+X1_PHOTOS_XR_X145_WS="${X1_PHOTOS_XR_X145_WS:-0}"
 mkdir -p "$OUT_LOCAL"
 
+# WindowServer XR import on X1-45. Separate from X1_PHOTOS_XR because a fault there affects the whole desktop.
+case "$X1_PHOTOS_XR_X145_WS" in
+  0|1) ;;
+  *) echo "X1_PHOTOS_XR_X145_WS must be 0 or 1" >&2; exit 2 ;;
+esac
 case "$X1_PHOTOS_XR_TRACE" in
   0|1) ;;
   *) echo "X1_PHOTOS_XR_TRACE must be 0 or 1" >&2; exit 2 ;;
 esac
-# Optional Photos XR compatibility (83ED / 26C60), off for the normal build.
+# Optional Photos XR compatibility (X1-85 / 26C60, X1-45 / 26C62), off for the normal build.
 case "$X1_PHOTOS_XR" in
   0|1) ;;
   *) echo "X1_PHOTOS_XR must be 0 or 1" >&2; exit 2 ;;
@@ -57,7 +63,7 @@ run_build() {
       mkdir -p "$HOME/$WORK_DIR/photos"
       cp "${PHOTOS_FILES[@]}" "$HOME/$WORK_DIR/photos/"
     fi
-    X1_PHOTOS_XR="$X1_PHOTOS_XR" X1_PHOTOS_XR_TRACE="$X1_PHOTOS_XR_TRACE" \
+    X1_PHOTOS_XR="$X1_PHOTOS_XR" X1_PHOTOS_XR_TRACE="$X1_PHOTOS_XR_TRACE" X1_PHOTOS_XR_X145_WS="$X1_PHOTOS_XR_X145_WS" \
       SKIP_RUST="${SKIP_RUST:-0}" RUST_OPT_LEVEL="${RUST_OPT_LEVEL:-3}" WORK_DIR="$WORK_DIR" bash -s
   else
     scp -q "${HELPER_FILES[@]}" "$MAC_HOST":"~/$WORK_DIR/"
@@ -65,7 +71,7 @@ run_build() {
       ssh "$MAC_HOST" "mkdir -p ~/$WORK_DIR/photos"
       scp -q "${PHOTOS_FILES[@]}" "$MAC_HOST":"~/$WORK_DIR/photos/"
     fi
-    ssh "$MAC_HOST" "X1_PHOTOS_XR=$X1_PHOTOS_XR X1_PHOTOS_XR_TRACE=$X1_PHOTOS_XR_TRACE SKIP_RUST=${SKIP_RUST:-0} RUST_OPT_LEVEL=${RUST_OPT_LEVEL:-3} WORK_DIR=$WORK_DIR bash -s"
+    ssh "$MAC_HOST" "X1_PHOTOS_XR=$X1_PHOTOS_XR X1_PHOTOS_XR_TRACE=$X1_PHOTOS_XR_TRACE X1_PHOTOS_XR_X145_WS=$X1_PHOTOS_XR_X145_WS SKIP_RUST=${SKIP_RUST:-0} RUST_OPT_LEVEL=${RUST_OPT_LEVEL:-3} WORK_DIR=$WORK_DIR bash -s"
   fi
 }
 
@@ -166,7 +172,7 @@ done
 echo "==> [3/5] Compiling RustPacBoundary.c & NativeAdrenoMetalV2.mm (arm64e)..."
 xcrun clang "${COMMON_FLAGS[@]}" -std=c11 -c "$SRC/objc/NativeAdrenoMetalV2/RustPacBoundary.c" -o "$OBJ/RustPacBoundary.o" &
 compile_pids+=("$!")
-xcrun clang++ "${COMMON_FLAGS[@]}" -std=c++20 -DX1_PHOTOS_XR_TRACE="${X1_PHOTOS_XR_TRACE:-0}" -fobjc-arc -Wno-deprecated-declarations \
+xcrun clang++ "${COMMON_FLAGS[@]}" -std=c++20 -DX1_PHOTOS_XR_TRACE="${X1_PHOTOS_XR_TRACE:-0}" -DX1_PHOTOS_XR_X145_WS="${X1_PHOTOS_XR_X145_WS:-0}" -fobjc-arc -Wno-deprecated-declarations \
   -I"$OBJ" \
   -I"$OBJ/air" \
   -I"$SRC/objc/NativeAdrenoMetalV2" \

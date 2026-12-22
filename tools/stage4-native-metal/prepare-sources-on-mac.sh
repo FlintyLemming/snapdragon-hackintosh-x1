@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Lay out ~/x1-native-metal on a Mac (Apple Silicon or Intel x86_64) so build-bundle-on-mac.sh can build
-# NativeAdrenoMetalV2.bundle (v59 + compat + x145, universal Adreno X1-85 & X1-45).
+# NativeAdrenoMetalV2.bundle (v59 + compat + x145 + ds-mips + astc + rha, universal Adreno X1-85 & X1-45).
 #
-#   src/                 UniXNU/NativeMetal f884d7e (MIT) + v59 + compat + x145 (see LICENSE.NativeMetal)
+#   src/                 UniXNU/NativeMetal f884d7e (MIT) + v59 + compat + x145 + ds-mips + astc + rha (see LICENSE.NativeMetal)
 #   mesa/                Mesa 85fda3b36405 (MIT) + patches/mesa-85fda3b-x1-ir3.patch (ir3 offset / subgroup / preamble / atomic fixes)
 #   build-mesa-arm64e/   static arm64e Mesa compiler archives the bundle links against
 #   venv/                Python with meson's mako dependency
@@ -10,7 +10,9 @@
 # The v59 and Mesa patches are cumulative: they replace x1e-native-metal-all.patch, x1e-wave1-16-gpu-opt.patch,
 # trackA-rt-pass-opt.patch, ui-smoothness-6layer-b1-b4.patch and air-absdiff-and-opencl.patch, which are kept
 # only as history in history/. NativeMetal-x1-x145.patch layers universal runtime Adreno X1-45 (0x43030c00)
-# support on top of v59 + compat without altering Adreno 740/750/X1-85 paths.
+# support on top of v59 + compat without altering Adreno 740/750/X1-85 paths. NativeMetal-x1-ds-mips.patch
+# adds Depth32Float_Stencil8 mip pyramids, enabled on X1-45 only. NativeMetal-x1-astc.patch adds
+# the ASTC LDR and sRGB 2D formats. NativeMetal-x1-rha.patch imports '&RhA' (lossless RGBA16Float) IOSurfaces.
 #
 # Needs on the Mac: Xcode (macOS 27 SDK), Homebrew python (>= 3.10) meson ninja bison llvm@22 (or llvm), rustup nightly with rust-src.
 # Usage: MAC_HOST=<ssh alias of your Mac | local> tools/stage4-native-metal/prepare-sources-on-mac.sh [--force]
@@ -25,6 +27,9 @@ PATCH_FILES=(
   "$ROOT/tools/stage4-native-metal/patches/NativeMetal-x1-compat.patch"
   "$ROOT/tools/stage4-native-metal/patches/mesa-85fda3b-x1-ir3.patch"
   "$ROOT/tools/stage4-native-metal/NativeMetal-x1-x145.patch"
+  "$ROOT/tools/stage4-native-metal/patches/NativeMetal-x1-ds-mips.patch"
+  "$ROOT/tools/stage4-native-metal/patches/NativeMetal-x1-astc.patch"
+  "$ROOT/tools/stage4-native-metal/patches/NativeMetal-x1-rha.patch"
 )
 
 run_prepare() {
@@ -59,27 +64,28 @@ if [ ! -d src ]; then
   git -C src apply --whitespace=nowarn "$WORK/patches/NativeMetal-x1-v59.patch"
   git -C src apply --whitespace=nowarn "$WORK/patches/NativeMetal-x1-compat.patch"
   git -C src apply --whitespace=nowarn "$WORK/patches/NativeMetal-x1-x145.patch"
+  git -C src apply --whitespace=nowarn "$WORK/patches/NativeMetal-x1-ds-mips.patch"
+  git -C src apply --whitespace=nowarn "$WORK/patches/NativeMetal-x1-astc.patch"
+  git -C src apply --whitespace=nowarn "$WORK/patches/NativeMetal-x1-rha.patch"
 fi
 
-# Keep an old source directory intact if it lacks the paired compat + x145 stack.
-# Reverse-check the top-most x145 patch first, and also check compat via a temp index
-# or direct reverse-check so stacked patches touching the same files never false-fail.
+# Keep an old source directory intact if it lacks the compat + x145 + ds-mips + astc + rha stack.
+# The patches touch the same files, so reverse them in order on a temporary clone.
 check_stack() {
-  git -C src apply -R --check "$WORK/patches/NativeMetal-x1-x145.patch" 2>/dev/null || return 1
-  if git -C src apply -R --check "$WORK/patches/NativeMetal-x1-compat.patch" 2>/dev/null; then
-    return 0
-  fi
-  # If x145 touched lines adjacent to compat, verify compat reverses cleanly once x145 is unapplied on a temp copy.
-  local tmp
+  local tmp p rc=0
   tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-  git clone -q --no-hardlinks src "$tmp/src"
-  git -C src diff > "$tmp/dirty.patch"
-  if [ -s "$tmp/dirty.patch" ]; then
-    git -C "$tmp/src" apply --whitespace=nowarn "$tmp/dirty.patch" 2>/dev/null || return 1
-  fi
-  git -C "$tmp/src" apply -R --whitespace=nowarn "$WORK/patches/NativeMetal-x1-x145.patch" 2>/dev/null || return 1
-  git -C "$tmp/src" apply -R --check "$WORK/patches/NativeMetal-x1-compat.patch" 2>/dev/null
+  git clone -q --no-hardlinks src "$tmp/src" || rc=1
+  # Patches also add files; a private index with intent-to-add entries puts those in the diff too.
+  cp src/.git/index "$tmp/index" || rc=1
+  GIT_INDEX_FILE="$tmp/index" git -C src add -A -N || rc=1
+  GIT_INDEX_FILE="$tmp/index" git -C src diff --binary > "$tmp/dirty.patch"
+  [ "$rc" != 0 ] || git -C "$tmp/src" apply --whitespace=nowarn "$tmp/dirty.patch" 2>/dev/null || rc=1
+  for p in NativeMetal-x1-rha.patch NativeMetal-x1-astc.patch NativeMetal-x1-ds-mips.patch NativeMetal-x1-x145.patch NativeMetal-x1-compat.patch; do
+    [ "$rc" = 0 ] || break
+    git -C "$tmp/src" apply -R --whitespace=nowarn "$WORK/patches/$p" 2>/dev/null || rc=1
+  done
+  rm -rf "$tmp"
+  return "$rc"
 }
 if ! check_stack; then
   echo "Source tree needs a refresh. Save any local changes before preparing again with --force." >&2
@@ -149,5 +155,5 @@ CROSS_EOF
     src/freedreno/isa/libir3decode.a src/freedreno/isa/libir3encode.a src/util/blake3/libblake3.a \
     src/util/libmesa_util.a src/util/libmesa_util_simd.a
 fi
-echo "~/$WORK_DIR ready: NativeMetal f884d7e + v59 + compat + x145, Mesa 85fda3b + ir3 fixes"
+echo "~/$WORK_DIR ready: NativeMetal f884d7e + v59 + compat + x145 + ds-mips + astc + rha, Mesa 85fda3b + ir3 fixes"
 REMOTE_EOF

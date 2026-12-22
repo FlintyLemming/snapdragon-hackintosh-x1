@@ -16,11 +16,19 @@ Both `X1_PHOTOS_XR` and `X1_PHOTOS_XR_TRACE` default to `0` and take effect only
 
 The build script patches only the generated Objective-C++ frontend. It stops if the patch no longer matches the pinned v59 inputs. Back up the installed bundle and record its digest before replacing it. Verify the new signature, save your work and restart the graphical session. Confirm that Photos and WindowServer both load the new bundle. To roll back, restore the saved bundle or rebuild and install with `X1_PHOTOS_XR=0`. Verify the signature again and restart the graphical session.
 
+## Adreno X1-45 (X1407QA)
+
+Only two chip and system build pairs are supported: X1-85 with `26C60`, and X1-45 with `26C62`. XR stays off on any other pair.
+
+On X1-45, WindowServer does not read the XR surfaces shared by Photos by default. If Photos opens but thumbnails are blank, build with `X1_PHOTOS_XR_X145_WS=1`. This switch also defaults to `0` and only matters when `X1_PHOTOS_XR=1`.
+
+**Measured.** The host unit tests pass, and on an X1407QA (`26C62`) the XR build loads and creates a device. With the XR trace build installed (`X1_PHOTOS_XR_X145_WS=0`), Photos opens where it previously quit on launch, with no GPU reset. The library was empty during the test, so thumbnails, single photos and HDR are not verified. The device results below all come from the 83ED.
+
 ## Scope
 
 Only system Photos and WindowServer gain the XR capability query. Photos uses FP16 intermediate textures to write formats 552–555. WindowServer can test its own XR textures. External shared XR surfaces are read-only and require matching format, layout, write generation and seed. Surface metadata provides consistency checks without authenticating the sender.
 
-83ED is the test model. Runtime checks cover the kernel build, process identity and X1-85 chip. The synthetic Mac model is not used to identify the board. The renderer can compile Metal shaders before the gallery appears, so the Photos process on that device uses the Tier 2 argument-buffer compilation option across stages. The override excludes OpenCL and other applications. Only a missing Core Image name in a lookup without function constants can trigger an exact-name fallback in the original library.
+83ED is the test model. Runtime checks cover the process identity and the chip and system build pairs above. The synthetic Mac model is not used to identify the board. The renderer can compile Metal shaders before the gallery appears, so the Photos process on that device uses the Tier 2 argument-buffer compilation option across stages. The override excludes OpenCL and other applications. Only a missing Core Image name in a lookup without function constants can trigger an exact-name fallback in the original library.
 
 ### Two ways to store format 554
 

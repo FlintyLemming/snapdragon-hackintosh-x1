@@ -1,0 +1,27 @@
+diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+index 49646e0..2831a69 100644
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -32561,13 +32561,19 @@ - (NSMutableDictionary *)copyIOSurfaceSharedTextureProperties:(MTLTextureDescrip
+     // '&BGA' surfaces must use the same pitch (X1GopDisplay). Measured on WebKit's GPU process (2026-12-03): 446x367 bpr 28672,
+     // 484x128 bpr 31744, 512x367 bpr 32768.
+     // The surface reports 1 byte per element (its compressed accounting), so the 4 bytes come from the BGRA8 view asked for.
+-    if (surfFourCC == 0x26424741u /* '&BGA' */ && planeCount == 1 && plane == 0 && bpr >= 16u && (bpr % 16u) == 0u &&
+-        (rawMtlFmt == (uint64_t)MTLPixelFormatBGRA8Unorm || rawMtlFmt == (uint64_t)MTLPixelFormatBGRA8Unorm_sRGB)) {
++    // '&RhA' (lossless-compressed RGBA16Float, Core Animation's half-float layers) has the same layout at 8 bytes per pixel.
++    // Measured with CoreVideo on X1-45 (2026-12-21): 384x256 bpr 49152, 704x256 bpr 90112, 85x85 bpr 12288.
++    const size_t losslessBpp =
++        (surfFourCC == 0x26424741u /* '&BGA' */ &&
++         (rawMtlFmt == (uint64_t)MTLPixelFormatBGRA8Unorm || rawMtlFmt == (uint64_t)MTLPixelFormatBGRA8Unorm_sRGB)) ? 4u
++        : (surfFourCC == 0x26526841u /* '&RhA' */ && rawMtlFmt == (uint64_t)MTLPixelFormatRGBA16Float) ? 8u : 0u;
++    if (losslessBpp != 0u && planeCount == 1 && plane == 0 && bpr >= 16u && (bpr % 16u) == 0u) {
+         const size_t pw = IOSurfaceGetWidth(iosurface);
+         const size_t linear = bpr / 16u;
+         const uint64_t planeRel0 = (planeBase && surfBase && (uintptr_t)planeBase >= (uintptr_t)surfBase)
+             ? (uint64_t)((uintptr_t)planeBase - (uintptr_t)surfBase) : UINT64_MAX;
+-        if (pw > 0 && linear >= pw * 4u && linear < ((pw + 15u) & ~(size_t)15u) * 4u + 64u && planeRel0 < (uint64_t)allocSize &&
++        if (pw > 0 && linear >= pw * losslessBpp &&
++            linear < ((pw + 15u) & ~(size_t)15u) * losslessBpp + 64u && planeRel0 < (uint64_t)allocSize &&
+             (uint64_t)linear * (uint64_t)planeHeight <= (uint64_t)allocSize - planeRel0) {
+             bpr = linear;
+         }
