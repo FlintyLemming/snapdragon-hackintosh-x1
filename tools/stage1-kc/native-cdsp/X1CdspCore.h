@@ -43,6 +43,18 @@ static inline uint32_t x1_cdsp_scalars(uint32_t attr, uint32_t method,
          | (out_handles & 0xFu);
 }
 
+/* The proxy votes around a CDSP boot. All kexts vote through the same APPS DRV, where a new value replaces the old one
+ * instead of being aggregated, so mxc.lvl (camera, video and display need it too) is raised but never dropped. */
+typedef struct { uint32_t addr, max; } X1CdspRail;
+static inline unsigned x1_cdsp_rail_votes(int on, X1CdspRail cx, X1CdspRail mxc, X1CdspRail nsp,
+                                          uint32_t addrs[3], uint32_t vals[3]) {
+    unsigned n = 0;
+    addrs[n] = cx.addr; vals[n++] = on ? cx.max : 0u;
+    if (on) { addrs[n] = mxc.addr; vals[n++] = mxc.max; }
+    addrs[n] = nsp.addr; vals[n++] = on ? nsp.max : 0u;
+    return n;
+}
+
 static inline uint32_t x1_cdsp_sc_inbufs(uint32_t sc)     { return (sc >> 16) & 0xFFu; }
 static inline uint32_t x1_cdsp_sc_outbufs(uint32_t sc)    { return (sc >> 8)  & 0xFFu; }
 static inline uint32_t x1_cdsp_sc_inhandles(uint32_t sc)  { return (sc >> 4)  & 0xFu; }

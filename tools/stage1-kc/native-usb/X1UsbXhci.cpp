@@ -456,38 +456,7 @@ static bool setupUsbSmmuCoherency(const uint16_t *sids, uint32_t numSids)
         return false;
     }
 
-    // Track already-used Context Banks from active SMR/S2CR entries
-    uint64_t usedBanks[2] = { 0, 0 };
-    for (uint32_t i = 0; i < groups; i++) {
-        uint32_t smr = mmioRead32(smmu, 0x800u + 4u * i);
-        uint32_t s2cr = mmioRead32(smmu, 0xC00u + 4u * i);
-        if (!(smr & 0x80000000u))
-            continue;
-        if ((s2cr & 0x30000u) == 0u) {
-            uint32_t b = s2cr & 0xffu;
-            if (b < banks)
-                usedBanks[b / 64u] |= (1ULL << (b % 64u));
-        }
-    }
-
-    // Pick one unused Context Bank scanning downward from banks - 1
-    uint32_t bank = ~0u;
-    for (int b = (int)banks - 1; b >= 1; b--) {
-        if ((usedBanks[b / 64] >> (b % 64)) & 1ULL)
-            continue;
-        uint32_t cbOff = (pages + (uint32_t)b) * pageSize;
-        if (mmioRead32(smmu, cbOff + 0x00u) & 1u) // SCTLR.M already enabled
-            continue;
-        bank = (uint32_t)b;
-        break;
-    }
-    if (bank == ~0u) {
-        IOLog("[x1-usb] SMMU: no free Context Bank found\n");
-        map->release();
-        return false;
-    }
-
-    // Allocate 4 KiB-aligned Stage-1 L1 page table: 64 x 1 GiB WB-IS blocks covering 0..64 GiB
+    // Allocate 4 KiB-aligned Stage-1 L1 page table before taking APPS SMMU lock
     if (!gSmmuL1Table) {
         gSmmuL1Table = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
             kernel_task, static_cast<IOOptionBits>(kIODirectionInOut) | kIOMemoryPhysicallyContiguous, 4096u, 0x0000000FFFFFF000ULL);
@@ -505,70 +474,130 @@ static bool setupUsbSmmuCoherency(const uint16_t *sids, uint32_t numSids)
         cleanCacheRange(l1, 4096u);
     }
     IOPhysicalAddress tablePa = gSmmuL1Table->getPhysicalAddress();
-    uint32_t cbOff = (pages + bank) * pageSize;
-    uint32_t asid = bank & 0xffu;
 
-    // Configure Context Bank `bank` for AArch64 Stage-1 36-bit (64 GiB) WB-IS identity mapping
-    mmioWrite32(smmu, 0x1800u + 4u * bank, 1u);                // CBA2R: VA64=1
-    mmioWrite32(smmu, 0x1000u + 4u * bank, 0x0001F300u);       // CBAR: Stage-1 + S2 bypass
-    mmioWrite32(smmu, cbOff + 0x00u, 0u);                      // SCTLR = 0 while configuring
-    mmioWrite32(smmu, cbOff + 0x38u, 0x000000FFu);             // MAIR0[0] = 0xFF (Normal Outer/Inner WB-RWA)
-    mmioWrite32(smmu, cbOff + 0x3Cu, 0u);                      // MAIR1 = 0
-    mmioWrite32(smmu, cbOff + 0x10u, 0x00038001u);             // TCR2: PASIZE=36-bit, AS=1, SEP=111
-    mmioWrite32(smmu, cbOff + 0x30u, 0x0080351Cu);             // TCR: T0SZ=28 (64 GiB), WB-RWA, IS, 4K, EPD1=1
-    mmioWrite32(smmu, cbOff + 0x20u, (uint32_t)(tablePa & 0xffffffffu));
-    mmioWrite32(smmu, cbOff + 0x24u, (uint32_t)(tablePa >> 32) | (asid << 16));
-    mmioWrite32(smmu, cbOff + 0x28u, 0u);
-    mmioWrite32(smmu, cbOff + 0x2Cu, asid << 16);
-    mmioWrite32(smmu, cbOff + 0x34u, 0u);                      // CONTEXTIDR = 0
-    mmioWrite32(smmu, cbOff + 0x58u, 0xFFFFFFFFu);             // Clear FSR
-    mmioWrite32(smmu, cbOff + 0x618u, 0xFFFFFFFFu);            // TLBIALL
-    mmioWrite32(smmu, cbOff + 0x7F0u, 0xFFFFFFFFu);            // TLBSYNC
-    for (int i = 0; i < 1000 && (mmioRead32(smmu, cbOff + 0x7F4u) & 1u); i++)
-        IODelay(1);
-    mmioWrite32(smmu, cbOff + 0x00u, 0x00001027u);             // SCTLR: M=1, TRE=1, AFE=1, CFRE=1
-    IOLog("[x1-usb] SMMU: CB[%u] enabled (tablePa=%#llx SCTLR=%#x FSR=%#x)\n",
-          bank, (unsigned long long)tablePa, mmioRead32(smmu, cbOff + 0x00u), mmioRead32(smmu, cbOff + 0x58u));
-
-    // Route each USB SID into CB[bank]
+    struct RouteLog { uint16_t sid; uint32_t slot, oldSmr, oldS2cr, newSmr, newS2cr; bool ok; };
+    RouteLog logs[8] = {};
+    uint32_t logCount = (numSids < 8u) ? numSids : 8u;
+    uint32_t bank = ~0u;
     uint32_t routed = 0;
-    for (uint32_t s = 0; s < numSids; s++) {
-        uint16_t sid = sids[s];
-        uint32_t slot = ~0u;
-        uint32_t freeSlot = ~0u;
+    uint32_t cbSctlr = 0, cbFsr = 0;
+
+    {
+        X1SmmuLockGuard smmuLock;
+        if (!smmuLock.held()) {
+            IOLog("[x1-usb] SMMU: APPS SMMU lock unavailable, not touching the SMMU\n");
+            map->release();
+            return false;
+        }
+        // Track already-used Context Banks from active SMR/S2CR entries
+        uint64_t usedBanks[2] = { 0, 0 };
         for (uint32_t i = 0; i < groups; i++) {
             uint32_t smr = mmioRead32(smmu, 0x800u + 4u * i);
-            if (!(smr & 0x80000000u)) {
-                if (freeSlot == ~0u) freeSlot = i;
+            uint32_t s2cr = mmioRead32(smmu, 0xC00u + 4u * i);
+            if (!(smr & 0x80000000u))
                 continue;
-            }
-            uint16_t id = (uint16_t)(smr & 0x7fffu);
-            uint16_t mask = (uint16_t)((smr >> 16) & 0x7fffu);
-            if (((id ^ sid) & (uint16_t)~mask) == 0u) {
-                slot = i;
-                break;
+            if ((s2cr & 0x30000u) == 0u) {
+                uint32_t b = s2cr & 0xffu;
+                if (b < banks)
+                    usedBanks[b / 64u] |= (1ULL << (b % 64u));
             }
         }
-        if (slot == ~0u) slot = freeSlot;
-        if (slot == ~0u) {
-            IOLog("[x1-usb] SMMU: no SMR slot for SID %#x\n", sid);
-            continue;
+
+        // Pick one unused Context Bank scanning downward from banks - 1
+        for (int b = (int)banks - 1; b >= 1; b--) {
+            if ((usedBanks[b / 64] >> (b % 64)) & 1ULL)
+                continue;
+            uint32_t cbOff = (pages + (uint32_t)b) * pageSize;
+            if (mmioRead32(smmu, cbOff + 0x00u) & 1u) // SCTLR.M already enabled
+                continue;
+            bank = (uint32_t)b;
+            break;
         }
-        uint32_t oldSmr = mmioRead32(smmu, 0x800u + 4u * slot);
-        uint32_t oldS2cr = mmioRead32(smmu, 0xC00u + 4u * slot);
-        mmioWrite32(smmu, 0xC00u + 4u * slot, bank & 0xffu);               // S2CR: TYPE=0 (Translation), CBNDX=bank
-        mmioWrite32(smmu, 0x800u + 4u * slot, 0x80000000u | (uint32_t)sid); // SMR: VALID=1, MASK=0, ID=sid
-        IOLog("[x1-usb] SMMU: SID %#x -> slot[%u] CB[%u] (old SMR=%#x S2CR=%#x -> new SMR=%#x S2CR=%#x)\n",
-              sid, slot, bank, oldSmr, oldS2cr,
-              mmioRead32(smmu, 0x800u + 4u * slot), mmioRead32(smmu, 0xC00u + 4u * slot));
-        routed++;
+        if (bank != ~0u) {
+            uint32_t cbOff = (pages + bank) * pageSize;
+            uint32_t asid = bank & 0xffu;
+
+            // Configure Context Bank `bank` for AArch64 Stage-1 36-bit (64 GiB) WB-IS identity mapping
+            mmioWrite32(smmu, 0x1800u + 4u * bank, 1u);                // CBA2R: VA64=1
+            mmioWrite32(smmu, 0x1000u + 4u * bank, 0x0001F300u);       // CBAR: Stage-1 + S2 bypass
+            mmioWrite32(smmu, cbOff + 0x00u, 0u);                      // SCTLR = 0 while configuring
+            mmioWrite32(smmu, cbOff + 0x38u, 0x000000FFu);             // MAIR0[0] = 0xFF (Normal Outer/Inner WB-RWA)
+            mmioWrite32(smmu, cbOff + 0x3Cu, 0u);                      // MAIR1 = 0
+            mmioWrite32(smmu, cbOff + 0x10u, 0x00038001u);             // TCR2: PASIZE=36-bit, AS=1, SEP=111
+            mmioWrite32(smmu, cbOff + 0x30u, 0x0080351Cu);             // TCR: T0SZ=28 (64 GiB), WB-RWA, IS, 4K, EPD1=1
+            mmioWrite32(smmu, cbOff + 0x20u, (uint32_t)(tablePa & 0xffffffffu));
+            mmioWrite32(smmu, cbOff + 0x24u, (uint32_t)(tablePa >> 32) | (asid << 16));
+            mmioWrite32(smmu, cbOff + 0x28u, 0u);
+            mmioWrite32(smmu, cbOff + 0x2Cu, asid << 16);
+            mmioWrite32(smmu, cbOff + 0x34u, 0u);                      // CONTEXTIDR = 0
+            mmioWrite32(smmu, cbOff + 0x58u, 0xFFFFFFFFu);             // Clear FSR
+            mmioWrite32(smmu, cbOff + 0x618u, 0xFFFFFFFFu);            // TLBIALL
+            mmioWrite32(smmu, cbOff + 0x7F0u, 0xFFFFFFFFu);            // TLBSYNC
+            for (int i = 0; i < 1000 && (mmioRead32(smmu, cbOff + 0x7F4u) & 1u); i++)
+                IODelay(1);
+            mmioWrite32(smmu, cbOff + 0x00u, 0x00001027u);             // SCTLR: M=1, TRE=1, AFE=1, CFRE=1
+            cbSctlr = mmioRead32(smmu, cbOff + 0x00u);
+            cbFsr = mmioRead32(smmu, cbOff + 0x58u);
+
+            // Route each USB SID into CB[bank]
+            for (uint32_t s = 0; s < numSids; s++) {
+                uint16_t sid = sids[s];
+                uint32_t slot = ~0u;
+                uint32_t freeSlot = ~0u;
+                for (uint32_t i = 0; i < groups; i++) {
+                    uint32_t smr = mmioRead32(smmu, 0x800u + 4u * i);
+                    if (!(smr & 0x80000000u)) {
+                        if (freeSlot == ~0u) freeSlot = i;
+                        continue;
+                    }
+                    uint16_t id = (uint16_t)(smr & 0x7fffu);
+                    uint16_t mask = (uint16_t)((smr >> 16) & 0x7fffu);
+                    if (((id ^ sid) & (uint16_t)~mask) == 0u) {
+                        slot = i;
+                        break;
+                    }
+                }
+                if (slot == ~0u) slot = freeSlot;
+                if (slot == ~0u) {
+                    if (s < logCount) logs[s] = RouteLog{ sid, ~0u, 0, 0, 0, 0, false };
+                    continue;
+                }
+                uint32_t oldSmr = mmioRead32(smmu, 0x800u + 4u * slot);
+                uint32_t oldS2cr = mmioRead32(smmu, 0xC00u + 4u * slot);
+                mmioWrite32(smmu, 0xC00u + 4u * slot, bank & 0xffu);               // S2CR: TYPE=0 (Translation), CBNDX=bank
+                mmioWrite32(smmu, 0x800u + 4u * slot, 0x80000000u | (uint32_t)sid); // SMR: VALID=1, MASK=0, ID=sid
+                if (s < logCount) {
+                    logs[s] = RouteLog{ sid, slot, oldSmr, oldS2cr,
+                                        mmioRead32(smmu, 0x800u + 4u * slot),
+                                        mmioRead32(smmu, 0xC00u + 4u * slot), true };
+                }
+                routed++;
+            }
+
+            // Global TLB invalidate after SMR/S2CR updates (ARM SMMUv2 GR0: 0x68=TLBIALLNSNH, 0x70=TLBGSYNC, 0x74=TLBGSTATUS)
+            mmioWrite32(smmu, 0x68u, 0xFFFFFFFFu); // TLBIALLNSNH
+            mmioWrite32(smmu, 0x70u, 0xFFFFFFFFu); // TLBGSYNC
+            for (int i = 0; i < 1000 && (mmioRead32(smmu, 0x74u) & 1u); i++)
+                IODelay(1);
+        }
     }
 
-    // Global TLB invalidate after SMR/S2CR updates (ARM SMMUv2 GR0: 0x68=TLBIALLNSNH, 0x70=TLBGSYNC, 0x74=TLBGSTATUS)
-    mmioWrite32(smmu, 0x68u, 0xFFFFFFFFu); // TLBIALLNSNH
-    mmioWrite32(smmu, 0x70u, 0xFFFFFFFFu); // TLBGSYNC
-    for (int i = 0; i < 1000 && (mmioRead32(smmu, 0x74u) & 1u); i++)
-        IODelay(1);
+    if (bank == ~0u) {
+        IOLog("[x1-usb] SMMU: no free Context Bank found\n");
+        map->release();
+        return false;
+    }
+    IOLog("[x1-usb] SMMU: CB[%u] enabled (tablePa=%#llx SCTLR=%#x FSR=%#x)\n",
+          bank, (unsigned long long)tablePa, cbSctlr, cbFsr);
+    for (uint32_t s = 0; s < logCount; s++) {
+        if (!logs[s].ok) {
+            IOLog("[x1-usb] SMMU: no SMR slot for SID %#x\n", logs[s].sid);
+        } else {
+            IOLog("[x1-usb] SMMU: SID %#x -> slot[%u] CB[%u] (old SMR=%#x S2CR=%#x -> new SMR=%#x S2CR=%#x)\n",
+                  logs[s].sid, logs[s].slot, bank, logs[s].oldSmr, logs[s].oldS2cr,
+                  logs[s].newSmr, logs[s].newS2cr);
+        }
+    }
 
     gSmmuBank = bank;
     gSmmuPages = pages;

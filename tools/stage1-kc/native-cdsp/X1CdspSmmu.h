@@ -13,6 +13,9 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "../native-display/X1AppsSmmuAlloc.h"
+#include "../native-display/X1PlatformShared.h"
+
 extern "C" {
 #include "X1CdspCore.h"
 }
@@ -90,11 +93,18 @@ public:
     uint32_t cbReg = 0u;
     uint16_t sid = 0u;
     uint16_t sidMask = 0x20u;
-    uint32_t bank = 0xFFFFFFFFu;
-    uint32_t smrSlot = 0xFFFFFFFFu;
+    uint32_t bank = x1_smmu::kInvalidIdx;
+    uint32_t smrSlot = x1_smmu::kInvalidIdx;
     uint32_t oldSmr = 0u;
     uint32_t oldS2cr = 0u;
     uint32_t cbOff = 0u;
+
+    struct MmioOps {
+        volatile uint32_t *base;
+        uint32_t rd32(uint32_t off) const { return mmioRd32(base, off); }
+        void wr32(uint32_t off, uint32_t val) const { mmioWr32(base, off, val); }
+        void udelay(uint32_t us) const { IODelay(us); }
+    };
 
     IOMemoryMap *smmuMap = nullptr;
     volatile uint32_t *smmu = nullptr;
@@ -166,6 +176,7 @@ public:
             return false;
         }
         gSmmuGlobal.cbUsedMask |= (1u << chosen);
+        IOLockUnlock(gSmmuGlobal.lock);
 
         specIdx = chosen;
         cbReg   = kComputeCbs[chosen].cbReg;
@@ -181,128 +192,86 @@ public:
             pt.l3_va[i] = static_cast<uint64_t **>(IOMallocZero(512u * sizeof(uint64_t *)));
             pt.l3_pa[i] = static_cast<uint64_t *>(IOMallocZero(512u * sizeof(uint64_t)));
             if (!pt.l3_va[i] || !pt.l3_pa[i]) {
-                IOLockUnlock(gSmmuGlobal.lock);
                 teardown();
                 return false;
             }
         }
         if (allocPtPage(&pt.l1_va, &pt.l1_pa) != 0) {
-            IOLockUnlock(gSmmuGlobal.lock);
             teardown();
             return false;
         }
 
         IOMemoryDescriptor *md = IOMemoryDescriptor::withPhysicalAddress(kAppsSmmuPhys, kAppsSmmuBytes, kIODirectionInOut);
         if (!md) {
-            IOLockUnlock(gSmmuGlobal.lock);
             teardown();
             return false;
         }
         smmuMap = md->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapInhibitCache);
         md->release();
         if (!smmuMap) {
-            IOLockUnlock(gSmmuGlobal.lock);
             teardown();
             return false;
         }
         smmu = reinterpret_cast<volatile uint32_t *>(smmuMap->getVirtualAddress());
 
-        const uint32_t idr0 = mmioRd32(smmu, 0x20u);
-        const uint32_t idr1 = mmioRd32(smmu, 0x24u);
-        const uint32_t idr2 = mmioRd32(smmu, 0x28u);
-        const uint32_t groups = idr0 & 0xFFu;
-        const uint32_t banks  = idr1 & 0xFFu;
-        const uint32_t pages  = 1u << (((idr1 >> 28) & 7u) + 1u);
-        const uint32_t pgSz   = (idr1 & (1u << 31)) ? 65536u : 4096u;
-        const uint32_t oas    = (idr2 >> 4) & 0x7u; // 2=40-bit, 1=36-bit
-        const uint32_t pasize = (oas >= 2u) ? 2u : 1u;
+        uint32_t oas = 0u;
+        bool mmioOk = false;
+        {
+            X1SmmuLockGuard smmuLock;
+            if (!smmuLock.held()) {
+                IOLog("[x1-cdsp-smmu] APPS SMMU lock unavailable, not touching the SMMU\n");
+                teardown(); // nothing claimed yet: frees tables and the spec slot only
+                return false;
+            }
+            MmioOps ops{ smmu };
+            x1_smmu::Geometry geo{};
+            if (x1_smmu::readGeometry(ops, kAppsSmmuBytes, geo)) {
+                oas = geo.oas;
+                const uint32_t pasize = (oas >= 2u) ? 2u : 1u;
+                const uint32_t freeBank = x1_smmu::findFreeBank(ops, geo);
+                if (freeBank != x1_smmu::kInvalidIdx) {
+                    bank = freeBank;
+                    cbOff = geo.cbOffset(bank);
+                    const uint32_t asid = bank & 0xFFu;
+                    mmioWr32(smmu, x1_smmu::kRegCba2rBase + 4u * bank, 1u);                // CBA2R: VA64=1
+                    mmioWr32(smmu, x1_smmu::kRegCbarBase + 4u * bank, 0x0001F300u);        // CBAR: Stage-1 + S2 bypass
+                    mmioWr32(smmu, cbOff + 0x00u, 0u);                                     // SCTLR = 0
+                    mmioWr32(smmu, cbOff + 0x38u, 0x000000FFu);                            // MAIR0[0] = 0xFF (WB-RWA)
+                    mmioWr32(smmu, cbOff + 0x3Cu, 0u);
+                    mmioWr32(smmu, cbOff + 0x10u, 0x00038000u | pasize);                   // TCR2: PASIZE (36/40-bit), SEP=7
+                    mmioWr32(smmu, cbOff + 0x30u, 0x0080351Cu);                            // TCR: T0SZ=28 (64 GiB), WB-RWA, IS, 4K, EPD1=1
+                    mmioWr32(smmu, cbOff + 0x20u, static_cast<uint32_t>(pt.l1_pa & 0xFFFFFFFFu));
+                    mmioWr32(smmu, cbOff + 0x24u, static_cast<uint32_t>(pt.l1_pa >> 32) | (asid << 16));
+                    mmioWr32(smmu, cbOff + 0x28u, 0u);
+                    mmioWr32(smmu, cbOff + 0x2Cu, asid << 16);
+                    mmioWr32(smmu, cbOff + 0x34u, 0u);
+                    mmioWr32(smmu, cbOff + 0x58u, 0xFFFFFFFFu);                            // FSR = clear
+                    x1_smmu::tlbSyncCb(ops, cbOff);
+                    mmioWr32(smmu, cbOff + 0x00u, 0x00001027u);                            // SCTLR: M=1, TRE=1, AFE=1, CFRE=1
 
-        if (!(idr0 & (1u << 30)) || !(idr2 & (1u << 12)) || groups == 0u || groups > 128u ||
-            banks < 2u || banks > 128u || (uint64_t)(pages + banks) * pgSz > kAppsSmmuBytes) {
-            IOLockUnlock(gSmmuGlobal.lock);
+                    const x1_smmu::StreamSpec spec{ sid, sidMask };
+                    x1_smmu::SavedSlot saved{};
+                    uint32_t claimed = 0u;
+                    if (x1_smmu::claimStreams(ops, geo, bank, &spec, 1u, &saved, claimed)) {
+                        smrSlot = saved.idx;
+                        oldSmr  = saved.oldSmr;
+                        oldS2cr = saved.oldS2cr;
+                        active  = true;
+                        mmioOk  = true;
+                    } else {
+                        (void)x1_smmu::releaseStreamsAndBank(ops, cbOff, true, nullptr, 0u);
+                        bank = x1_smmu::kInvalidIdx;
+                        cbOff = 0u;
+                    }
+                }
+            }
+        }
+        if (!mmioOk) {
             teardown();
             return false;
         }
-
-        uint64_t usedBanks[2] = {0, 0};
-        for (uint32_t i = 0; i < groups; ++i) {
-            const uint32_t smr = mmioRd32(smmu, 0x800u + 4u * i);
-            const uint32_t s2cr = mmioRd32(smmu, 0xC00u + 4u * i);
-            if (!(smr & 0x80000000u)) continue;
-            if ((s2cr & 0x30000u) == 0u) {
-                const uint32_t b = s2cr & 0xFFu;
-                if (b < banks) usedBanks[b / 64u] |= (1ULL << (b % 64u));
-            }
-        }
-
-        uint32_t freeBank = 0xFFFFFFFFu;
-        for (int b = static_cast<int>(banks) - 1; b >= 1; --b) {
-            if ((usedBanks[b / 64] >> (b % 64)) & 1ULL) continue;
-            const uint32_t off = (pages + static_cast<uint32_t>(b)) * pgSz;
-            if (mmioRd32(smmu, off + 0x00u) & 1u) continue;
-            freeBank = static_cast<uint32_t>(b);
-            break;
-        }
-        if (freeBank == 0xFFFFFFFFu) {
-            IOLockUnlock(gSmmuGlobal.lock);
-            teardown();
-            return false;
-        }
-
-        bank = freeBank;
-        cbOff = (pages + bank) * pgSz;
-        const uint32_t asid = bank & 0xFFu;
-        const uint32_t tcr2Val = (pasize & 0x7u) | (1u << 15) | (7u << 15); // PASIZE=oas, SEP=7, AS=1 (bit 4 in some revisions: 0x00038000 | pasize)
-        (void)tcr2Val;
-        mmioWr32(smmu, 0x1800u + 4u * bank, 1u);                // CBA2R: VA64=1
-        mmioWr32(smmu, 0x1000u + 4u * bank, 0x0001F300u);       // CBAR: Stage-1 + S2 bypass
-        mmioWr32(smmu, cbOff + 0x00u, 0u);                      // SCTLR = 0
-        mmioWr32(smmu, cbOff + 0x38u, 0x000000FFu);             // MAIR0[0] = 0xFF (WB-RWA)
-        mmioWr32(smmu, cbOff + 0x3Cu, 0u);
-        mmioWr32(smmu, cbOff + 0x10u, 0x00038000u | pasize);    // TCR2: PASIZE (36/40-bit), SEP=7
-        mmioWr32(smmu, cbOff + 0x30u, 0x0080351Cu);             // TCR: T0SZ=28 (64 GiB), WB-RWA, IS, 4K, EPD1=1
-        mmioWr32(smmu, cbOff + 0x20u, static_cast<uint32_t>(pt.l1_pa & 0xFFFFFFFFu));
-        mmioWr32(smmu, cbOff + 0x24u, static_cast<uint32_t>(pt.l1_pa >> 32) | (asid << 16));
-        mmioWr32(smmu, cbOff + 0x28u, 0u);
-        mmioWr32(smmu, cbOff + 0x2Cu, asid << 16);
-        mmioWr32(smmu, cbOff + 0x34u, 0u);
-        mmioWr32(smmu, cbOff + 0x58u, 0xFFFFFFFFu);             // FSR = clear
-        mmioWr32(smmu, cbOff + 0x618u, 0xFFFFFFFFu);            // TLBIALL
-        mmioWr32(smmu, cbOff + 0x7F0u, 0xFFFFFFFFu);            // TLBSYNC
-        for (int i = 0; i < 1000 && (mmioRd32(smmu, cbOff + 0x7F4u) & 1u); ++i) IODelay(1);
-        mmioWr32(smmu, cbOff + 0x00u, 0x00001027u);             // SCTLR: M=1, TRE=1, AFE=1, CFRE=1
-
-        uint32_t slot = 0xFFFFFFFFu, freeSlot = 0xFFFFFFFFu;
-        for (uint32_t i = 0; i < groups; ++i) {
-            const uint32_t smr = mmioRd32(smmu, 0x800u + 4u * i);
-            if (!(smr & 0x80000000u)) {
-                if (freeSlot == 0xFFFFFFFFu) freeSlot = i;
-                continue;
-            }
-            const uint16_t id = static_cast<uint16_t>(smr & 0x7FFFu);
-            const uint16_t mk = static_cast<uint16_t>((smr >> 16) & 0x7FFFu);
-            if (((id ^ sid) & static_cast<uint16_t>(~(mk | sidMask))) == 0u) {
-                slot = i;
-                break;
-            }
-        }
-        if (slot == 0xFFFFFFFFu) slot = freeSlot;
-        if (slot == 0xFFFFFFFFu) {
-            IOLockUnlock(gSmmuGlobal.lock);
-            teardown();
-            return false;
-        }
-        smrSlot = slot;
-        oldSmr  = mmioRd32(smmu, 0x800u + 4u * slot);
-        oldS2cr = mmioRd32(smmu, 0xC00u + 4u * slot);
-        mmioWr32(smmu, 0xC00u + 4u * slot, bank & 0xFFu);
-        mmioWr32(smmu, 0x800u + 4u * slot, 0x80000000u | (static_cast<uint32_t>(sidMask) << 16) | sid);
-        tlbSyncGlobalLocked();
-
-        active = true;
-        IOLockUnlock(gSmmuGlobal.lock);
         IOLog("[x1-cdsp-smmu] CB[%u] ready for compute-cb@%u SID=0x%x/0x%x slot=%u (oas=%u)\n",
-              bank, cbReg, sid, sidMask, slot, oas);
+              bank, cbReg, sid, sidMask, smrSlot, oas);
         return true;
     }
 
@@ -375,21 +344,22 @@ public:
 
     void teardown()
     {
-        if (gSmmuGlobal.lock) IOLockLock(gSmmuGlobal.lock);
-        if (smmu && smrSlot != 0xFFFFFFFFu) {
-            mmioWr32(smmu, 0x800u + 4u * smrSlot, oldSmr);
-            mmioWr32(smmu, 0xC00u + 4u * smrSlot, oldS2cr);
-            if (bank != 0xFFFFFFFFu) {
-                mmioWr32(smmu, cbOff + 0x00u, 0u);
-                tlbSyncCb();
-            }
-            tlbSyncGlobalLocked();
-            smrSlot = 0xFFFFFFFFu;
+        if (smmu && (smrSlot != x1_smmu::kInvalidIdx || bank != x1_smmu::kInvalidIdx)) {
+            X1SmmuLockGuard smmuLock;
+            MmioOps ops{ smmu };
+            const x1_smmu::SavedSlot saved{ smrSlot, oldSmr, oldS2cr };
+            const uint32_t nSlots = (smrSlot != x1_smmu::kInvalidIdx) ? 1u : 0u;
+            (void)x1_smmu::releaseStreamsAndBank(ops, cbOff, bank != x1_smmu::kInvalidIdx, &saved, nSlots);
+            smrSlot = x1_smmu::kInvalidIdx;
+            bank = x1_smmu::kInvalidIdx;
+            cbOff = 0u;
         }
+        if (gSmmuGlobal.lock) IOLockLock(gSmmuGlobal.lock);
         if (specIdx < 12u) {
             gSmmuGlobal.cbUsedMask &= ~(1u << specIdx);
             specIdx = 0xFFFFFFFFu;
         }
+        if (gSmmuGlobal.lock) IOLockUnlock(gSmmuGlobal.lock);
         if (smmuMap) {
             smmuMap->release();
             smmuMap = nullptr;
@@ -408,8 +378,7 @@ public:
             if (pt.l3_pa[i]) { IOFree(pt.l3_pa[i], 512u * sizeof(uint64_t));   pt.l3_pa[i] = nullptr; }
         }
         active = false;
-        bank = 0xFFFFFFFFu;
-        if (gSmmuGlobal.lock) IOLockUnlock(gSmmuGlobal.lock);
+        bank = x1_smmu::kInvalidIdx;
     }
 };
 

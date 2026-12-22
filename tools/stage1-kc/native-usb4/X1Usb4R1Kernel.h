@@ -501,40 +501,7 @@ struct R1KernelBus {
             return false;
         }
 
-        // 查找已经被占用的 Context Bank 以及是否已有匹配 sid 的 SMR
-        uint64_t usedBanks[2] = { 0, 0 };
-        uint32_t existSlot = ~0u, freeSlot = ~0u;
-        for (uint32_t i = 0; i < groups; ++i) {
-            const uint32_t smr = smmu.rd(0x800u + 4u * i);
-            const uint32_t s2cr = smmu.rd(0xC00u + 4u * i);
-            if (!(smr & 0x80000000u)) {
-                if (freeSlot == ~0u) freeSlot = i;
-                continue;
-            }
-            const uint16_t id = uint16_t(smr & 0x7FFFu);
-            const uint16_t mask = uint16_t((smr >> 16) & 0x7FFFu);
-            if (((id ^ sid) & uint16_t(~mask)) == 0u) existSlot = i;
-            if ((s2cr & 0x30000u) == 0u) {
-                const uint32_t b = s2cr & 0xFFu;
-                if (b < banks) usedBanks[b / 64u] |= (1ULL << (b % 64u));
-            }
-        }
-
-        uint32_t bank = ~0u;
-        for (int b = int(banks) - 1; b >= 1; --b) {
-            if ((usedBanks[b / 64] >> (b % 64)) & 1ULL) continue;
-            const uint32_t cbOff = (pages + uint32_t(b)) * pgSz;
-            if (smmu.rd(cbOff) & 1u) continue;
-            bank = uint32_t(b);
-            break;
-        }
-        const uint32_t slot = (existSlot != ~0u) ? existSlot : freeSlot;
-        if (bank == ~0u || slot == ~0u) {
-            IOLog("[x1-usb4-r1] SMMU no free bank(%u)/slot(%u)\n", bank, slot);
-            return false;
-        }
-
-        // 分配独立的 4 KiB L1 页表（64 x 1 GiB WB-IS 1:1 恒等映射）
+        // 分配独立的 4 KiB L1 页表（64 x 1 GiB WB-IS 1:1 恒等映射），在持锁前完成分配
         if (!smmuL1) {
             smmuL1 = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
                 kernel_task, static_cast<IOOptionBits>(kIODirectionInOut) | kIOMemoryPhysicallyContiguous,
@@ -546,33 +513,75 @@ struct R1KernelBus {
                 l1[gib] = (gib << 30) | 0x741ULL;
             x1_usb4_r1::cleanCache(l1, 4096u);
         }
-
         const uint64_t tablePa = smmuL1->getPhysicalAddress();
-        const uint32_t cbOff = (pages + bank) * pgSz;
-        const uint32_t asid = bank & 0xFFu;
-        smmu.wr(0x1800u + 4u * bank, 1u);
-        smmu.wr(0x1000u + 4u * bank, 0x0001F300u);
-        smmu.wr(cbOff + 0x00u, 0u);
-        smmu.wr(cbOff + 0x38u, 0x000000FFu);
-        smmu.wr(cbOff + 0x3Cu, 0u);
-        smmu.wr(cbOff + 0x10u, 0x00038001u);
-        smmu.wr(cbOff + 0x30u, 0x0080351Cu);
-        smmu.wr(cbOff + 0x20u, uint32_t(tablePa));
-        smmu.wr(cbOff + 0x24u, uint32_t(tablePa >> 32) | (asid << 16));
-        smmu.wr(cbOff + 0x28u, 0u);
-        smmu.wr(cbOff + 0x2Cu, asid << 16);
-        smmu.wr(cbOff + 0x34u, 0u);
-        smmu.wr(cbOff + 0x58u, 0xFFFFFFFFu);
-        smmu.wr(cbOff + 0x618u, 0xFFFFFFFFu);
-        smmu.wr(cbOff + 0x7F0u, 0xFFFFFFFFu);
-        for (int i = 0; i < 1000 && (smmu.rd(cbOff + 0x7F4u) & 1u); ++i) IODelay(1);
-        smmu.wr(cbOff + 0x00u, 0x00001027u);
 
-        smmu.wr(0xC00u + 4u * slot, bank & 0xFFu);
-        smmu.wr(0x800u + 4u * slot, 0x80000000u | uint32_t(sid));
-        smmu.wr(0x68u, 0xFFFFFFFFu);
-        smmu.wr(0x70u, 0xFFFFFFFFu);
-        for (int i = 0; i < 1000 && (smmu.rd(0x74u) & 1u); ++i) IODelay(1);
+        uint32_t bank = ~0u;
+        uint32_t slot = ~0u;
+        {
+            X1SmmuLockGuard smmuLock;
+            if (!smmuLock.held()) {
+                IOLog("[x1-usb4-r1] APPS SMMU lock unavailable, not touching the SMMU\n");
+                return false;
+            }
+            // 查找已经被占用的 Context Bank 以及是否已有匹配 sid 的 SMR
+            uint64_t usedBanks[2] = { 0, 0 };
+            uint32_t existSlot = ~0u, freeSlot = ~0u;
+            for (uint32_t i = 0; i < groups; ++i) {
+                const uint32_t smr = smmu.rd(0x800u + 4u * i);
+                const uint32_t s2cr = smmu.rd(0xC00u + 4u * i);
+                if (!(smr & 0x80000000u)) {
+                    if (freeSlot == ~0u) freeSlot = i;
+                    continue;
+                }
+                const uint16_t id = uint16_t(smr & 0x7FFFu);
+                const uint16_t mask = uint16_t((smr >> 16) & 0x7FFFu);
+                if (((id ^ sid) & uint16_t(~mask)) == 0u) existSlot = i;
+                if ((s2cr & 0x30000u) == 0u) {
+                    const uint32_t b = s2cr & 0xFFu;
+                    if (b < banks) usedBanks[b / 64u] |= (1ULL << (b % 64u));
+                }
+            }
+
+            for (int b = int(banks) - 1; b >= 1; --b) {
+                if ((usedBanks[b / 64] >> (b % 64)) & 1ULL) continue;
+                const uint32_t cbOff = (pages + uint32_t(b)) * pgSz;
+                if (smmu.rd(cbOff) & 1u) continue;
+                bank = uint32_t(b);
+                break;
+            }
+            slot = (existSlot != ~0u) ? existSlot : freeSlot;
+            if (bank != ~0u && slot != ~0u) {
+                const uint32_t cbOff = (pages + bank) * pgSz;
+                const uint32_t asid = bank & 0xFFu;
+                smmu.wr(0x1800u + 4u * bank, 1u);
+                smmu.wr(0x1000u + 4u * bank, 0x0001F300u);
+                smmu.wr(cbOff + 0x00u, 0u);
+                smmu.wr(cbOff + 0x38u, 0x000000FFu);
+                smmu.wr(cbOff + 0x3Cu, 0u);
+                smmu.wr(cbOff + 0x10u, 0x00038001u);
+                smmu.wr(cbOff + 0x30u, 0x0080351Cu);
+                smmu.wr(cbOff + 0x20u, uint32_t(tablePa));
+                smmu.wr(cbOff + 0x24u, uint32_t(tablePa >> 32) | (asid << 16));
+                smmu.wr(cbOff + 0x28u, 0u);
+                smmu.wr(cbOff + 0x2Cu, asid << 16);
+                smmu.wr(cbOff + 0x34u, 0u);
+                smmu.wr(cbOff + 0x58u, 0xFFFFFFFFu);
+                smmu.wr(cbOff + 0x618u, 0xFFFFFFFFu);
+                smmu.wr(cbOff + 0x7F0u, 0xFFFFFFFFu);
+                for (int i = 0; i < 1000 && (smmu.rd(cbOff + 0x7F4u) & 1u); ++i) IODelay(1);
+                smmu.wr(cbOff + 0x00u, 0x00001027u);
+
+                smmu.wr(0xC00u + 4u * slot, bank & 0xFFu);
+                smmu.wr(0x800u + 4u * slot, 0x80000000u | uint32_t(sid));
+                smmu.wr(0x68u, 0xFFFFFFFFu);
+                smmu.wr(0x70u, 0xFFFFFFFFu);
+                for (int i = 0; i < 1000 && (smmu.rd(0x74u) & 1u); ++i) IODelay(1);
+            }
+        }
+        if (bank == ~0u || slot == ~0u) {
+            IOLog("[x1-usb4-r1] SMMU no free bank(%u)/slot(%u)\n", bank, slot);
+            return false;
+        }
 
         smmuBank = bank;
         smmuSlot = slot;

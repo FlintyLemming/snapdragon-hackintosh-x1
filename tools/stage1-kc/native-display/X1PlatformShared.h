@@ -47,9 +47,10 @@ struct X1PlatformShared {
     volatile int displayTouchMode;
     volatile uint32_t displayHubSeen;
 
-    // Stage N (CDSP NPU): DDR bandwidth floor & shared RSC/RPMh serialization
+    // Stage N (CDSP NPU): DDR bandwidth floor & shared RSC/RPMh + APPS SMMU serialization
     volatile uint32_t cdspActiveCount;
     IOLock *rpmhLock;
+    IOLock *smmuLock;
 };
 
 static inline X1PlatformShared *x1PlatformShared()
@@ -103,17 +104,45 @@ static inline X1PlatformShared *x1PlatformSharedInit()
         IOFree(p, sizeof(X1PlatformShared));
         return nullptr;
     }
-    p->magic = kX1PlatformSharedMagic;
-    __asm__ volatile("dmb ish" ::: "memory");
-
-    OSNumber *num = OSNumber::withNumber(static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(p)), 64u);
-    if (!num) {
+    p->smmuLock = IOLockAlloc();
+    if (!p->smmuLock) {
+        IOLockFree(p->rpmhLock);
         IOLockFree(p->scmLock);
         IOFree(p, sizeof(X1PlatformShared));
         return nullptr;
     }
-    plat->setProperty("X1PlatformSharedPtr", num);
+    p->magic = kX1PlatformSharedMagic;
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+
+    OSNumber *num = OSNumber::withNumber(static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(p)), 64u);
+    if (!num) {
+        IOLockFree(p->smmuLock);
+        IOLockFree(p->rpmhLock);
+        IOLockFree(p->scmLock);
+        IOFree(p, sizeof(X1PlatformShared));
+        return nullptr;
+    }
+
+    // Kexts start on different matching threads. Re-check and publish under the platform's (recursive) property lock,
+    // so exactly one block is ever visible; x1PlatformShared() caches per kext and would never notice a replacement.
+    const IOReturn published = plat->runPropertyAction(
+        [](OSObject *target, void *value, void *, void *, void *) -> IOReturn {
+            if (x1PlatformShared())
+                return kIOReturnExclusiveAccess;
+            auto *owner = reinterpret_cast<IOService *>(target);
+            return owner->setProperty("X1PlatformSharedPtr", static_cast<OSNumber *>(value)) ? kIOReturnSuccess
+                                                                                             : kIOReturnNoMemory;
+        },
+        plat, num);
     num->release();
+    if (published != kIOReturnSuccess) {
+        // Never visible to anyone else: drop our block and adopt the winner's (if any).
+        p->magic = 0;
+        IOLockFree(p->smmuLock);
+        IOLockFree(p->rpmhLock);
+        IOLockFree(p->scmLock);
+        IOFree(p, sizeof(X1PlatformShared));
+    }
     return x1PlatformShared();
 }
 
@@ -202,4 +231,31 @@ struct X1RpmhLockGuard {
 
     X1RpmhLockGuard(const X1RpmhLockGuard &) = delete;
     X1RpmhLockGuard &operator=(const X1RpmhLockGuard &) = delete;
+};
+
+// Allocators MUST check held() and give up without touching the SMMU when it is false. A release path only runs after a
+// successful claim, i.e. after this kext has cached the shared block, so its guard always holds the lock.
+struct X1SmmuLockGuard {
+    X1PlatformShared *shared = nullptr;
+    IOLock *locked = nullptr;
+
+    explicit X1SmmuLockGuard(uint32_t waitMs = 300u)
+    {
+        shared = x1PlatformSharedWait(waitMs);
+        if (shared && shared->smmuLock) {
+            IOLockLock(shared->smmuLock);
+            locked = shared->smmuLock;
+        }
+    }
+
+    ~X1SmmuLockGuard()
+    {
+        if (locked)
+            IOLockUnlock(locked);
+    }
+
+    bool held() const { return locked != nullptr; }
+
+    X1SmmuLockGuard(const X1SmmuLockGuard &) = delete;
+    X1SmmuLockGuard &operator=(const X1SmmuLockGuard &) = delete;
 };

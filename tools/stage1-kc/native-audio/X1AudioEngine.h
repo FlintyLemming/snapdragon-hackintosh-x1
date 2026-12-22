@@ -27,6 +27,7 @@
 #include <string.h>
 #include "X1AudioPeriods.h"
 #include "X1SoundWireDout.h"
+#include "../native-display/X1PlatformShared.h"
 
 extern "C" {
 #include "X1Gpr.h"
@@ -822,96 +823,104 @@ static int setupSmmuAndDma()
     if (!map) return -14;
 
     const uintptr_t smmu = static_cast<uintptr_t>(map->getVirtualAddress());
-    const uint32_t idr0 = rd32(smmu, 0x20u);
-    const uint32_t idr1 = rd32(smmu, 0x24u);
-    const uint32_t idr2 = rd32(smmu, 0x28u);
-    const uint32_t groups = idr0 & 0xFFu;
-    const uint32_t banks  = idr1 & 0xFFu;
-    const uint32_t pages  = 1u << (((idr1 >> 28) & 7u) + 1u);
-    const uint32_t pgSz   = (idr1 & (1u << 31)) ? 65536u : 4096u;
-    if (!(idr0 & (1u << 30)) || !(idr2 & (1u << 12)) || groups == 0u || groups > 128u ||
-        banks < 2u || banks > 128u || (uint64_t)(pages + banks) * pgSz > kAppsSmmuSize) {
-        map->release();
-        return -19;
-    }
-
-    // Track already-used Context Banks across USB / MDSS / FastRPC
-    uint64_t usedBanks[2] = {0, 0};
-    for (uint32_t i = 0; i < groups; ++i) {
-        const uint32_t smr = rd32(smmu, 0x800u + 4u * i);
-        const uint32_t s2cr = rd32(smmu, 0xC00u + 4u * i);
-        if (!(smr & 0x80000000u)) continue;
-        if ((s2cr & 0x30000u) == 0u) {
-            const uint32_t b = s2cr & 0xFFu;
-            if (b < banks) usedBanks[b / 64u] |= (1ULL << (b % 64u));
-        }
-    }
-
     uint32_t bank = 0xFFFFFFFFu;
-    for (int b = static_cast<int>(banks) - 1; b >= 1; --b) {
-        if ((usedBanks[b / 64] >> (b % 64)) & 1ULL) continue;
-        const uint32_t cbOff = (pages + static_cast<uint32_t>(b)) * pgSz;
-        if (rd32(smmu, cbOff + 0x00u) & 1u) continue;
-        bank = static_cast<uint32_t>(b);
-        break;
-    }
-    if (bank == 0xFFFFFFFFu) {
-        map->release();
-        return -28;
-    }
-
-    const uint32_t cbOff = (pages + bank) * pgSz;
-    const uint32_t asid = bank & 0xFFu;
-    wr32(smmu, 0x1800u + 4u * bank, 1u);                // CBA2R: VA64=1
-    wr32(smmu, 0x1000u + 4u * bank, 0x0001F300u);       // CBAR: Stage-1 + S2 bypass
-    wr32(smmu, cbOff + 0x00u, 0u);                      // SCTLR = 0
-    wr32(smmu, cbOff + 0x38u, 0x000000FFu);             // MAIR0[0] = WB-RWA
-    wr32(smmu, cbOff + 0x3Cu, 0u);                      // MAIR1 = 0
-    wr32(smmu, cbOff + 0x10u, 0x00038001u);             // TCR2: PASIZE=36b, AS=1, SEP=111
-    wr32(smmu, cbOff + 0x30u, 0x0080351Cu);             // TCR: T0SZ=28, WB-RWA, IS, 4K, EPD1=1
-    wr32(smmu, cbOff + 0x20u, static_cast<uint32_t>(l1Pa & 0xFFFFFFFFu));
-    wr32(smmu, cbOff + 0x24u, static_cast<uint32_t>(l1Pa >> 32) | (asid << 16));
-    wr32(smmu, cbOff + 0x28u, 0u);
-    wr32(smmu, cbOff + 0x2Cu, asid << 16);
-    wr32(smmu, cbOff + 0x34u, 0u);
-    wr32(smmu, cbOff + 0x58u, 0xFFFFFFFFu);             // Clear FSR
-    wr32(smmu, cbOff + 0x618u, 0xFFFFFFFFu);            // TLBIALL
-    wr32(smmu, cbOff + 0x7F0u, 0xFFFFFFFFu);            // TLBSYNC
-    for (int i = 0; i < 1000 && (rd32(smmu, cbOff + 0x7F4u) & 1u); ++i) IODelay(1);
-    wr32(smmu, cbOff + 0x00u, 0x00001027u);             // SCTLR: M=1, TRE=1, AFE=1, CFRE=1
-
-    // Route AudioReach audio-cb@1 streams: {SID=0x1001, MASK=0x0080} (covers 0x1001 & 0x1081) and {SID=0x1061, MASK=0}
-    const struct { uint16_t sid; uint16_t mask; } kStreams[2] = {
-        { 0x1001u, 0x0080u },
-        { 0x1061u, 0x0000u },
-    };
     uint32_t smMask = 0u;
-    for (uint32_t s = 0; s < 2u; ++s) {
-        uint32_t slot = 0xFFFFFFFFu, freeSlot = 0xFFFFFFFFu;
-        for (uint32_t i = 0; i < groups; ++i) {
-            const uint32_t smr = rd32(smmu, 0x800u + 4u * i);
-            if (!(smr & 0x80000000u)) {
-                if (freeSlot == 0xFFFFFFFFu) freeSlot = i;
-                continue;
+    int err = 0;
+    {
+        X1SmmuLockGuard smmuLock;
+        if (!smmuLock.held()) {
+            IOLog("X1Audio: APPS SMMU lock unavailable, not touching the SMMU\n");
+            map->release();
+            return -16;
+        }
+        const uint32_t idr0 = rd32(smmu, 0x20u);
+        const uint32_t idr1 = rd32(smmu, 0x24u);
+        const uint32_t idr2 = rd32(smmu, 0x28u);
+        const uint32_t groups = idr0 & 0xFFu;
+        const uint32_t banks  = idr1 & 0xFFu;
+        const uint32_t pages  = 1u << (((idr1 >> 28) & 7u) + 1u);
+        const uint32_t pgSz   = (idr1 & (1u << 31)) ? 65536u : 4096u;
+        if (!(idr0 & (1u << 30)) || !(idr2 & (1u << 12)) || groups == 0u || groups > 128u ||
+            banks < 2u || banks > 128u || (uint64_t)(pages + banks) * pgSz > kAppsSmmuSize) {
+            err = -19;
+        } else {
+            // Track already-used Context Banks across USB / MDSS / FastRPC / CDSP / Camera
+            uint64_t usedBanks[2] = {0, 0};
+            for (uint32_t i = 0; i < groups; ++i) {
+                const uint32_t smr = rd32(smmu, 0x800u + 4u * i);
+                const uint32_t s2cr = rd32(smmu, 0xC00u + 4u * i);
+                if (!(smr & 0x80000000u)) continue;
+                if ((s2cr & 0x30000u) == 0u) {
+                    const uint32_t b = s2cr & 0xFFu;
+                    if (b < banks) usedBanks[b / 64u] |= (1ULL << (b % 64u));
+                }
             }
-            const uint16_t id = static_cast<uint16_t>(smr & 0x7FFFu);
-            const uint16_t mk = static_cast<uint16_t>((smr >> 16) & 0x7FFFu);
-            if (((id ^ kStreams[s].sid) & static_cast<uint16_t>(~(mk | kStreams[s].mask))) == 0u) {
-                slot = i;
+
+            for (int b = static_cast<int>(banks) - 1; b >= 1; --b) {
+                if ((usedBanks[b / 64] >> (b % 64)) & 1ULL) continue;
+                const uint32_t cbOff = (pages + static_cast<uint32_t>(b)) * pgSz;
+                if (rd32(smmu, cbOff + 0x00u) & 1u) continue;
+                bank = static_cast<uint32_t>(b);
                 break;
             }
+            if (bank == 0xFFFFFFFFu) {
+                err = -28;
+            } else {
+                const uint32_t cbOff = (pages + bank) * pgSz;
+                const uint32_t asid = bank & 0xFFu;
+                wr32(smmu, 0x1800u + 4u * bank, 1u);                // CBA2R: VA64=1
+                wr32(smmu, 0x1000u + 4u * bank, 0x0001F300u);       // CBAR: Stage-1 + S2 bypass
+                wr32(smmu, cbOff + 0x00u, 0u);                      // SCTLR = 0
+                wr32(smmu, cbOff + 0x38u, 0x000000FFu);             // MAIR0[0] = WB-RWA
+                wr32(smmu, cbOff + 0x3Cu, 0u);                      // MAIR1 = 0
+                wr32(smmu, cbOff + 0x10u, 0x00038001u);             // TCR2: PASIZE=36b, AS=1, SEP=111
+                wr32(smmu, cbOff + 0x30u, 0x0080351Cu);             // TCR: T0SZ=28, WB-RWA, IS, 4K, EPD1=1
+                wr32(smmu, cbOff + 0x20u, static_cast<uint32_t>(l1Pa & 0xFFFFFFFFu));
+                wr32(smmu, cbOff + 0x24u, static_cast<uint32_t>(l1Pa >> 32) | (asid << 16));
+                wr32(smmu, cbOff + 0x28u, 0u);
+                wr32(smmu, cbOff + 0x2Cu, asid << 16);
+                wr32(smmu, cbOff + 0x34u, 0u);
+                wr32(smmu, cbOff + 0x58u, 0xFFFFFFFFu);             // Clear FSR
+                wr32(smmu, cbOff + 0x618u, 0xFFFFFFFFu);            // TLBIALL
+                wr32(smmu, cbOff + 0x7F0u, 0xFFFFFFFFu);            // TLBSYNC
+                for (int i = 0; i < 1000 && (rd32(smmu, cbOff + 0x7F4u) & 1u); ++i) IODelay(1);
+                wr32(smmu, cbOff + 0x00u, 0x00001027u);             // SCTLR: M=1, TRE=1, AFE=1, CFRE=1
+
+                // Route AudioReach audio-cb@1 streams: {SID=0x1001, MASK=0x0080} (covers 0x1001 & 0x1081) and {SID=0x1061, MASK=0}
+                const struct { uint16_t sid; uint16_t mask; } kStreams[2] = {
+                    { 0x1001u, 0x0080u },
+                    { 0x1061u, 0x0000u },
+                };
+                for (uint32_t s = 0; s < 2u; ++s) {
+                    uint32_t slot = 0xFFFFFFFFu, freeSlot = 0xFFFFFFFFu;
+                    for (uint32_t i = 0; i < groups; ++i) {
+                        const uint32_t smr = rd32(smmu, 0x800u + 4u * i);
+                        if (!(smr & 0x80000000u)) {
+                            if (freeSlot == 0xFFFFFFFFu) freeSlot = i;
+                            continue;
+                        }
+                        const uint16_t id = static_cast<uint16_t>(smr & 0x7FFFu);
+                        const uint16_t mk = static_cast<uint16_t>((smr >> 16) & 0x7FFFu);
+                        if (((id ^ kStreams[s].sid) & static_cast<uint16_t>(~(mk | kStreams[s].mask))) == 0u) {
+                            slot = i;
+                            break;
+                        }
+                    }
+                    if (slot == 0xFFFFFFFFu) slot = freeSlot;
+                    if (slot == 0xFFFFFFFFu) continue;
+                    wr32(smmu, 0xC00u + 4u * slot, bank & 0xFFu);
+                    wr32(smmu, 0x800u + 4u * slot, 0x80000000u | (static_cast<uint32_t>(kStreams[s].mask) << 16) | kStreams[s].sid);
+                    smMask |= (1u << s);
+                }
+                wr32(smmu, 0x68u, 0xFFFFFFFFu); // TLBIALLNSNH
+                wr32(smmu, 0x70u, 0xFFFFFFFFu); // TLBGSYNC
+                for (int i = 0; i < 1000 && (rd32(smmu, 0x74u) & 1u); ++i) IODelay(1);
+            }
         }
-        if (slot == 0xFFFFFFFFu) slot = freeSlot;
-        if (slot == 0xFFFFFFFFu) continue;
-        wr32(smmu, 0xC00u + 4u * slot, bank & 0xFFu);
-        wr32(smmu, 0x800u + 4u * slot, 0x80000000u | (static_cast<uint32_t>(kStreams[s].mask) << 16) | kStreams[s].sid);
-        smMask |= (1u << s);
     }
-    wr32(smmu, 0x68u, 0xFFFFFFFFu); // TLBIALLNSNH
-    wr32(smmu, 0x70u, 0xFFFFFFFFu); // TLBGSYNC
-    for (int i = 0; i < 1000 && (rd32(smmu, 0x74u) & 1u); ++i) IODelay(1);
 
     map->release();
+    if (err != 0) return err;
     gEng.smmuBank = bank;
     gEng.smmuMask = smMask;
     gEng.smmuReady = (smMask != 0u);

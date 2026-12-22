@@ -3,7 +3,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <atomic>
+#include <map>
+#include <mutex>
+#include <thread>
 #include <vector>
+
+#include "X1AppsSmmuAlloc.h"
 
 extern "C" {
 #include "X1CdspCore.h"
@@ -138,9 +144,165 @@ static void test_pack_invoke() {
     printf("[OK] test_pack_invoke\n");
 }
 
+static void test_smmu_alloc_and_concurrency() {
+    struct MockAppsSmmu {
+        uint32_t groups = 117u;
+        uint32_t banks  = 74u;
+        uint32_t pages  = 128u;
+        uint32_t pgSz   = 4096u;
+        std::map<uint32_t, uint32_t> reg;
+        uint32_t s2crOnFreeWrites = 0u;
+        int opSeq = 0;
+        int lastGlobalSyncSeq = -1;
+        int lastCbDisableSeq  = -1;
+
+        MockAppsSmmu() {
+            reg[x1_smmu::kRegIdr0] = (1u << 30) | groups;
+            reg[x1_smmu::kRegIdr1] = (6u << 28) | banks;
+            reg[x1_smmu::kRegIdr2] = (1u << 12) | (2u << 4);
+        }
+        uint32_t rd32(uint32_t off) const {
+            auto it = reg.find(off);
+            return it == reg.end() ? 0u : it->second;
+        }
+        void wr32(uint32_t off, uint32_t v) {
+            ++opSeq;
+            if (off == x1_smmu::kRegTlbGsync) lastGlobalSyncSeq = opSeq;
+            if (off >= pages * pgSz && ((off - pages * pgSz) % pgSz) == x1_smmu::kCbSctlr && v == 0u)
+                lastCbDisableSeq = opSeq;
+            if (off >= x1_smmu::kRegS2crBase && off < x1_smmu::kRegS2crBase + 4u * groups) {
+                const uint32_t slot = (off - x1_smmu::kRegS2crBase) / 4u;
+                if (!(rd32(x1_smmu::kRegSmrBase + 4u * slot) & x1_smmu::kSmrValid) && v == 0u)
+                    ++s2crOnFreeWrites;
+            }
+            reg[off] = v;
+        }
+        void udelay(uint32_t) {}
+    };
+
+    MockAppsSmmu m;
+    x1_smmu::Geometry geo{};
+    assert(x1_smmu::readGeometry(m, 0x00100000ULL, geo));
+    assert(geo.groups == 117u && geo.banks == 74u && geo.oas == 2u);
+
+    /* Seed fixed UEFI/USB/Audio slots 0..10 using CB[4], CB[73], CB[72] */
+    auto seed = [&](uint32_t slot, uint16_t sid, uint16_t mask, uint32_t cb) {
+        m.wr32(x1_smmu::kRegS2crBase + 4u * slot, cb);
+        m.wr32(x1_smmu::kRegSmrBase + 4u * slot, x1_smmu::makeSmr(sid, mask));
+        m.wr32(geo.cbOffset(cb) + x1_smmu::kCbSctlr, 0x00001027u);
+    };
+    for (uint32_t i = 0; i < 5u; ++i) seed(i, (uint16_t)(0x1C00u + i), 0u, 4u);
+    seed(5u, 0x14E0u, 0u, 73u); seed(6u, 0x1400u, 0u, 73u);
+    seed(7u, 0x1420u, 0u, 73u); seed(8u, 0x1460u, 0u, 73u);
+    seed(9u, 0x1001u, 0x0080u, 72u); seed(10u, 0x1061u, 0u, 72u);
+
+    /* Claim persistent CDSP Root PD compute-cb@1 (0x0C01/0x20) -> CB[71], slot 11 */
+    const uint32_t rootCb = x1_smmu::findFreeBank(m, geo);
+    assert(rootCb == 71u);
+    m.wr32(geo.cbOffset(rootCb) + x1_smmu::kCbSctlr, 0x00001027u);
+    const x1_smmu::StreamSpec rootSpec{ 0x0C01u, 0x0020u };
+    x1_smmu::SavedSlot rootSlot{};
+    uint32_t rootClaimed = 0u;
+    assert(x1_smmu::claimStreams(m, geo, rootCb, &rootSpec, 1u, &rootSlot, rootClaimed));
+    assert(rootSlot.idx == 11u);
+
+    /* Concurrent stress: 4 CDSP UserClient threads + 1 Camera stream thread under shared smmuLock */
+    std::mutex smmuLock;
+    std::atomic<uint64_t> activeBankMask{ 0ULL }; /* bits for CB[0..63] not used; track CB[1..73] in bool array */
+    bool bankOwned[74] = {};
+    bool slotOwned[117] = {};
+    for (uint32_t i = 0; i <= 11u; ++i) slotOwned[i] = true;
+    bankOwned[4] = bankOwned[71] = bankOwned[72] = bankOwned[73] = true;
+    (void)activeBankMask;
+
+    const x1_smmu::StreamSpec userSpecs[4] = {
+        { 0x0C02u, 0x0020u }, { 0x0C03u, 0x0020u }, { 0x0C04u, 0x0020u }, { 0x0C05u, 0x0020u }
+    };
+    const x1_smmu::StreamSpec camSpecs[2] = { { 0x0800u, 0x0060u }, { 0x18A0u, 0x0000u } };
+
+    auto worker = [&](const x1_smmu::StreamSpec *specs, uint32_t nSpecs, int iters) {
+        for (int it = 0; it < iters; ++it) {
+            uint32_t myCb = x1_smmu::kInvalidIdx;
+            x1_smmu::SavedSlot mySlots[2] = {};
+            uint32_t myClaimed = 0u;
+            {
+                std::lock_guard<std::mutex> lk(smmuLock);
+                myCb = x1_smmu::findFreeBank(m, geo);
+                assert(myCb != x1_smmu::kInvalidIdx && myCb < 74u && !bankOwned[myCb]);
+                bankOwned[myCb] = true;
+                m.wr32(geo.cbOffset(myCb) + x1_smmu::kCbSctlr, 0x00001027u);
+                assert(x1_smmu::claimStreams(m, geo, myCb, specs, nSpecs, mySlots, myClaimed));
+                assert(myClaimed == nSpecs);
+                for (uint32_t s = 0; s < myClaimed; ++s) {
+                    assert(mySlots[s].idx < 117u && !slotOwned[mySlots[s].idx]);
+                    slotOwned[mySlots[s].idx] = true;
+                }
+            }
+            /* Yield while holding CB + SMR slots (simulating active NPU / Camera DMA) */
+            std::this_thread::yield();
+            {
+                std::lock_guard<std::mutex> lk(smmuLock);
+                /* Verify nobody clobbered our CB or SMR/S2CR while active */
+                assert((m.rd32(geo.cbOffset(myCb) + x1_smmu::kCbSctlr) & 1u) == 1u);
+                for (uint32_t s = 0; s < myClaimed; ++s) {
+                    assert(m.rd32(x1_smmu::kRegSmrBase + 4u * mySlots[s].idx) == x1_smmu::makeSmr(specs[s].sid, specs[s].mask));
+                    assert(m.rd32(x1_smmu::kRegS2crBase + 4u * mySlots[s].idx) == myCb);
+                }
+                m.lastGlobalSyncSeq = -1;
+                m.lastCbDisableSeq = -1;
+                assert(x1_smmu::releaseStreamsAndBank(m, geo.cbOffset(myCb), true, mySlots, myClaimed));
+                assert(m.lastGlobalSyncSeq > 0 && m.lastCbDisableSeq > m.lastGlobalSyncSeq);
+                for (uint32_t s = 0; s < myClaimed; ++s) slotOwned[mySlots[s].idx] = false;
+                bankOwned[myCb] = false;
+            }
+        }
+    };
+
+    m.s2crOnFreeWrites = 0u;
+    std::vector<std::thread> threads;
+    for (int i = 0; i < 4; ++i)
+        threads.emplace_back(worker, &userSpecs[i], 1u, 300);
+    threads.emplace_back(worker, camSpecs, 2u, 300);
+    for (auto &t : threads) t.join();
+
+    /* Zero free-slot S2CR writes, Root PD still intact, CB[70] & slot 12 completely free again */
+    assert(m.s2crOnFreeWrites == 0u);
+    assert(m.rd32(x1_smmu::kRegSmrBase + 4u * 11u) == x1_smmu::makeSmr(0x0C01u, 0x0020u));
+    assert(m.rd32(x1_smmu::kRegS2crBase + 4u * 11u) == 71u);
+    assert(x1_smmu::findFreeBank(m, geo) == 70u);
+    assert(x1_smmu::findStreamSlot(m, geo, 0x0800u, 0x0060u) == 12u);
+
+    /* Release Root PD and verify clean teardown back to CB[71]/slot 11 */
+    assert(x1_smmu::releaseStreamsAndBank(m, geo.cbOffset(rootCb), true, &rootSlot, rootClaimed));
+    assert(x1_smmu::findFreeBank(m, geo) == 71u);
+    assert(x1_smmu::findStreamSlot(m, geo, 0x0C01u, 0x0020u) == 11u);
+    printf("[OK] test_smmu_alloc_and_concurrency\n");
+}
+
+/* A camera stream holds mxc.lvl while the CDSP boots and hands over: its vote must survive, cx and nsp must be released. */
+static void test_rail_votes_keep_shared_mxc() {
+    const X1CdspRail cx{ 0x30000u, 8u }, mxc{ 0x300a0u, 9u }, nsp{ 0x30090u, 8u };
+    std::map<uint32_t, uint32_t> drv; /* the APPS DRV: the last value written to an address wins */
+    auto vote = [&](int on) {
+        uint32_t a[3]{}, v[3]{};
+        const unsigned n = x1_cdsp_rail_votes(on, cx, mxc, nsp, a, v);
+        assert(n >= 1u && n <= 3u);
+        for (unsigned i = 0; i < n; ++i) drv[a[i]] = v[i];
+    };
+    drv[mxc.addr] = mxc.max;
+    vote(1);
+    assert(drv[cx.addr] == 8u && drv[mxc.addr] == 9u && drv[nsp.addr] == 8u);
+    vote(0);
+    assert(drv[cx.addr] == 0u && drv[nsp.addr] == 0u);
+    assert(drv[mxc.addr] == 9u);
+    puts("[OK] test_rail_votes_keep_shared_mxc");
+}
+
 int main() {
+    test_rail_votes_keep_shared_mxc();
     test_iova_and_pt();
     test_pack_invoke();
+    test_smmu_alloc_and_concurrency();
     printf("ALL CDSP HOST TESTS PASSED!\n");
     return 0;
 }

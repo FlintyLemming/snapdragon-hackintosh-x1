@@ -1056,74 +1056,82 @@ static bool setupAppsSmmu()
     gVpu.l1Va[3] = (gVpu.l2Pa[2] & ~0xFFFULL) | 0x3ULL; /* 0xC0000000..0xDFFFFFFF (only <0xE0000000 mapped) */
     cacheCleanRange(gVpu.l1Va, 4096u);
 
-    /* Find highest unused Context Bank (avoiding USB / MDSS / FastRPC cb=72 / AudioReach cb=71) */
-    uint64_t usedBanks[2] = {0, 0};
-    for (uint32_t i = 0; i < groups; ++i) {
-        const uint32_t smr  = gVpu.smmu.rd32(0x800u + 4u * i);
-        const uint32_t s2cr = gVpu.smmu.rd32(0xC00u + 4u * i);
-        if (!(smr & 0x80000000u)) continue;
-        if ((s2cr & 0x30000u) == 0u) {
-            const uint32_t b = s2cr & 0xFFu;
-            if (b < banks) usedBanks[b / 64u] |= (1ULL << (b % 64u));
-        }
-    }
-
+    /* Find highest unused Context Bank under cross-kext APPS SMMU mutex. */
     uint32_t bank = 0xFFFFFFFFu;
-    for (int b = static_cast<int>(banks) - 1; b >= 1; --b) {
-        if ((usedBanks[b / 64] >> (b % 64)) & 1ULL) continue;
-        const uint32_t cbOff = (pages + static_cast<uint32_t>(b)) * pgSz;
-        if (gVpu.smmu.rd32(cbOff + 0x00u) & 1u) continue;
-        bank = static_cast<uint32_t>(b);
-        break;
-    }
-    if (bank == 0xFFFFFFFFu) return false;
-
-    const uint32_t cbOff = (pages + bank) * pgSz;
-    const uint32_t asid  = bank & 0xFFu;
-    gVpu.smmu.wr32(0x1800u + 4u * bank, 1u);          /* CBA2R: VA64=1 */
-    gVpu.smmu.wr32(0x1000u + 4u * bank, 0x0001F300u); /* CBAR: Stage-1 + S2 bypass */
-    gVpu.smmu.wr32(cbOff + 0x00u, 0u);                /* SCTLR = 0 */
-    gVpu.smmu.wr32(cbOff + 0x38u, 0x000000FFu);       /* MAIR0[0] = WB-RWA */
-    gVpu.smmu.wr32(cbOff + 0x3Cu, 0u);                /* MAIR1 = 0 */
-    gVpu.smmu.wr32(cbOff + 0x10u, 0x00038002u);       /* TCR2: PASIZE=40b, AS=1, SEP=111 */
-    gVpu.smmu.wr32(cbOff + 0x30u, 0x0080351Cu);       /* TCR: T0SZ=28, WB-RWA, IS, 4K, EPD1=1 */
-    gVpu.smmu.wr32(cbOff + 0x20u, static_cast<uint32_t>(gVpu.l1Pa & 0xFFFFFFFFu));
-    gVpu.smmu.wr32(cbOff + 0x24u, static_cast<uint32_t>(gVpu.l1Pa >> 32) | (asid << 16));
-    gVpu.smmu.wr32(cbOff + 0x28u, 0u);
-    gVpu.smmu.wr32(cbOff + 0x2Cu, asid << 16);
-    gVpu.smmu.wr32(cbOff + 0x34u, 0u);
-    gVpu.smmu.wr32(cbOff + 0x58u, 0xFFFFFFFFu);       /* Clear FSR */
-
-    gVpu.smmuBank = bank;
-    smmuTlbiAll();
-    gVpu.smmu.wr32(cbOff + 0x00u, 0x00001027u);       /* SCTLR: M=1, TRE=1, AFE=1, CFRE=1 */
-
-    /* Route VPU Stream IDs: 0x1940 and 0x1947 */
-    const uint16_t kSids[2] = { X1_VPU33_SMMU_SID_CORE, X1_VPU33_SMMU_SID_AUX };
+    uint32_t cbOff = 0u;
     uint32_t smMask = 0u;
-    for (uint32_t s = 0; s < 2u; ++s) {
-        uint32_t slot = 0xFFFFFFFFu, freeSlot = 0xFFFFFFFFu;
+    {
+        X1SmmuLockGuard smmuLock;
+        if (!smmuLock.held()) {
+            IOLog("[x1-vpu33] APPS SMMU lock unavailable, not touching the SMMU\n");
+            return false;
+        }
+        uint64_t usedBanks[2] = {0, 0};
         for (uint32_t i = 0; i < groups; ++i) {
-            const uint32_t smr = gVpu.smmu.rd32(0x800u + 4u * i);
-            if (!(smr & 0x80000000u)) {
-                if (freeSlot == 0xFFFFFFFFu) freeSlot = i;
-                continue;
-            }
-            const uint32_t smrId   = smr & 0x7FFFu;
-            const uint32_t smrMask = (smr >> 16) & 0x7FFFu;
-            if (((smrId ^ kSids[s]) & ~smrMask) == 0u) {
-                slot = i;
-                break;
+            const uint32_t smr  = gVpu.smmu.rd32(0x800u + 4u * i);
+            const uint32_t s2cr = gVpu.smmu.rd32(0xC00u + 4u * i);
+            if (!(smr & 0x80000000u)) continue;
+            if ((s2cr & 0x30000u) == 0u) {
+                const uint32_t b = s2cr & 0xFFu;
+                if (b < banks) usedBanks[b / 64u] |= (1ULL << (b % 64u));
             }
         }
-        if (slot == 0xFFFFFFFFu) slot = freeSlot;
-        if (slot == 0xFFFFFFFFu) continue;
-        gVpu.smmu.wr32(0xC00u + 4u * slot, bank & 0xFFu);             /* S2CR: translate via cb */
-        gVpu.smmu.wr32(0x800u + 4u * slot, 0x80000000u | kSids[s]);   /* SMR: valid, exact SID */
-        smMask |= (1u << s);
+
+        for (int b = static_cast<int>(banks) - 1; b >= 1; --b) {
+            if ((usedBanks[b / 64] >> (b % 64)) & 1ULL) continue;
+            const uint32_t off = (pages + static_cast<uint32_t>(b)) * pgSz;
+            if (gVpu.smmu.rd32(off + 0x00u) & 1u) continue;
+            bank = static_cast<uint32_t>(b);
+            break;
+        }
+        if (bank == 0xFFFFFFFFu) return false;
+
+        cbOff = (pages + bank) * pgSz;
+        const uint32_t asid  = bank & 0xFFu;
+        gVpu.smmu.wr32(0x1800u + 4u * bank, 1u);          /* CBA2R: VA64=1 */
+        gVpu.smmu.wr32(0x1000u + 4u * bank, 0x0001F300u); /* CBAR: Stage-1 + S2 bypass */
+        gVpu.smmu.wr32(cbOff + 0x00u, 0u);                /* SCTLR = 0 */
+        gVpu.smmu.wr32(cbOff + 0x38u, 0x000000FFu);       /* MAIR0[0] = WB-RWA */
+        gVpu.smmu.wr32(cbOff + 0x3Cu, 0u);                /* MAIR1 = 0 */
+        gVpu.smmu.wr32(cbOff + 0x10u, 0x00038002u);       /* TCR2: PASIZE=40b, AS=1, SEP=111 */
+        gVpu.smmu.wr32(cbOff + 0x30u, 0x0080351Cu);       /* TCR: T0SZ=28, WB-RWA, IS, 4K, EPD1=1 */
+        gVpu.smmu.wr32(cbOff + 0x20u, static_cast<uint32_t>(gVpu.l1Pa & 0xFFFFFFFFu));
+        gVpu.smmu.wr32(cbOff + 0x24u, static_cast<uint32_t>(gVpu.l1Pa >> 32) | (asid << 16));
+        gVpu.smmu.wr32(cbOff + 0x28u, 0u);
+        gVpu.smmu.wr32(cbOff + 0x2Cu, asid << 16);
+        gVpu.smmu.wr32(cbOff + 0x34u, 0u);
+        gVpu.smmu.wr32(cbOff + 0x58u, 0xFFFFFFFFu);       /* Clear FSR */
+
+        gVpu.smmuBank = bank;
+        smmuTlbiAll();
+        gVpu.smmu.wr32(cbOff + 0x00u, 0x00001027u);       /* SCTLR: M=1, TRE=1, AFE=1, CFRE=1 */
+
+        /* Route VPU Stream IDs: 0x1940 and 0x1947 */
+        const uint16_t kSids[2] = { X1_VPU33_SMMU_SID_CORE, X1_VPU33_SMMU_SID_AUX };
+        for (uint32_t s = 0; s < 2u; ++s) {
+            uint32_t slot = 0xFFFFFFFFu, freeSlot = 0xFFFFFFFFu;
+            for (uint32_t i = 0; i < groups; ++i) {
+                const uint32_t smr = gVpu.smmu.rd32(0x800u + 4u * i);
+                if (!(smr & 0x80000000u)) {
+                    if (freeSlot == 0xFFFFFFFFu) freeSlot = i;
+                    continue;
+                }
+                const uint32_t smrId   = smr & 0x7FFFu;
+                const uint32_t smrMask = (smr >> 16) & 0x7FFFu;
+                if (((smrId ^ kSids[s]) & ~smrMask) == 0u) {
+                    slot = i;
+                    break;
+                }
+            }
+            if (slot == 0xFFFFFFFFu) slot = freeSlot;
+            if (slot == 0xFFFFFFFFu) continue;
+            gVpu.smmu.wr32(0xC00u + 4u * slot, bank & 0xFFu);             /* S2CR: translate via cb */
+            gVpu.smmu.wr32(0x800u + 4u * slot, 0x80000000u | kSids[s]);   /* SMR: valid, exact SID */
+            smMask |= (1u << s);
+        }
+        gVpu.smmuMask = smMask;
+        smmuTlbiAll();
     }
-    gVpu.smmuMask = smMask;
-    smmuTlbiAll();
 
     gVpu.smmuReady = (smMask == 3u);
     IOLog("[x1-vpu33] APPS SMMU ready=%u cb=%u mask=%#x l1Pa=%#llx l2Pa=%#llx SCR0=%#x GFSR=%#x CB_FSR=%#x (SIDs 0x1940,0x1947)\n",

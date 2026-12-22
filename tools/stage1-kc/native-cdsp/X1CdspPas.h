@@ -9,7 +9,7 @@
  *   - SMP2P: in=94 (0x5e), out=432 (0x1b0), IPCC client=6 sig=2
  *   - GLINK: items desc=478, tx=479, rx=480, IPCC client=6 sig=0, channel "fastrpcglink-apps-dsp"
  *   - AOSS QMP: "{class: image, res: load_state, name: cdsp, val: on}"
- *   - RPMh rails: cx.lvl, mxc.lvl, nsp.lvl (protected by X1RpmhLockGuard)
+ *   - RPMh rails: cx.lvl, mxc.lvl, nsp.lvl (protected by X1RpmhLockGuard); mxc.lvl is shared and never dropped
  *   - Firmware modes:
  *       0 = generic CDSP.HT.2.9.c1-00094 (/private/var/firmware/qcom/x1e80100/generic/{cdsp.mbn,cdsp_dtb.mbn})
  *       1 = OEM signed firmware        (/private/var/firmware/qcom/x126100/ASUSTeK/vivobook-16 or x1e80100/LENOVO/83ED/{qccdsp8380.mbn,cdsp_dtbs.elf})
@@ -445,13 +445,14 @@ static int rpmhSendLocked(const uint32_t *addrs, const uint32_t *vals, unsigned 
     return 0;
 }
 
-static int voteRails(uint32_t cxLvl, uint32_t mxLvl, uint32_t nspLvl)
+static int voteRails(bool on)
 {
     if (!gRscW.va || !lookupRails()) return -2;
-    const uint32_t addrs[3] = { gCx.address, gMx.address, gNsp.address };
-    const uint32_t vals[3]  = { cxLvl, mxLvl, nspLvl };
+    uint32_t addrs[3]{}, vals[3]{};
+    const unsigned n = x1_cdsp_rail_votes(on, { gCx.address, gCxMax }, { gMx.address, gMxMax },
+                                          { gNsp.address, gNspMax }, addrs, vals);
     bool done = false;
-    const int rc = rpmhSendLocked(addrs, vals, 3u, &done);
+    const int rc = rpmhSendLocked(addrs, vals, n, &done);
     gPas.voteDone = done ? 1u : 0u;
     return rc;
 }
@@ -724,7 +725,7 @@ static int bringupSync(const QcomGlinkClient *glinkClient, void *clientCtx)
     gPas.qmpOk = sendQmpLoadState(true) ? 1u : 0u;
     gPas.stage = StQmp;
 
-    const bool haveRails = (voteRails(gCxMax, gMxMax, gNspMax) == 0);
+    const bool haveRails = (voteRails(true) == 0);
     gPas.stage = StRails;
 
     // 2. DTB (PAS 37): init_image -> load_segments -> auth_and_reset BEFORE Main PAS 18 (upstream qcom_pas_start)
@@ -732,7 +733,7 @@ static int bringupSync(const QcomGlinkClient *glinkClient, void *clientCtx)
     rc = authenticateHeader(gDtbImg, kPasCdspDtb, kDtbBase, &scmR);
     if (rc != 0) {
         setFail(StDtbLoad, rc, (scmR.x0 == -2) ? "PAS_NOT_SUPPORTED" : "PAS_AUTH_FAILED", "CDSP DTB PAS 37 init failed");
-        if (haveRails) (void)voteRails(0, 0, 0);
+        if (haveRails) (void)voteRails(false);
         voteBusAndXo(false);
         (void)sendQmpLoadState(false);
         releaseImage(gDtbImg); releaseImage(gMainImg);
@@ -741,7 +742,7 @@ static int bringupSync(const QcomGlinkClient *glinkClient, void *clientCtx)
     if ((rc = loadSegments(gDtbImg, kDtbBase, kDtbSize)) != 0) {
         setFail(StDtbLoad, rc, "SEG_LOAD_FAILED", "CDSP DTB segs");
         (void)scmCall(QCOM_SCM_PAS_SHUTDOWN, qcom_scm_args(1, 0, 0, 0), kPasCdspDtb, 0, 0);
-        if (haveRails) (void)voteRails(0, 0, 0);
+        if (haveRails) (void)voteRails(false);
         voteBusAndXo(false);
         (void)sendQmpLoadState(false);
         releaseImage(gDtbImg); releaseImage(gMainImg);
@@ -753,7 +754,7 @@ static int bringupSync(const QcomGlinkClient *glinkClient, void *clientCtx)
     if (!scmOk(rDtb)) {
         setFail(StDtbAuth, -3, "PAS_AUTH_FAILED", "CDSP DTB PAS 37 auth_and_reset failed");
         (void)scmCall(QCOM_SCM_PAS_SHUTDOWN, qcom_scm_args(1, 0, 0, 0), kPasCdspDtb, 0, 0);
-        if (haveRails) (void)voteRails(0, 0, 0);
+        if (haveRails) (void)voteRails(false);
         voteBusAndXo(false);
         (void)sendQmpLoadState(false);
         releaseImage(gDtbImg); releaseImage(gMainImg);
@@ -766,7 +767,7 @@ static int bringupSync(const QcomGlinkClient *glinkClient, void *clientCtx)
     if (rc != 0) {
         setFail(StMainLoad, rc, (scmR.x0 == -2) ? "PAS_NOT_SUPPORTED" : "PAS_AUTH_FAILED", "CDSP Main PAS 18 init failed");
         (void)scmCall(QCOM_SCM_PAS_SHUTDOWN, qcom_scm_args(1, 0, 0, 0), kPasCdspDtb, 0, 0);
-        if (haveRails) (void)voteRails(0, 0, 0);
+        if (haveRails) (void)voteRails(false);
         voteBusAndXo(false);
         (void)sendQmpLoadState(false);
         releaseImage(gDtbImg); releaseImage(gMainImg);
@@ -776,7 +777,7 @@ static int bringupSync(const QcomGlinkClient *glinkClient, void *clientCtx)
         setFail(StMainLoad, rc, "SEG_LOAD_FAILED", "CDSP Main segs");
         (void)scmCall(QCOM_SCM_PAS_SHUTDOWN, qcom_scm_args(1, 0, 0, 0), kPasCdspMain, 0, 0);
         (void)scmCall(QCOM_SCM_PAS_SHUTDOWN, qcom_scm_args(1, 0, 0, 0), kPasCdspDtb, 0, 0);
-        if (haveRails) (void)voteRails(0, 0, 0);
+        if (haveRails) (void)voteRails(false);
         voteBusAndXo(false);
         (void)sendQmpLoadState(false);
         releaseImage(gDtbImg); releaseImage(gMainImg);
@@ -790,7 +791,7 @@ static int bringupSync(const QcomGlinkClient *glinkClient, void *clientCtx)
     if (!scmOk(rMain)) {
         setFail(StMainAuth, -3, "PAS_AUTH_FAILED", "CDSP Main PAS 18 auth_and_reset failed");
         (void)scmCall(QCOM_SCM_PAS_SHUTDOWN, qcom_scm_args(1, 0, 0, 0), kPasCdspDtb, 0, 0);
-        if (haveRails) (void)voteRails(0, 0, 0);
+        if (haveRails) (void)voteRails(false);
         voteBusAndXo(false);
         (void)sendQmpLoadState(false);
         return EIO;
@@ -816,7 +817,7 @@ static int bringupSync(const QcomGlinkClient *glinkClient, void *clientCtx)
             if (val & kBitFatal) { sawFatal = true; break; }
             if ((val & kBitHandover) && !gPas.handedOver) {
                 gPas.handedOver = 1u;
-                if (haveRails) (void)voteRails(0, 0, 0);
+                if (haveRails) (void)voteRails(false);
                 voteBusAndXo(false);
             }
             if (val & kBitReady) {
@@ -828,7 +829,7 @@ static int bringupSync(const QcomGlinkClient *glinkClient, void *clientCtx)
     }
     if (!gPas.handedOver) {
         gPas.handedOver = 1u;
-        if (haveRails) (void)voteRails(0, 0, 0);
+        if (haveRails) (void)voteRails(false);
         voteBusAndXo(false);
     }
 
