@@ -9,7 +9,26 @@
 > [!NOTE]
 > **X1407QA（`X1-26-100` · `Adreno X1-45`，16 GB，macOS 27.3 `26C62`）** 的系统级 Geekbench 7 与帧节拍基线尚未收录；实机硬件验证状态（含 WCN6855 Wi-Fi `2161.3 Mbps` 持续吞吐、WCD9385 DMIC 录音、Adreno X1-45 原生 Metal 合成等 `[实测]`）见 [README](../../README.md) 与 [X1407QA 移植指南](porting-x1407qa.md)。
 >
-> **以下全部 Geekbench 7、NPU、Metal、USB4 与 12 月 16–20 日成绩均为上游 `lenovo-83ed`（Yoga Slim 7x，X1E-78-100 / Adreno X1-85，32 GB，macOS 27.3 `26C60`）参考数据（`[upstream docs]`），并非 X1407QA 实测。**
+> **除下方 X1407QA NPU 小节外，以下全部 Geekbench 7、NPU、Metal、USB4 与 12 月 16–20 日成绩均为上游 `lenovo-83ed`（Yoga Slim 7x，X1E-78-100 / Adreno X1-85，32 GB，macOS 27.3 `26C60`）参考数据（`[upstream docs]`），并非 X1407QA 实测。**
+
+### X1407QA NPU（`[实测]`，2026-12-22）
+
+| 项目 | 对照 | 实验 | 变化 |
+| --- | ---: | ---: | ---: |
+| FP16 GEMM 256³（默认 → IRQ + 硬件一致性） | 70.43 GFLOPS | **108.26 GFLOPS** | +53.7% |
+| Q4_0 GEMM 4×256×512（默认 → IRQ + 硬件一致性） | 0.46 ms | **0.38 ms** | −17.4% |
+| 合成 MPSGraph 热态 p50（仅 GPU → 自动路由至 NPU） | 16.16 ms | **5.23 ms** | 3.09× |
+
+均为 3 次运行的中位数。测试条件、限制与未测项见 [npu.md](npu.md#x1407qa-results)。
+
+### X1407QA 天气与照片（`[实测]`，2026-12-21）
+
+- **天气**：驱动原先拒绝创建 `Depth32Float_Stencil8` 多级贴图（16×16，4 级），应用因此崩溃。加入 `NativeMetal-x1-ds-mips.patch` 后可以打开。
+- **深度 / 模板多级贴图读回**：`probes/depth_stencil_mips.mm` 覆盖 16×16、100×40、256×256、257×257、960×600，每级逐像素比对。默认与 `NATIVE_METAL_FORCE_SYSMEM=1` 两种设置下错误像素均为 0，`X1GpuResets` 保持 0。
+- **照片**：`X1_PHOTOS_XR=1` 构建可以打开空图库，缩略图未验证，见 [Photos XR 说明](../../tools/stage4-native-metal/photos/README.md)。
+- **ASTC**：`NativeMetal-x1-astc.patch` 加入 ASTC LDR 与 sRGB 二维格式（4×4 到 12×12），不含 HDR。在 X1-45 上，`probes/astc_formats.mm` 的 14 种块尺寸全部通过：常量块与 CPU 值一致，217732 个随机块中凡有 LDR 定义的像素都与 Apple M2 一致（其中 102727 块另含 LDR 未定义的像素，不参与比对）。该探针以免安装方式加载驱动运行。安装并重启后，天气收到的地图瓦片格式为 `ktx_8x8_ldr`；打开后约 1 分钟的日志中，ASTC 8×8（`MTLPixelFormat` 212）创建失败和 `copyTexture` 报错均为 0（旧驱动约 21 分钟内分别为 95 和 112 次），`X1GpuResets` 保持 0，用户确认地图显示正常。
+- **桌面半浮点贴图**：驱动原先不支持 `&RhA`（无损压缩 RGBA16Float）IOSurface，WindowServer 反复记录 `Failed to allocate MTLTexture from IOSurface`。加入 `NativeMetal-x1-rha.patch` 后，`probes/lossless_surfaces.mm` 的 11 种尺寸全部通过，GPU 读回与 CPU 读取的错误像素均为 0（旧驱动拒绝其中 10 种），`&BGA` 结果不变。安装并重启后约 4 分钟内报错为 0（旧驱动开机头两分钟 382 次），同时 WindowServer 和通知中心确有 `&RhA` 贴图在用，`X1GpuResets` 保持 0，用户确认桌面小组件显示正常（2026-12-22）。性能影响未测。
+- **已知限制**：系统 `MXI.framework` 里的 ASTC 计算编码器超出着色器编译器的复杂度上限，无法编译；天气的地图瓦片下发时已压缩，本次日志中没有出现这类编译错误。改动前后的性能对比尚未测量。
 
 ## 上游 `lenovo-83ed` 主线参考成绩（`[upstream docs]`，截至 2026-12-20，macOS 27.3 `26C60`）
 

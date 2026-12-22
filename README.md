@@ -54,8 +54,9 @@
 | 扬声器 / 内置麦克风（`ASUS Vivobook 14 Audio`） | ✅ | `[实测]` AudioReach/ADSP（`st=70 err=0 hal=1`），扬声器可发声；内置 DMIC（`gpio6/7`，`mux=1,2`）由 **`WCD9385` `MICB3`（`0x3025=0x50`）** 供电，时钟 **`2.4 MHz`（`DIV_4`，`0x084=0x05`）**，配合 `bobb1`（`3032 mV`）、`gpio191` 复位与 TX SWR `0x06D30000`（修复上游 Linux `7.3.6-47-omarchy` DT 误用 `MIC BIAS1` 导致录音全零 `0/61440` 的问题）。语音备忘录在 `Transport: Built-in` 下可用，前提是将用户自有同版 `27.3` IPSW 中的 `SILManagerAssets.framework` + `SILManagerComponent.framework/secureindicatorassets/` 恢复至 `/System/Volumes/Preboot/Cryptexes/ExclaveOS/`（本仓库不分发 Apple 文件） |
 | 电池 | ✅ | `[实测]` `pmset` 正常读取 `100%` / AC 电源状态 |
 | 平台守护进程（`x1-absentd`） | 🔧 | `[实测]` `/usr/local/libexec/x1-absentd` 正常接管 `dasd`、`ospredictiond`、`mobileactivationd`；`endpointsecurityd` 因早期启动 `pid 20` 在 `amfid` 之前触发 AMFI panic 已移出 `k27-deny-exec`，当前为无害的 30 s 重试 |
-| 前置摄像头 | ⏳ | `[实测]` 暂不支持——X1407QA 的 Linux `7.3.6-47-omarchy` DT 中也未枚举该传感器（`cci@ac15000`/`ac16000` 已禁用，无 USB/UVC、无 `camss`/`csiphy`/传感器节点；需先在 Windows 下确认 ACPI/传感器 ID） |
-| 睡眠 / 外接 USB-C DP / VPU / NPU（FastRPC）/ 硬件 ALS / GPU Slumber | ⏳ | `[实测]` 待启用与验证（`x1_sleep_enable=0`、`dp0 unprobed`、`typec en=0`、`vpu idle`、`fastrpc_start=0`、`sns_probe=0`、`gpu_slumber=0`） |
+| 前置摄像头（OV02C10） | 🔧 | `[实测]` Photo Booth `154` 帧 @ `30.06 fps`（`lp-sip0=2051` 维护启动项）；切回默认 `lp-sip0=2050` 后，CMIO 扩展仍为 `[activated enabled]` 并枚举 `X1 FaceTime HD Camera`，该模式下 `x1-camsnap` 可稳定取流（约 30 fps），用户确认 Photo Booth 画面正常。需用 `X1_CAMERA_LINUX` 构建内核集合，从 `macos-x1407qa-camera` 启动，见[安装指南](docs/zh-CN/install.md) |
+| NPU（Hexagon v73 / FastRPC） | 🔧 | `[实测]` 手动启动后 `x1-npud` 在线（HMX，8 MiB VTCM，约 `1400 MHz`）；FP16 256³ GEMM 中位数 `70.43 → 108.26 GFLOPS`（开启 IRQ + 硬件一致性）。Metal 协同默认关闭，1024³ GEMM 会挂起 DSP，见 [npu.md](docs/zh-CN/npu.md#x1407qa) |
+| 睡眠 / 外接 USB-C DP / VPU / 硬件 ALS / GPU Slumber | ⏳ | `[实测]` 待启用与验证（`x1_sleep_enable=0`、`dp0 unprobed`、`typec en=0`、`vpu idle`、`sns_probe=0`、`gpu_slumber=0`） |
 
 ✅ 已在实机验证 · 🔧 调试中 · ⏳ 待验证。详细信息与移植记录见 **[X1407QA 移植指南](docs/zh-CN/porting-x1407qa.md)**。
 
@@ -98,7 +99,7 @@
 | [patches/drivers/](patches/drivers/) | 上游驱动补丁（16 CPU、RTC 时钟、Ath12kWifi 完整改动） |
 | [tools/stage1-kc/](tools/stage1-kc/) | **原生 kext 源码**与 Kernel Collection 构建脚本 |
 | [tools/stage1-kernel/](tools/stage1-kernel/) | XNU 内核构建、Apple 设备树（ADT）生成 |
-| [tools/stage4-native-metal/](tools/stage4-native-metal/) | Adreno X1-45 / X1-85 原生 Metal 插件（`v59` + `compat` + `x145`、并行编译池、包缓存、可选 NPU 协同与 Photos XR）的完整补丁与构建脚本 |
+| [tools/stage4-native-metal/](tools/stage4-native-metal/) | Adreno X1-45 / X1-85 原生 Metal 插件（`v59` + `compat` + `x145` + `ds-mips` + `astc` + `rha`、并行编译池、包缓存、可选 NPU 协同与 Photos XR）的完整补丁与构建脚本 |
 | [tools/cdsp-npu/](tools/cdsp-npu/)、[tools/usb4/](tools/usb4/) | Hexagon NPU 用户态栈（[npu.md](docs/zh-CN/npu.md)）与 `lenovo-83ed` 可选 USB4 固件提取工具 |
 | [tools/stage5-wifi/](tools/stage5-wifi/)、[tools/stage5-bt/](tools/stage5-bt/) | Wi-Fi / 蓝牙用户态组件 |
 | [tools/perf-suite/](tools/perf-suite/)、[tools/frame-pacing/](tools/frame-pacing/) | 跑分与流畅度测试套件（提交 PR 时必须用） |

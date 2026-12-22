@@ -7,7 +7,7 @@ This guide documents the experimental port of Snapdragon Hackintosh to the **ASU
 Claims in this document are labeled by evidence source: **`[measured]`** (observed on target hardware, live Linux DT/sysfs, or host test runs), **`[upstream docs]`** (verified from upstream Linux, Mesa, UniXNU, or DarwinBoot repositories/documentation), and **`[inferred]`** (deduced from hardware/code analysis and pending on-device verification).
 
 > [!WARNING]
-> - **Experimental Purwa bring-up port — on-device macOS boot is not yet verified.** Code-level Stage 1–4 multi-board adaptation is implemented and host-tested `[measured]`, **but the mandatory Stage-0 Gate-2 PAC check on BIOS `Insyde X1407QA.314` is still pending** `[measured]`. Do not attempt macOS boot until Gate 2 passes.
+> - **Experimental Purwa port.** The project's X1407QA boots macOS 27.3 (`26C62`) from its internal SSD `[measured]`; see [README.en.md](../../README.en.md) for the status of each feature. On any other unit or BIOS version, pass Gate 2 (the PAC check in Section 3.1) before attempting to boot macOS.
 > - **Never write to Qualcomm firmware partitions (`nvme0n1p1–p11`)** and **never modify `BootOrder`**. Always boot test entries via one-shot `BootNext` only, keeping your Windows Boot Manager (`nvme0n1p12`) and Linux fallback entries intact.
 > - **Back up the ESP and primary/backup GPT before any disk or ESP write** (Section 3.2) and copy the backup to another device.
 > - **Clean-room notice**: This repository distributes **no** Apple system files and **no** ASUS or Qualcomm firmware binaries. Linux/Windows drivers and ACPI/DeviceTree tables are used solely as hardware specifications; all required firmware must be read locally from the target machine's own Linux or Windows installation. Original MIT/BSD/APSL headers are preserved, and GPL components remain separate.
@@ -28,9 +28,9 @@ Claims in this document are labeled by evidence source: **`[measured]`** (observ
 | Stage | Scope | Current status |
 | --- | --- | --- |
 | **Stage 0** | Hardware/DT inventory, Gate 2 PAC check, raw `efi=debug` memory map, binary ESP/GPT backup | Hardware inventory complete `[measured]`; Gate 2 PAC check without `arm64.nopauth`, raw `efi=debug` map, and binary `nvme0n1p12`/GPT backup **pending** `[measured]` |
-| **Stage 1** | UEFI → UniXNU → DarwinBoot → XNU console, 8-core SMP, dynamic GOP WC, read-only NVMe probe from external ESP | Multi-board ADT, XNU patches (`0003`/`0004`/`0021`/`0035`), `build-kc-x1.sh`, `macos-x1407qa-stage1`, and driver MMIO guards implemented and host-tested `[measured]`; on-device boot pending Gate 2 `[inferred]` |
-| **Stage 2–4** | Safe desktop (`macos-x1407qa-safe`), Purwa 4× DWC3 USB xHCI, ASUS I2C-HID keyboard + PixArt PTP touchpad, 2-cluster 11-OPP CPUFreq, 3-controller TSENS, 3S battery, single-LM DPU, WCN6855 BT | Driver adaptation and ASan/UBSan host unit tests implemented and passing `[measured]`; on-device verification pending Gate 2 and Stage 1 `[inferred]` |
-| **Stage 5** | Adreno X1-45 Metal GPU, WCN6855 `ath11k` Wi-Fi, PMIC SPMI PWM backlight, WCD9385 + 2× speaker audio | Roadmap and upstream feasibility documented (`[upstream docs]` / `[inferred]`); implementation not started |
+| **Stage 1** | UEFI → UniXNU → DarwinBoot → XNU console, 8-core SMP, dynamic GOP WC, read-only NVMe probe from external ESP | Multi-board ADT, XNU patches (`0003`/`0004`/`0021`/`0035`), `build-kc-x1.sh`, `macos-x1407qa-stage1`, and driver MMIO guards implemented and host-tested `[measured]`; boots to the macOS desktop on hardware `[measured]` |
+| **Stage 2–4** | Safe desktop (`macos-x1407qa-safe`), Purwa 4× DWC3 USB xHCI, ASUS I2C-HID keyboard + PixArt PTP touchpad, 2-cluster 11-OPP CPUFreq, 3-controller TSENS, 3S battery, single-LM DPU, WCN6855 BT | Driver adaptation and ASan/UBSan host unit tests implemented and passing `[measured]`; see [README.en.md](../../README.en.md) for on-device status `[measured]` |
+| **Stage 5** | Adreno X1-45 Metal GPU, WCN6855 `ath11k` Wi-Fi, PMIC SPMI PWM backlight, WCD9385 + 2× speaker audio | GPU, Wi-Fi, backlight and audio all work on hardware `[measured]`, see [README.en.md](../../README.en.md); Section 6 is kept as the pre-implementation analysis |
 
 ---
 

@@ -9,7 +9,26 @@ This page records current performance, what the major optimizations gained, and 
 > [!NOTE]
 > System-wide Geekbench 7 and frame-pacing baselines for **ASUS Vivobook 14 X1407QA** (`X1-26-100` · `Adreno X1-45`, 16 GB, macOS 27.3 `26C62`) have not been recorded yet. See [README.en.md](../../README.en.md) and the [X1407QA porting guide](porting-x1407qa.md) for current `[measured]` hardware bring-up status (including WCN6855 Wi-Fi `2161.3 Mbps` sustained throughput, WCD9385 DMIC capture, and native Adreno X1-45 Metal compositing).
 >
-> **All Geekbench 7, NPU, Metal, USB4, and December 16–20 numbers below are `[upstream docs]` reference measurements from `lenovo-83ed` (Lenovo Yoga Slim 7x, X1E-78-100 / Adreno X1-85, 32 GB, macOS 27.3 `26C60`) — NOT X1407QA results.**
+> **Except for the X1407QA NPU section directly below, all Geekbench 7, NPU, Metal, USB4, and December 16–20 numbers below are `[upstream docs]` reference measurements from `lenovo-83ed` (Lenovo Yoga Slim 7x, X1E-78-100 / Adreno X1-85, 32 GB, macOS 27.3 `26C60`) — NOT X1407QA results.**
+
+### X1407QA NPU (`[measured]`, 2026-12-22)
+
+| Test | Control | Experiment | Change |
+| --- | ---: | ---: | ---: |
+| FP16 GEMM 256³ (default → IRQ + hardware coherency) | 70.43 GFLOPS | **108.26 GFLOPS** | +53.7% |
+| Q4_0 GEMM 4×256×512 (default → IRQ + hardware coherency) | 0.46 ms | **0.38 ms** | −17.4% |
+| Synthetic MPSGraph, warm p50 (GPU only → auto-routed to NPU) | 16.16 ms | **5.23 ms** | 3.09× |
+
+All values are medians of 3 runs. See [npu.md](npu.md#x1407qa-results) for the setup, limitations and untested items.
+
+### X1407QA Weather and Photos (`[measured]`, 2026-12-21)
+
+- **Weather**: the driver used to refuse `Depth32Float_Stencil8` mipmapped textures (16×16, 4 levels), which crashed the app. It opens with `NativeMetal-x1-ds-mips.patch`.
+- **Depth/stencil mip readback**: `probes/depth_stencil_mips.mm` covers 16×16, 100×40, 256×256, 257×257 and 960×600 and compares every pixel of every level. Both the default setting and `NATIVE_METAL_FORCE_SYSMEM=1` gave 0 wrong pixels, and `X1GpuResets` stayed at 0.
+- **Photos**: the `X1_PHOTOS_XR=1` build opens an empty library. Thumbnails are not verified; see the [Photos XR notes](../../tools/stage4-native-metal/photos/README.en.md).
+- **ASTC**: `NativeMetal-x1-astc.patch` adds the ASTC LDR and sRGB 2D formats (4×4 to 12×12); HDR is not included. On X1-45, `probes/astc_formats.mm` passed for all 14 block sizes: constant blocks match the CPU value, and in 217732 random blocks every texel with a defined LDR value matches an Apple M2 (102727 of those blocks also contain texels LDR does not define, which are not compared). The probe was run by loading the driver without installing it. After installing it and rebooting, Weather receives map tiles as `ktx_8x8_ldr`; in the first minute of its log, failed ASTC 8×8 (`MTLPixelFormat` 212) creations and `copyTexture` errors are both 0 (95 and 112 in about 21 minutes with the previous driver), `X1GpuResets` stays 0, and the user confirmed that the map looks normal.
+- **Desktop half-float textures**: the driver did not support `&RhA` (lossless-compressed RGBA16Float) IOSurfaces, so WindowServer kept logging `Failed to allocate MTLTexture from IOSurface`. With `NativeMetal-x1-rha.patch`, all 11 sizes in `probes/lossless_surfaces.mm` pass with 0 wrong pixels in both GPU readback and CPU reads (the old driver refused 10 of them), and `&BGA` results are unchanged. After installing it and rebooting there were 0 such errors in about 4 minutes (382 in the first two minutes of a boot with the old driver) while WindowServer and Notification Center held `&RhA` surfaces, `X1GpuResets` stayed at 0, and the user confirmed that the desktop widgets look normal (2026-12-22). The performance effect has not been measured.
+- **Known limitation**: the compute ASTC encoders in the system's `MXI.framework` exceed the shader compiler's complexity limit and do not compile; Weather's map tiles arrive already compressed, and no such compile error was logged in this run. Before/after performance has not been measured.
 
 ## Upstream `lenovo-83ed` mainline reference results (`[upstream docs]`, as of 2026-12-20, macOS 27.3 `26C60`)
 

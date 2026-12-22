@@ -336,9 +336,53 @@ Only PAS 0 permits a single initialization request. If the VPU stays idle (when 
 
 ## ASUS Vivobook 14 X1407QA (`asus-x1407qa`) bring-up notes
 
-All performance numbers above come from upstream Lenovo Yoga Slim 7x (`lenovo-83ed`, `26C60`, `[upstream docs]`); **no on-device NPU measurements have been recorded on X1407QA yet**. The X1407QA bring-up adaptations are based on mainline Linux DT parity and fork conventions:
+All performance numbers above come from upstream Lenovo Yoga Slim 7x (`lenovo-83ed`, `26C60`, `[upstream docs]`); X1407QA results are in [First measurements](#x1407qa-results) below. The X1407QA bring-up adaptations are based on mainline Linux DT parity and fork conventions:
 
 - **Hardware / DT parity (`[upstream docs]`)**: Mainline Linux `arch/arm64/boot/dts/qcom/purwa.dtsi` includes `hamoa.dtsi` directly without overriding CDSP PAS IDs (`18` / `37`), carveout (`cdsp@8b900000` 32 MiB, `q6-cdsp-dtb@8d900000` 512 KiB), SMEM host (`5`), IPCC (`mailbox@408000`, GICv3 SPI 229 → INTID `261`, client `6`), or FastRPC `compute-cb` SMMU mappings (`0x0c01..0x0c0f`, mask `0x20`, `dma-coherent`). Mainline ASUS Purwa board DTS files use OEM firmware `qccdsp8380.mbn` and `cdsp_dtbs.elf`.
-- **Kernel & macOS build (`[inferred]`)**: On X1407QA running macOS 27.3 (`26C62`), build the KC with `X1_BOARD=asus-x1407qa X1_KC_PROFILE=26C60-control` (paired with the `26C62` trustcache). This keeps the `-X1-compat-26C60/` kernel banner expected by `X1CdspService::supportsSurfaceLayout()` while using the X1407QA OEM firmware path. Both `runtime.sh` and `manage-boot.sh` accept `26C60` and `26C62`.
+- **Kernel & macOS build (`[measured]`)**: On X1407QA running macOS 27.3 (`26C62`), build the KC with `X1_BOARD=asus-x1407qa X1_KC_PROFILE=26C60-control` (paired with the `26C62` trustcache). This keeps the `-X1-compat-26C60/` kernel banner expected by `X1CdspService::supportsSurfaceLayout()` while using the X1407QA OEM firmware path. Both `runtime.sh` and `manage-boot.sh` accept `26C60` and `26C62`.
 - **Firmware path & installer**: Copy your own X1407QA OEM-signed `qccdsp8380.mbn`, `cdsp_dtbs.elf`, and `dsp/fastrpc_shell_unsigned_3` (plus DSP dependencies) to `/private/var/firmware/qcom/x126100/ASUSTeK/vivobook-16/`. Run `sudo X1_BOARD=asus-x1407qa bash tools/cdsp-npu/runtime.sh install` (or set `X1_CDSP_FW_DIR=...`). `runtime.sh` creates `"$fw/dsp"` automatically and saves the firmware directory in its backup so `restore` always targets the same path. `libcdsprpc.c` and `x1_aned.mm` also search `/private/var/firmware/qcom/x126100/ASUSTeK/vivobook-16/dsp` alongside `/usr/local/lib/dsp`.
-- **Bring-up order (`[inferred]`)**: X1407QA boot entries currently pass `x1-vtpv=0` (VPU disabled). Bring up CDSP PAS with the kernel defaults `debug.x1_cdsp_irq=0` and `debug.x1_cdsp_coherent=0` first (`stage=11 glinkUp=1 rootPdStage=5`), verify `x1-npud` and `/usr/local/bin/x1-ane-stat` (`online`, `hmx=1`), and only test `debug.x1_cdsp_irq=1` (`X1_CDSP_IRQ=1`) and `debug.x1_cdsp_coherent=1` (`X1_CDSP_COHERENT=1`) individually after confirming stability on X1407QA hardware. Keep `NM_V2_NPU_OFFLOAD=0` by default until pixel regression and stability checks pass on X1407QA.
+- **Bring-up order (`[measured]`)**: X1407QA boot entries currently pass `x1-vtpv=0` (VPU disabled). Start with the kernel defaults `debug.x1_cdsp_irq=0` and `debug.x1_cdsp_coherent=0`, check PAS (`stage=11 glinkUp=1 rootPdStage=5`), `x1-npud` and `/usr/local/bin/x1-ane-stat` (`online`, `hmx=1`), then test `debug.x1_cdsp_irq=1` (`X1_CDSP_IRQ=1`) followed by `debug.x1_cdsp_coherent=1` (`X1_CDSP_COHERENT=1`). Every step passed in this order on December 22. The `auto` defaults stay at `0` and `NM_V2_NPU_OFFLOAD` stays off by default: long-run stability and pixel regression on the NPU path are not yet verified.
+
+<a id="x1407qa-results"></a>
+
+### First X1407QA measurements (`[measured]`, 2026-12-22)
+
+Setup: X1407QA, 16 GB, macOS 27.3 `26C62`, `26C60-control` KC, `lp-sip0=2050`, on AC power. The KC was built on December 21 and does **not** include the later APPS SMMU lock fixes. Raw data: [`npu-x1407qa-20261222`](../measurements/npu-x1407qa-20261222/).
+
+The CDSP cold-started normally: `stage=11`, `readyMs=59`, `glinkUp=1`, `rootPdStage=5`. `x1-npud` reports Hexagon v73, 1024-bit HVX, 8 MiB VTCM and `hmx=1` at about 1400 MHz.
+
+Microbenchmarks (median of 3 runs each):
+
+| Configuration | ECHO round trip | FP16 GEMM 256³ | Q4_0 GEMM 4×256×512 |
+| --- | ---: | ---: | ---: |
+| Default (`irq=0 coherent=0`) | 150.4 µs | 70.43 GFLOPS | 0.46 ms |
+| `irq=1 coherent=0` | 149.3 µs | 73.60 GFLOPS | 0.44 ms |
+| `irq=1 coherent=1` | 148.7 µs | **108.26 GFLOPS** (+53.7%) | **0.38 ms** |
+
+Metal graph offload (`irq=1 coherent=1`; synthetic MPSGraph with six 3×3 convolutions, 128×128, fp32; 3 runs of 40 warm iterations):
+
+| Path | Median p50 | Median p95 |
+| --- | ---: | ---: |
+| GPU only (`NM_V2_NPU_OFFLOAD=0`) | 16.16 ms | 16.28 ms |
+| Auto-routed to NPU (`NM_V2_NPU_OFFLOAD=1`) | **5.23 ms** (3.09×) | 5.43 ms |
+
+The plugin's `VERIFY` check passed (`cos=1.000000`, `rel_l2=0.00067`). Against Apple M2 output, `rel_l2` is 0.00067 for the NPU and 0.000001 for the GPU. There were no call errors or GPU resets, and the peak temperature was 37.7 °C.
+
+Retest after the fixes (`[measured]`, 2026-12-22, KC with the APPS SMMU lock fixes and the power vote fix below; median of 3 runs each, data in `micro-stallfix.csv`):
+
+| Configuration | ECHO round trip | FP16 GEMM 256³ | Q4_0 GEMM 4×256×512 |
+| --- | ---: | ---: | ---: |
+| Default (`irq=0 coherent=0`) | 150.5 µs | 73.42 GFLOPS | 0.43 ms |
+| `irq=1 coherent=0` | 149.3 µs | 71.39 GFLOPS | 0.45 ms |
+| `irq=1 coherent=1` | 150.0 µs | **108.07 GFLOPS** (+47.2%) | **0.38 ms** |
+
+**Cold-starting the NPU while the camera streams**: the stream used to stop at frame 58, because the CDSP dropped the `mxc.lvl` power vote it shares with the camera once it had booted (`[inferred]`, consistent with the result after the fix). The CDSP now drops only `cx.lvl` and `nsp.lvl`. With the fix, `x1-camsnap` streamed for 15 seconds (444 frames) across an NPU cold start, and delivered 237 frames in 8 seconds with the NPU under load at 103.15–107.68 GFLOPS (FP16 GEMM), with no call errors or GPU resets.
+
+Limitations and untested items:
+
+- **Do not run the full `x1-npu-bench` on X1407QA**: its 1024³ GEMM hangs the DSP. These results come from a build with that case removed.
+- After an NPU start `mxc.lvl` stays at its highest level until reboot; the effect on standby power was not measured.
+- The graph is a synthetic workload and does not represent a real application.
+- Offscreen pixel regression passed 21/21 with offload on and off, but `exec_graph` stayed at 0, so it did **not** cover the NPU path.
+- The call timeout counter `invTo` rose from 24 to 139 without any failed call; the cause is unknown.
+- Live Text, Geekbench and long-run stability were not tested.

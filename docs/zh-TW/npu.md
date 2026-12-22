@@ -336,9 +336,53 @@ sudo bash tools/cdsp-npu/runtime.sh restore
 
 ## ASUS Vivobook 14 X1407QA（`asus-x1407qa`）適配與啟動說明
 
-上方所有效能與複測資料均來自上游 Lenovo Yoga Slim 7x（`lenovo-83ed`，`26C60`，`[upstream docs]`），**X1407QA 尚未進行實機 NPU 基準測試**。本分支對 X1407QA 的適配基於主線 Linux 裝置樹對照與本倉庫多機型規範：
+上方所有效能與複測資料均來自上游 Lenovo Yoga Slim 7x（`lenovo-83ed`，`26C60`，`[upstream docs]`）。X1407QA 的實機結果見下方[首次實測](#x1407qa-results)。本分支對 X1407QA 的適配基於主線 Linux 裝置樹對照與本倉庫多機型規範：
 
 - **硬體與裝置樹對照（`[upstream docs]`）**：主線 Linux `arch/arm64/boot/dts/qcom/purwa.dtsi` 直接包含 `hamoa.dtsi`，未覆寫 CDSP PAS ID（`18` / `37`）、保留記憶體（`cdsp@8b900000` 32 MiB、`q6-cdsp-dtb@8d900000` 512 KiB）、SMEM 主機號（`5`）、IPCC（`mailbox@408000`，GICv3 SPI 229 → INTID `261`，client `6`）或 FastRPC `compute-cb` SMMU 對應（`0x0c01..0x0c0f`，mask `0x20`，`dma-coherent`）。主線 ASUS Purwa 裝置樹同樣使用 OEM 韌體 `qccdsp8380.mbn` 與 `cdsp_dtbs.elf`。
-- **核心與 macOS 版本（`[inferred]`）**：在執行 macOS 27.3（`26C62`）的 X1407QA 上，請使用 `X1_BOARD=asus-x1407qa X1_KC_PROFILE=26C60-control` 建置核心集合（搭配 `26C62` 信任快取），以保留 `X1CdspService::supportsSurfaceLayout()` 校驗的 `-X1-compat-26C60/` 核心識別字串，同時啟用 X1407QA OEM 韌體目錄。`runtime.sh` 與 `manage-boot.sh` 均已相容 `26C60` 和 `26C62`。
+- **核心與 macOS 版本（`[實測]`）**：在執行 macOS 27.3（`26C62`）的 X1407QA 上，請使用 `X1_BOARD=asus-x1407qa X1_KC_PROFILE=26C60-control` 建置核心集合（搭配 `26C62` 信任快取），以保留 `X1CdspService::supportsSurfaceLayout()` 校驗的 `-X1-compat-26C60/` 核心識別字串，同時啟用 X1407QA OEM 韌體目錄。`runtime.sh` 與 `manage-boot.sh` 均已相容 `26C60` 和 `26C62`。
 - **韌體路徑與安裝指令碼**：將本機擷取的 OEM 簽署 `qccdsp8380.mbn`、`cdsp_dtbs.elf` 及 `dsp/fastrpc_shell_unsigned_3`（含相依程式庫）放入 `/private/var/firmware/qcom/x126100/ASUSTeK/vivobook-16/`（嚴禁提交或散佈廠商韌體）。執行 `sudo X1_BOARD=asus-x1407qa bash tools/cdsp-npu/runtime.sh install`（或明確指定 `X1_CDSP_FW_DIR=...`）；指令碼會自動建立 `"$fw/dsp"` 並將目標韌體目錄記錄於備份中，確保 `restore` 準確還原。`libcdsprpc.c` 與 `x1_aned.mm` 亦已將 `/private/var/firmware/qcom/x126100/ASUSTeK/vivobook-16/dsp` 加入搜尋路徑。
-- **建議啟動順序（`[inferred]`）**：X1407QA 目前開機項目帶有 `x1-vtpv=0`（VPU 關閉）。首次帶起請維持核心預設 `debug.x1_cdsp_irq=0`、`debug.x1_cdsp_coherent=0`，先驗證 PAS（`stage=11 glinkUp=1 rootPdStage=5`）、`x1-npud` 與 `/usr/local/bin/x1-ane-stat`（`online`、`hmx=1`），確認穩定後再逐項測試 `debug.x1_cdsp_irq=1`（`X1_CDSP_IRQ=1`）與 `debug.x1_cdsp_coherent=1`（`X1_CDSP_COHERENT=1`）。在 X1407QA 上完成畫素回歸與穩定性驗證前，維持 `NM_V2_NPU_OFFLOAD=0` 預設關閉。
+- **建議啟動順序（`[實測]`）**：X1407QA 目前開機項目帶有 `x1-vtpv=0`（VPU 關閉）。先維持核心預設 `debug.x1_cdsp_irq=0`、`debug.x1_cdsp_coherent=0`，確認 PAS（`stage=11 glinkUp=1 rootPdStage=5`）、`x1-npud` 與 `/usr/local/bin/x1-ane-stat`（`online`、`hmx=1`），再依序測試 `debug.x1_cdsp_irq=1`（`X1_CDSP_IRQ=1`）與 `debug.x1_cdsp_coherent=1`（`X1_CDSP_COHERENT=1`）。12 月 22 日依此順序全部通過。`auto` 預設值仍為 `0`，`NM_V2_NPU_OFFLOAD` 也維持預設關閉：長時間穩定性與 NPU 路徑的畫素回歸尚未驗證。
+
+<a id="x1407qa-results"></a>
+
+### X1407QA 首次實測（`[實測]`，2026-12-22）
+
+環境：X1407QA，16 GB，macOS 27.3 `26C62`，`26C60-control` 核心集合，`lp-sip0=2050`，接交流電源。所用核心集合建置於 12 月 21 日，**不含**此後的 APPS SMMU 鎖修復。原始資料見 [`npu-x1407qa-20261222`](../measurements/npu-x1407qa-20261222/)。
+
+CDSP 冷啟動正常：`stage=11`、`readyMs=59`、`glinkUp=1`、`rootPdStage=5`。`x1-npud` 回報 Hexagon v73、HVX 1024 位元、8 MiB VTCM、`hmx=1`，約 1400 MHz。
+
+微基準（每組 3 次，取中位數）：
+
+| 設定 | ECHO 往返 | FP16 GEMM 256³ | Q4_0 GEMM 4×256×512 |
+| --- | ---: | ---: | ---: |
+| 預設（`irq=0 coherent=0`） | 150.4 µs | 70.43 GFLOPS | 0.46 ms |
+| `irq=1 coherent=0` | 149.3 µs | 73.60 GFLOPS | 0.44 ms |
+| `irq=1 coherent=1` | 148.7 µs | **108.26 GFLOPS**（+53.7%） | **0.38 ms** |
+
+Metal 圖協同（`irq=1 coherent=1`；合成 MPSGraph：6 層 3×3 卷積，128×128，fp32；每次 40 輪熱態，共 3 次）：
+
+| 路徑 | p50 中位數 | p95 中位數 |
+| --- | ---: | ---: |
+| 僅 GPU（`NM_V2_NPU_OFFLOAD=0`） | 16.16 ms | 16.28 ms |
+| 自動路由至 NPU（`NM_V2_NPU_OFFLOAD=1`） | **5.23 ms**（3.09×） | 5.43 ms |
+
+外掛自檢 `VERIFY` 通過（`cos=1.000000`、`rel_l2=0.00067`）。與 Apple M2 的輸出相比，NPU `rel_l2=0.00067`，GPU `rel_l2=0.000001`。全程呼叫錯誤為 0、GPU 重設為 0，最高溫度 37.7 °C。
+
+修復後複測（`[實測]`，2026-12-22，加入 APPS SMMU 鎖修復與下述供電修復的核心集合，每組 3 次取中位數，資料見 `micro-stallfix.csv`）：
+
+| 設定 | ECHO 往返 | FP16 GEMM 256³ | Q4_0 GEMM 4×256×512 |
+| --- | ---: | ---: | ---: |
+| 預設（`irq=0 coherent=0`） | 150.5 µs | 73.42 GFLOPS | 0.43 ms |
+| `irq=1 coherent=0` | 149.3 µs | 71.39 GFLOPS | 0.45 ms |
+| `irq=1 coherent=1` | 150.0 µs | **108.07 GFLOPS**（+47.2%） | **0.38 ms** |
+
+**相機串流時冷啟動 NPU**：先前畫面會在第 58 影格中斷，因為 CDSP 啟動完成後撤銷了與相機共用的 `mxc.lvl` 供電投票（`[推斷]`，與修復後的結果相符）。現在 CDSP 只撤銷 `cx.lvl` 與 `nsp.lvl`。修復後，`x1-camsnap` 在 NPU 冷啟動期間連續串流 15 秒，共 444 影格；NPU 滿載時 8 秒 237 影格，FP16 GEMM 為 103.15–107.68 GFLOPS，呼叫錯誤與 GPU 重設均為 0。
+
+限制與未測項目：
+
+- **不要在 X1407QA 上執行完整的 `x1-npu-bench`**：其中的 1024³ GEMM 會使 DSP 停止回應。以上結果來自移除該項的版本。
+- NPU 啟動後 `mxc.lvl` 會維持最高檔直到重新開機，對待機功耗的影響未測。
+- 上述計算圖是合成負載，不代表實際應用。
+- 離屏畫素回歸在開、關協同時均為 21/21，但期間 `exec_graph=0`，因此**沒有涵蓋 NPU 路徑**。
+- 呼叫逾時計數 `invTo` 從 24 升至 139，但沒有呼叫失敗；原因尚未查明。
+- 原況文字、Geekbench 與長時間穩定性未測。

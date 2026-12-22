@@ -7,7 +7,7 @@
 本文依證據來源標註每項結論：**`[實測]`**（來自目標機實機 Linux DT/sysfs 觀測或宿主機測試）、**`[上游文件]`**（核對自上游 Linux、Mesa、UniXNU 或 DarwinBoot 儲存庫與文件）、**`[推斷]`**（依據硬體規格與原始碼分析推導而出，尚待實機驗證）。
 
 > [!WARNING]
-> - **實驗性 Purwa 移植——實機開機進入 macOS 尚未驗證。** 階段 1–4 的多機型程式碼適配已完成並通過宿主機測試 `[實測]`，**但目標 BIOS `Insyde X1407QA.314` 上必做的階段 0 關卡 2（PAC 檢查）仍未執行** `[實測]`。在關卡 2 通過之前，請勿嘗試開機進入 macOS。
+> - **實驗性 Purwa 移植。** 本專案的 X1407QA 已能從內建 SSD 開機進入 macOS 27.3（`26C62`）`[實測]`，各功能狀態以 [README](../../README.zh-TW.md) 為準。其他機器或 BIOS 版本請先通過第 3.1 節的關卡 2（PAC 檢查），再嘗試開機進入 macOS。
 > - **絕對不要寫入 Qualcomm 韌體分割區（`nvme0n1p1–p11`）**，也**不要修改 `BootOrder`**。所有測試開機項目僅使用一次性的 `BootNext`，保留 Windows Boot Manager（`nvme0n1p12`）與 Linux 回退開機項目。
 > - **進行任何磁碟或 ESP 寫入前，必須先完整備份 ESP 與主／備 GPT**（見第 3.2 節），並將備份複製到另一台裝置。
 > - **淨室與韌體聲明**：本儲存庫**不散布**任何 Apple 系統檔案，也**不散布**任何華碩或 Qualcomm 韌體二進位檔。Linux/Windows 驅動程式與 ACPI/裝置樹表格僅作為硬體規格參考；所需韌體必須從目標機本機的 Linux 或 Windows 安裝中讀取。保留原始 MIT/BSD/APSL 版權標頭，GPL 元件維持獨立建置。
@@ -28,9 +28,9 @@
 | 階段 | 範圍 | 目前狀態 |
 | --- | --- | --- |
 | **階段 0** | 硬體/裝置樹盤點、關卡 2 PAC 檢查、原始 `efi=debug` 記憶體表、ESP/GPT 二進位備份 | 硬體盤點已完成 `[實測]`；移除 `arm64.nopauth` 的關卡 2 PAC 檢查、原始 `efi=debug` 記憶體表及 `nvme0n1p12`/GPT 二進位備份**待執行** `[實測]` |
-| **階段 1** | 外接 ESP 引導 UEFI → UniXNU → DarwinBoot → XNU 主控台、8 核 SMP、動態 GOP WC、唯讀 NVMe 探測 | 多機型 ADT、XNU 修補（`0003`/`0004`/`0021`/`0035`）、`build-kc-x1.sh`、`macos-x1407qa-stage1` 與驅動 MMIO 保護已實作並通過宿主機測試 `[實測]`；實機開機待關卡 2 通過 `[推斷]` |
-| **階段 2–4** | 安全桌面（`macos-x1407qa-safe`）、Purwa 4× DWC3 USB xHCI、華碩 I2C-HID 鍵盤 + PixArt PTP 觸控板、雙叢集 11 檔 CPUFreq、3 控制器 TSENS、3S 電池、單 LM DPU、WCN6855 藍牙 | 驅動程式適配與 ASan/UBSan 宿主機單元測試已實作並通過 `[實測]`；實機驗證待關卡 2 與階段 1 完成 `[推斷]` |
-| **階段 5** | Adreno X1-45 Metal GPU、WCN6855 `ath11k` Wi-Fi、PMIC SPMI PWM 背光、WCD9385 + 雙揚聲器音訊 | 路線圖與上游可行性已完成分析（`[上游文件]` / `[推斷]`）；尚未進入實作 |
+| **階段 1** | 外接 ESP 引導 UEFI → UniXNU → DarwinBoot → XNU 主控台、8 核 SMP、動態 GOP WC、唯讀 NVMe 探測 | 多機型 ADT、XNU 修補（`0003`/`0004`/`0021`/`0035`）、`build-kc-x1.sh`、`macos-x1407qa-stage1` 與驅動 MMIO 保護已實作並通過宿主機測試 `[實測]`；實機已開機至 macOS 桌面 `[實測]` |
+| **階段 2–4** | 安全桌面（`macos-x1407qa-safe`）、Purwa 4× DWC3 USB xHCI、華碩 I2C-HID 鍵盤 + PixArt PTP 觸控板、雙叢集 11 檔 CPUFreq、3 控制器 TSENS、3S 電池、單 LM DPU、WCN6855 藍牙 | 驅動程式適配與 ASan/UBSan 宿主機單元測試已實作並通過 `[實測]`；實機狀態見 [README](../../README.zh-TW.md) `[實測]` |
+| **階段 5** | Adreno X1-45 Metal GPU、WCN6855 `ath11k` Wi-Fi、PMIC SPMI PWM 背光、WCD9385 + 雙揚聲器音訊 | GPU、Wi-Fi、背光與音訊均已在實機運作 `[實測]`，見 [README](../../README.zh-TW.md)；第 6 節保留為實作前的分析 |
 
 ---
 

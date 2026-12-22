@@ -7,7 +7,7 @@
 本文按证据来源标注每项结论：**`[实测]`**（来自目标机实机 Linux DT/sysfs 观测或宿主机测试）、**`[上游文档]`**（核对自上游 Linux、Mesa、UniXNU 或 DarwinBoot 仓库与文档）、**`[推断]`**（基于硬件规格与源码分析推导出，尚待实机验证）。
 
 > [!WARNING]
-> - **实验性 Purwa 移植——实机启动 macOS 尚未验证。** 阶段 1–4 的多机型代码适配已完成并通过宿主机测试 `[实测]`，**但目标 BIOS `Insyde X1407QA.314` 上必做的阶段 0 门槛 2（PAC 检查）仍未执行** `[实测]`。在门槛 2 通过之前，请勿尝试启动 macOS。
+> - **实验性 Purwa 移植。** 本项目的 X1407QA 已能从内置 SSD 启动 macOS 27.3（`26C62`）`[实测]`，各功能状态以 [README](../../README.md) 为准。其他机器或 BIOS 版本请先通过第 3.1 节的门槛 2（PAC 检查），再尝试启动 macOS。
 > - **绝对不要写入高通固件分区（`nvme0n1p1–p11`）**，也**不要修改 `BootOrder`**。所有测试启动项仅使用一次性的 `BootNext`，保留 Windows Boot Manager（`nvme0n1p12`）与 Linux 回退启动项。
 > - **进行任何磁盘或 ESP 写入前，必须先完整备份 ESP 与主/备 GPT**（见第 3.2 节），并将备份复制到另一台设备。
 > - **净室与固件声明**：本仓库**不分发**任何 Apple 系统文件，也**不分发**任何华硕或高通固件二进制。Linux/Windows 驱动和 ACPI/设备树表仅作为硬件规格参考；所需固件必须从目标机本机的 Linux 或 Windows 安装中读取。保留原 MIT/BSD/APSL 版权头，GPL 组件保持独立构建。
@@ -28,9 +28,9 @@
 | 阶段 | 范围 | 当前状态 |
 | --- | --- | --- |
 | **阶段 0** | 硬件/设备树盘点、门槛 2 PAC 检查、原始 `efi=debug` 内存表、ESP/GPT 二进制备份 | 硬件盘点已完成 `[实测]`；移除 `arm64.nopauth` 的门槛 2 PAC 检查、原始 `efi=debug` 内存表及 `nvme0n1p12`/GPT 二进制备份**待执行** `[实测]` |
-| **阶段 1** | 外置 ESP 引导 UEFI → UniXNU → DarwinBoot → XNU 控制台、8 核 SMP、动态 GOP WC、只读 NVMe 探测 | 多机型 ADT、XNU 补丁（`0003`/`0004`/`0021`/`0035`）、`build-kc-x1.sh`、`macos-x1407qa-stage1` 及驱动 MMIO 保护已实现并通过宿主机测试 `[实测]`；实机启动待门槛 2 通过 `[推断]` |
-| **阶段 2–4** | 安全桌面（`macos-x1407qa-safe`）、Purwa 4× DWC3 USB xHCI、华硕 I2C-HID 键盘 + PixArt PTP 触控板、双簇 11 档 CPUFreq、3 控制器 TSENS、3S 电池、单 LM DPU、WCN6855 蓝牙 | 驱动适配与 ASan/UBSan 宿主机单元测试已实现并通过 `[实测]`；实机验证待门槛 2 与阶段 1 完成 `[推断]` |
-| **阶段 5** | Adreno X1-45 Metal GPU、WCN6855 `ath11k` Wi-Fi、PMIC SPMI PWM 背光、WCD9385 + 双扬声器音频 | 路线图与上游可行性已完成分析（`[上游文档]` / `[推断]`）；尚未进入实现 |
+| **阶段 1** | 外置 ESP 引导 UEFI → UniXNU → DarwinBoot → XNU 控制台、8 核 SMP、动态 GOP WC、只读 NVMe 探测 | 多机型 ADT、XNU 补丁（`0003`/`0004`/`0021`/`0035`）、`build-kc-x1.sh`、`macos-x1407qa-stage1` 及驱动 MMIO 保护已实现并通过宿主机测试 `[实测]`；实机已启动至 macOS 桌面 `[实测]` |
+| **阶段 2–4** | 安全桌面（`macos-x1407qa-safe`）、Purwa 4× DWC3 USB xHCI、华硕 I2C-HID 键盘 + PixArt PTP 触控板、双簇 11 档 CPUFreq、3 控制器 TSENS、3S 电池、单 LM DPU、WCN6855 蓝牙 | 驱动适配与 ASan/UBSan 宿主机单元测试已实现并通过 `[实测]`；实机状态见 [README](../../README.md) `[实测]` |
+| **阶段 5** | Adreno X1-45 Metal GPU、WCN6855 `ath11k` Wi-Fi、PMIC SPMI PWM 背光、WCD9385 + 双扬声器音频 | GPU、Wi-Fi、背光与音频均已在实机工作 `[实测]`，见 [README](../../README.md)；第 6 节保留为实现前的分析 |
 
 ---
 

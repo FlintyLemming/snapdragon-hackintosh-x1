@@ -1,0 +1,8 @@
+nm_v2_npu_offload,route,trial,warm_n,p50_ms,p95_ms
+0,gpu,1,40,16.11,16.27
+0,gpu,2,40,16.16,16.28
+0,gpu,3,40,16.21,16.37
+1,auto-npu,1,40,5.25,5.44
+1,auto-npu,2,40,5.22,5.39
+1,auto-npu,3,40,5.23,5.43
+force,npu,1,40,4.98,5.19

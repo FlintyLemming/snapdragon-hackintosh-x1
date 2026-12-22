@@ -54,8 +54,9 @@ The table below reflects the current state on **ASUS Vivobook 14 X1407QA** (`X1-
 | Speakers / internal mic (`ASUS Vivobook 14 Audio`) | ✅ | `[measured]` AudioReach/ADSP (`st=70 err=0 hal=1`), speakers audible; internal DMICs (`gpio6/7`, `mux=1,2`) powered by **`WCD9385` `MICB3` (`0x3025=0x50`)** at **`2.4 MHz` (`DIV_4`, `0x084=0x05`)** via `bobb1` (`3032 mV`) + `gpio191` reset + TX SWR `0x06D30000` (fixing the upstream Linux `7.3.6-47-omarchy` DT `MIC BIAS1` bug, which records `0/61440`). Voice Memos works under `Transport: Built-in` after restoring `SILManagerAssets.framework` + `SILManagerComponent.framework/secureindicatorassets/` from the user's own matching `27.3` IPSW into `/System/Volumes/Preboot/Cryptexes/ExclaveOS/` (never redistributed) |
 | Battery | ✅ | `[measured]` `100%` / AC readout via `pmset` |
 | Platform daemons (`x1-absentd`) | 🔧 | `[measured]` `/usr/local/libexec/x1-absentd` parks `dasd`, `ospredictiond`, and `mobileactivationd` cleanly; `endpointsecurityd` is excluded from `k27-deny-exec` (early-boot `pid 20` AMFI panic before `amfid`), currently a harmless 30 s retry |
-| Front camera | ⏳ | `[measured]` Not yet supported — not enumerated in X1407QA Linux `7.3.6-47-omarchy` DT either (`cci@ac15000`/`ac16000` disabled, no USB/UVC, no `camss`/`csiphy`/sensor nodes; requires Windows ACPI/sensor ID first) |
-| Sleep / external USB-C DP / VPU / NPU (FastRPC) / hardware ALS / GPU Slumber | ⏳ | `[measured]` Pending (`x1_sleep_enable=0`, `dp0 unprobed`, `typec en=0`, `vpu idle`, `fastrpc_start=0`, `sns_probe=0`, `gpu_slumber=0`) |
+| Front camera (OV02C10) | 🔧 | `[measured]` Photo Booth captured `154` frames @ `30.06 fps` (`lp-sip0=2051` maintenance entry). Back on the default `lp-sip0=2050`, the CMIO extension stays `[activated enabled]` and lists `X1 FaceTime HD Camera`; `x1-camsnap` streams steadily at about 30 fps in that mode, and the user confirmed that the Photo Booth image looks normal. Needs a KC built with `X1_CAMERA_LINUX`, booted from `macos-x1407qa-camera`; see the [install guide](docs/en/install.md) |
+| NPU (Hexagon v73 / FastRPC) | 🔧 | `[measured]` `x1-npud` online after a manual start (HMX, 8 MiB VTCM, about `1400 MHz`); median FP16 256³ GEMM `70.43 → 108.26 GFLOPS` with IRQ and hardware coherency enabled. Metal offload is off by default, and a 1024³ GEMM hangs the DSP; see [npu.md](docs/en/npu.md#x1407qa) |
+| Sleep / external USB-C DP / VPU / hardware ALS / GPU Slumber | ⏳ | `[measured]` Pending (`x1_sleep_enable=0`, `dp0 unprobed`, `typec en=0`, `vpu idle`, `sns_probe=0`, `gpu_slumber=0`) |
 
 ✅ verified on real hardware · 🔧 in progress · ⏳ not yet verified. Full details and bring-up notes are in the **[X1407QA porting guide](docs/en/porting-x1407qa.md)**.
 
@@ -98,7 +99,7 @@ The full walkthrough is in the **[install guide](docs/en/install.md)** and **[X1
 | [patches/drivers/](patches/drivers/) | Upstream driver patches (16 CPUs, RTC clock, the full Ath12kWifi changes) |
 | [tools/stage1-kc/](tools/stage1-kc/) | **Native kext sources** and the Kernel Collection build |
 | [tools/stage1-kernel/](tools/stage1-kernel/) | XNU kernel build and Apple Device Tree (ADT) generator |
-| [tools/stage4-native-metal/](tools/stage4-native-metal/) | Full patches and build scripts for the native Adreno X1-45 / X1-85 Metal plugin (`v59` + `compat` + `x145`, parallel compiler pool, pack cache, opt-in NPU offload & Photos XR) |
+| [tools/stage4-native-metal/](tools/stage4-native-metal/) | Full patches and build scripts for the native Adreno X1-45 / X1-85 Metal plugin (`v59` + `compat` + `x145` + `ds-mips` + `astc` + `rha`, parallel compiler pool, pack cache, opt-in NPU offload & Photos XR) |
 | [tools/cdsp-npu/](tools/cdsp-npu/), [tools/usb4/](tools/usb4/) | Hexagon NPU userland stack ([npu.md](docs/en/npu.md)) and `lenovo-83ed` opt-in USB4 firmware extraction helper |
 | [tools/stage5-wifi/](tools/stage5-wifi/), [tools/stage5-bt/](tools/stage5-bt/) | Wi-Fi / Bluetooth userland components |
 | [tools/perf-suite/](tools/perf-suite/), [tools/frame-pacing/](tools/frame-pacing/) | Benchmark and smoothness suites (required for PRs) |

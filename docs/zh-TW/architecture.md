@@ -51,7 +51,7 @@
 | `native-cdsp/` | X1CdspNpu | Hexagon v73 / FastRPC → `tools/cdsp-npu/` (HMX、`x1-npud`、`x1-aned`、選用 Metal NPU 協同 `NM_V2_NPU_OFFLOAD=1`；見 [npu.md](npu.md)) |
 | `native-aes/` | X1SoftwareAES、X1EAN | 軟體 AES（ECB/CTR/CBC）與平台替身（含 `X1EAN` 唯讀 SysCfg 服務 `AppleDiagnosticDataAccessReadOnly`） |
 
-GPU 使用者空間是 Metal 外掛 `NativeAdrenoMetalV2.bundle`，基於 UniXNU/NativeMetal（MIT）與 Mesa 編譯器，修補見 `tools/stage4-native-metal/`（含 `v59` + `compat` + `x145` 修補堆疊、4 槽平行 AIR-to-IR3 編譯池、沙盒安全 `x1-nmv2-v1` 著色器包快取與唯讀 PCM 預熱、選用 `NM_V2_NPU_OFFLOAD=1` NPU 協同，以及針對 `lenovo-83ed` / `26C60` 的選用 `X1_PHOTOS_XR=1` 照片 / Color LCD XR 相容模組 `tools/stage4-native-metal/photos/`）。
+GPU 使用者空間是 Metal 外掛 `NativeAdrenoMetalV2.bundle`，基於 UniXNU/NativeMetal（MIT）與 Mesa 編譯器，修補見 `tools/stage4-native-metal/`（含 `v59` + `compat` + `x145` + `ds-mips` + `astc` + `rha` 修補堆疊、4 槽平行 AIR-to-IR3 編譯池、沙盒安全 `x1-nmv2-v1` 著色器包快取與唯讀 PCM 預熱、選用 `NM_V2_NPU_OFFLOAD=1` NPU 協同，以及針對 `lenovo-83ed` / `26C60` 與 `asus-x1407qa` / `26C62` 的選用 `X1_PHOTOS_XR=1` 照片 / Color LCD XR 相容模組 `tools/stage4-native-metal/photos/`）。
 
 三埠 USB4 / Thunderbolt 4 驅動原始碼（`tools/stage1-kc/native-usb4/`）與韌體唯讀擷取腳本（`tools/usb4/extract-uc-fw.sh`）已合入儲存庫，**僅支援 `X1_BOARD=lenovo-83ed`**（在 `asus-x1407qa` 上啟用任何 `X1_USB4*` 旗標會被 `build-kc-x1.sh` 拒絕，預設建置維持關閉 `X1_USB4=0`）。在 `lenovo-83ed` + `26C60` 下顯式設定 `X1_USB4=1` 並搭配 `x1-usb4=7` 可啟用三埠 Host Router 冷啟動、40 Gb/s CL0、雙向 XDomain、非阻塞面板與 ThunderboltIP 網路橋接；PCIe/USB3/DP 通道及多埠並發壓測仍在推進中 `[upstream docs]`。
 
